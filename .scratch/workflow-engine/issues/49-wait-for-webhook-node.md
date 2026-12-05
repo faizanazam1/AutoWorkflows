@@ -1,0 +1,11 @@
+# 49: Wait-for-webhook Node
+
+**What to build:** An external system continues a paused Run by calling a one-time resume URL.
+
+**Blocked by:** 48 (Suspend and resume, and the Delay Node), 34 (Webhook Trigger and intake idempotency)
+
+**Status:** ready-for-agent
+
+- [ ] The Wait Node suspends with a one-time Resume token (32 bytes, stored hashed) and exposes `steps.<key>.resume_url`
+- [ ] `POST /hooks/resume/{token}` with a body of up to 1 MB resumes the Step, and the body becomes its output; a second call returns 409
+- [ ] An optional timeout resumes the Step with `reason = timeout`, and it fails with `wait_timeout`, routable through the Error edge
