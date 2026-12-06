@@ -16,7 +16,7 @@ The image runs `alembic upgrade head` and then uvicorn on `$PORT`, with `AW_ROLE
 ### 1. Create the VM (by hand, in the Oracle console)
 
 1. Sign up for Oracle Cloud. The sign-up asks for a card. Consider upgrading the account to Pay As You Go: Always Free resources stay free, and Oracle does not reclaim idle Always Free instances on such accounts (check the current terms).
-2. Create a compute instance: shape **VM.Standard.A1.Flex** (Ampere, Arm), 2 OCPUs and 12 GB of memory are well inside the free allowance; image **Ubuntu 24.04**. Add your SSH public key.
+2. Create a compute instance: shape **VM.Standard.A1.Flex** (Ampere, Arm), 2 OCPUs and 12 GB of memory are well inside the free allowance; image **Ubuntu 24.04**. Under SSH keys, either choose **Generate a key pair for me** and click **Save private key** (offered only once; without it you cannot log in), or paste a public key you already have. Log in later with `ssh -i <private-key-file> ubuntu@<public-ip>` (run `chmod 600` on the key file first on macOS or Linux).
 3. In the instance's subnet, add ingress rules to its security list (or network security group) for TCP 80 and TCP 443 from `0.0.0.0/0`. Keep SSH (22) open only as wide as you need.
 4. Note the public IP. The host name can be `<ip-with-dashes>.sslip.io` (for 203.0.113.7: `203-0-113-7.sslip.io`), which resolves to the IP with no DNS setup. A domain of your own works the same: point an A record at the IP.
 
