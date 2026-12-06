@@ -1,0 +1,152 @@
+[
+  {
+    "name": "string_compare_astral_vs_bmp",
+    "expression": "a > b",
+    "input": {
+      "a": "😀",
+      "b": "�"
+    },
+    "python": {
+      "value": true
+    },
+    "js": {
+      "value": false
+    }
+  },
+  {
+    "name": "keys_of_integer_like_keys",
+    "expression": "$keys(o)",
+    "input": {
+      "o": {
+        "b": 1,
+        "2": 2,
+        "1": 3
+      }
+    },
+    "python": {
+      "value": [
+        "b",
+        "2",
+        "1"
+      ]
+    },
+    "js": {
+      "value": [
+        "1",
+        "2",
+        "b"
+      ]
+    }
+  },
+  {
+    "name": "string_of_object_with_integer_like_key",
+    "expression": "$string(o)",
+    "input": {
+      "o": {
+        "b": 1,
+        "2": 2
+      }
+    },
+    "python": {
+      "value": "{\"b\":1,\"2\":2}"
+    },
+    "js": {
+      "value": "{\"2\":2,\"b\":1}"
+    }
+  },
+  {
+    "name": "number_parse_leading_plus",
+    "expression": "$number(\"+5\")",
+    "input": {},
+    "python": {
+      "value": 5
+    },
+    "js": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "number_parse_padded_whitespace",
+    "expression": "$number(\" 12 \")",
+    "input": {},
+    "python": {
+      "value": 12
+    },
+    "js": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "sum_float_rounding_order",
+    "expression": "$sum([0.1, 0.2, 0.3])",
+    "input": {},
+    "python": {
+      "value": 0.6
+    },
+    "js": {
+      "value": 0.6000000000000001
+    }
+  },
+  {
+    "name": "replace_zero_length_match",
+    "expression": "$replace(\"abc\", /x*/, \"-\")",
+    "input": {},
+    "python": {
+      "value": "-a-b-c-"
+    },
+    "js": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "sort_with_boolean_comparator_on_ties",
+    "expression": "$sort(items, function($l, $r) { $l.k > $r.k }).v",
+    "input": {
+      "items": [
+        {
+          "k": 1,
+          "v": "a"
+        },
+        {
+          "k": 0,
+          "v": "b"
+        },
+        {
+          "k": 1,
+          "v": "c"
+        },
+        {
+          "k": 0,
+          "v": "d"
+        }
+      ]
+    },
+    "python": {
+      "value": [
+        "d",
+        "b",
+        "c",
+        "a"
+      ]
+    },
+    "js": {
+      "value": [
+        "b",
+        "d",
+        "a",
+        "c"
+      ]
+    }
+  },
+  {
+    "name": "division_by_zero_inside_expression",
+    "expression": "(1 / 0) > 1",
+    "input": {},
+    "python": {
+      "error": "type"
+    },
+    "js": {
+      "value": true
+    }
+  }
+]

@@ -4,9 +4,13 @@
 
 **Blocked by:** 06 (Sign-up, verification and sessions)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] One request creates a Guest Workspace and a guest session
-- [ ] Every authenticated request by a guest updates the Workspace's last activity time
-- [ ] Signing up from a guest session converts the Guest Workspace into a normal one owned by the new user, keeping all its data
-- [ ] Guest Workspaces can't be used as an email send target
+- [x] One request creates a Guest Workspace and a guest session
+- [x] Every authenticated request by a guest updates the Workspace's last activity time
+- [x] Signing up from a guest session converts the Guest Workspace into a normal one owned by the new user, keeping all its data
+- [x] Guest Workspaces can't be used as an email send target
+
+## Comments
+
+- Implemented. Guests are users with is_guest=true and no email/password. Claiming via signup converts the same user and Workspace in place. `seed_guest_workspace` is a no-op hook for ticket 47; `infra/email_targets.verified_send_target` is for the Email Node.

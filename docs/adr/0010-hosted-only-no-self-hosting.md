@@ -1,6 +1,6 @@
 # The only deployment target is the free hosted demo; self-hosting is not supported
 
-AutoWorkflows is always deployed by its author on free tiers (Railway, with Render + Aiven as the documented fallback). It is not supported as software for other people to run in production. This reverses the original brief, which planned self-hosting with relaxable settings. Dropping self-hosting removes a second configuration surface (SMTP, SSRF allowlists, "unlimited" limits, self-host docs and backup recipes) that would need building and testing but would never run in the real deployment.
+AutoWorkflows is always deployed by its author on free tiers (an Oracle Cloud Always Free VM since [ADR-0011](0011-host-on-an-always-free-vm.md); Railway was the original plan). It is not supported as software for other people to run in production. This reverses the original brief, which planned self-hosting with relaxable settings. Dropping self-hosting removes a second configuration surface (SMTP, SSRF allowlists, "unlimited" limits, self-host docs and backup recipes) that would need building and testing but would never run in the real deployment.
 
 ## Consequences
 

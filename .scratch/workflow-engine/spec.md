@@ -175,7 +175,7 @@ Recruiters click **Try the demo** and get a pre-loaded Guest Workspace. Engineer
 - **Production budget:** `WORKER_CONCURRENCY=4`, a database pool of at most 5 plus 1 dedicated LISTEN connection, an expression thread pool of 4. Postgres runs with `max_connections=20`, `shared_buffers=64MB` and `work_mem=2MB`. Idle and loaded RSS are measured in M0 before these numbers are final.
 - **Graceful shutdown:** on SIGTERM, stop claiming, wait up to 25 s for in-flight Steps, then exit. Lease expiry recovers anything left.
 - **Deployment:**
-  - Railway free plan only, plus a documented fallback of Render web + Aiven Postgres with the same image.
+  - One Oracle Cloud Always Free VM running the image, Postgres 17 and Caddy (`deploy/compose.prod.yml`, ADR-0011). Railway's Hobby plan is the documented paid alternative. (Originally: Railway free plan, with Render web + Aiven Postgres as fallback; changed at deploy time, see below.)
   - Self-hosting is not supported (ADR-0010).
   - All configuration comes from environment variables.
   - There is no "demo mode": the limits below are the only limits, tunable through env vars but never unlimited.
@@ -628,6 +628,7 @@ Each milestone is done only when:
   - Grafana Cloud Free: 10k metric series, 50 GB of traces and logs.
   - `jsonata-python` 0.7.2 supports `??` and `?:`, but its per-evaluation timeout fix is unreleased.
   - Re-check these at deploy time.
+- **Re-checked at deploy time (2026-12-06):** Railway now gives a one-time 30-day trial with $5 of credit, then a Free plan with $1 of credit a month on which idle services sleep. The engine is never idle (a 1 s scheduler tick and a LISTEN connection), so it would not sleep and would exceed the credit. The demo moved to an Oracle Cloud Always Free VM (ADR-0011).
 - **Spikes needed before relying on them:**
   - SKIP LOCKED inside a LATERAL subquery (M5)
   - the custom OTel IdGenerator (M2)

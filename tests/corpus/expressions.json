@@ -1,0 +1,1037 @@
+[
+  {
+    "name": "path.simple",
+    "expression": "name",
+    "input": {
+      "name": "ada"
+    },
+    "expect": {
+      "value": "ada"
+    }
+  },
+  {
+    "name": "path.nested",
+    "expression": "a.b.c",
+    "input": {
+      "a": {
+        "b": {
+          "c": 3
+        }
+      }
+    },
+    "expect": {
+      "value": 3
+    }
+  },
+  {
+    "name": "path.missing_key_is_undefined",
+    "expression": "a.missing",
+    "input": {
+      "a": {}
+    },
+    "expect": {
+      "undefined": true
+    }
+  },
+  {
+    "name": "path.missing_root_is_undefined",
+    "expression": "missing",
+    "input": {},
+    "expect": {
+      "undefined": true
+    }
+  },
+  {
+    "name": "path.explicit_null_is_null",
+    "expression": "x",
+    "input": {
+      "x": null
+    },
+    "expect": {
+      "value": null
+    }
+  },
+  {
+    "name": "path.through_null_is_undefined",
+    "expression": "x.y",
+    "input": {
+      "x": null
+    },
+    "expect": {
+      "undefined": true
+    }
+  },
+  {
+    "name": "path.maps_over_arrays",
+    "expression": "items.price",
+    "input": {
+      "items": [
+        {
+          "price": 1
+        },
+        {
+          "price": 2
+        }
+      ]
+    },
+    "expect": {
+      "value": [
+        1,
+        2
+      ]
+    }
+  },
+  {
+    "name": "path.missing_in_some_array_items_are_dropped",
+    "expression": "items.price",
+    "input": {
+      "items": [
+        {
+          "price": 1
+        },
+        {},
+        {
+          "price": 3
+        }
+      ]
+    },
+    "expect": {
+      "value": [
+        1,
+        3
+      ]
+    }
+  },
+  {
+    "name": "path.array_index",
+    "expression": "items[1].price",
+    "input": {
+      "items": [
+        {
+          "price": 1
+        },
+        {
+          "price": 2
+        }
+      ]
+    },
+    "expect": {
+      "value": 2
+    }
+  },
+  {
+    "name": "path.negative_index",
+    "expression": "items[-1].price",
+    "input": {
+      "items": [
+        {
+          "price": 1
+        },
+        {
+          "price": 2
+        }
+      ]
+    },
+    "expect": {
+      "value": 2
+    }
+  },
+  {
+    "name": "path.index_out_of_range_is_undefined",
+    "expression": "items[5]",
+    "input": {
+      "items": [
+        1
+      ]
+    },
+    "expect": {
+      "undefined": true
+    }
+  },
+  {
+    "name": "path.root_reference",
+    "expression": "$",
+    "input": {
+      "a": 1
+    },
+    "expect": {
+      "value": {
+        "a": 1
+      }
+    }
+  },
+  {
+    "name": "path.wildcard_sum",
+    "expression": "$sum(*)",
+    "input": {
+      "a": 1,
+      "b": 2
+    },
+    "expect": {
+      "value": 3
+    }
+  },
+  {
+    "name": "path.variable_block",
+    "expression": "($x := 2; $x * 3)",
+    "input": {},
+    "expect": {
+      "value": 6
+    }
+  },
+  {
+    "name": "number.precedence",
+    "expression": "1 + 2 * 3",
+    "input": {},
+    "expect": {
+      "value": 7
+    }
+  },
+  {
+    "name": "number.division_is_float",
+    "expression": "7 / 2",
+    "input": {},
+    "expect": {
+      "value": 3.5
+    }
+  },
+  {
+    "name": "number.modulo",
+    "expression": "7 % 3",
+    "input": {},
+    "expect": {
+      "value": 1
+    }
+  },
+  {
+    "name": "number.float_repr_third",
+    "expression": "1 / 3",
+    "input": {},
+    "expect": {
+      "value": 0.3333333333333333
+    }
+  },
+  {
+    "name": "number.float_repr_sum",
+    "expression": "0.1 + 0.2",
+    "input": {},
+    "expect": {
+      "value": 0.30000000000000004
+    }
+  },
+  {
+    "name": "number.string_integral_float",
+    "expression": "$string(1.0)",
+    "input": {},
+    "expect": {
+      "value": "1"
+    }
+  },
+  {
+    "name": "number.string_small_decimal",
+    "expression": "$string(0.000001)",
+    "input": {},
+    "expect": {
+      "value": "0.000001"
+    }
+  },
+  {
+    "name": "number.string_small_exponent",
+    "expression": "$string(1e-7)",
+    "input": {},
+    "expect": {
+      "value": "1e-7"
+    }
+  },
+  {
+    "name": "number.string_large_exponent",
+    "expression": "$string(1e21)",
+    "input": {},
+    "expect": {
+      "value": "1e+21"
+    }
+  },
+  {
+    "name": "number.string_negative_zero",
+    "expression": "$string(-0)",
+    "input": {},
+    "expect": {
+      "value": "0"
+    }
+  },
+  {
+    "name": "number.parse_decimal_string",
+    "expression": "$number(\"12.5\")",
+    "input": {},
+    "expect": {
+      "value": 12.5
+    }
+  },
+  {
+    "name": "number.parse_exponent_string",
+    "expression": "$number(\"1e3\")",
+    "input": {},
+    "expect": {
+      "value": 1000
+    }
+  },
+  {
+    "name": "number.parse_bad_string_is_type_error",
+    "expression": "$number(\"abc\")",
+    "input": {},
+    "expect": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "number.add_string_is_type_error",
+    "expression": "1 + \"2\"",
+    "input": {},
+    "expect": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "string.concat_number",
+    "expression": "\"n=\" & 1.5",
+    "input": {},
+    "expect": {
+      "value": "n=1.5"
+    }
+  },
+  {
+    "name": "string.concat_null_literal_is_anull",
+    "expression": "\"a\" & null",
+    "input": {},
+    "expect": {
+      "value": "anull"
+    }
+  },
+  {
+    "name": "string.concat_null_path_is_anull",
+    "expression": "\"a\" & x",
+    "input": {
+      "x": null
+    },
+    "expect": {
+      "value": "anull"
+    }
+  },
+  {
+    "name": "string.concat_undefined_is_empty",
+    "expression": "\"a\" & missing",
+    "input": {},
+    "expect": {
+      "value": "a"
+    }
+  },
+  {
+    "name": "string.uppercase",
+    "expression": "$uppercase(\"abc\")",
+    "input": {},
+    "expect": {
+      "value": "ABC"
+    }
+  },
+  {
+    "name": "string.uppercase_number_is_type_error",
+    "expression": "$uppercase(1)",
+    "input": {},
+    "expect": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "string.substring",
+    "expression": "$substring(\"hello\", 1, 3)",
+    "input": {},
+    "expect": {
+      "value": "ell"
+    }
+  },
+  {
+    "name": "string.substring_negative_start",
+    "expression": "$substring(\"hello\", -3)",
+    "input": {},
+    "expect": {
+      "value": "llo"
+    }
+  },
+  {
+    "name": "string.length_bmp",
+    "expression": "$length(\"héllo\")",
+    "input": {},
+    "expect": {
+      "value": 5
+    }
+  },
+  {
+    "name": "string.join_with_separator",
+    "expression": "$join([\"a\", \"b\"], \"-\")",
+    "input": {},
+    "expect": {
+      "value": "a-b"
+    }
+  },
+  {
+    "name": "string.join_default_separator",
+    "expression": "$join([\"a\", \"b\"])",
+    "input": {},
+    "expect": {
+      "value": "ab"
+    }
+  },
+  {
+    "name": "string.split_plain",
+    "expression": "$split(\"a,b,c\", \",\")",
+    "input": {},
+    "expect": {
+      "value": [
+        "a",
+        "b",
+        "c"
+      ]
+    }
+  },
+  {
+    "name": "string.split_regex",
+    "expression": "$split(\"a1b2\", /[0-9]/)",
+    "input": {},
+    "expect": {
+      "value": [
+        "a",
+        "b",
+        ""
+      ]
+    }
+  },
+  {
+    "name": "string.contains_plain",
+    "expression": "$contains(\"hello\", \"ell\")",
+    "input": {},
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "regex.replace_all",
+    "expression": "$replace(\"a1b22\", /[0-9]+/, \"#\")",
+    "input": {},
+    "expect": {
+      "value": "a#b#"
+    }
+  },
+  {
+    "name": "regex.replace_group_reference",
+    "expression": "$replace(\"abc\", /(b)/, \"[$1]\")",
+    "input": {},
+    "expect": {
+      "value": "a[b]c"
+    }
+  },
+  {
+    "name": "regex.match_case_flag",
+    "expression": "$match(\"ABC\", /b/i).match",
+    "input": {},
+    "expect": {
+      "value": "B"
+    }
+  },
+  {
+    "name": "regex.match_index_after_multibyte",
+    "expression": "$match(\"ééx\", /x/).index",
+    "input": {},
+    "expect": {
+      "value": 2
+    }
+  },
+  {
+    "name": "regex.contains_regex",
+    "expression": "$contains(\"hello\", /^h/)",
+    "input": {},
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "regex.digit_class_escape_is_allowed",
+    "expression": "$match(\"a1\", /\\d/).match",
+    "input": {},
+    "expect": {
+      "value": "1"
+    }
+  },
+  {
+    "name": "regex.backreference_is_unsupported",
+    "expression": "$match(\"aa\", /(a)\\1/)",
+    "input": {},
+    "expect": {
+      "error": "unsupported"
+    }
+  },
+  {
+    "name": "regex.lookahead_is_unsupported",
+    "expression": "$match(\"ab\", /a(?=b)/)",
+    "input": {},
+    "expect": {
+      "error": "unsupported"
+    }
+  },
+  {
+    "name": "regex.lookbehind_is_unsupported",
+    "expression": "$match(\"ba\", /(?<=b)a/)",
+    "input": {},
+    "expect": {
+      "error": "unsupported"
+    }
+  },
+  {
+    "name": "bool.literal_true",
+    "expression": "true",
+    "input": {},
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "bool.not_of_null",
+    "expression": "$not(null)",
+    "input": {},
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "bool.boolean_of_empty_string",
+    "expression": "$boolean(\"\")",
+    "input": {},
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "bool.boolean_of_empty_array",
+    "expression": "$boolean([])",
+    "input": {},
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "bool.boolean_of_zero",
+    "expression": "$boolean(0)",
+    "input": {},
+    "expect": {
+      "value": false
+    }
+  },
+  {
+    "name": "bool.and_or_precedence",
+    "expression": "true and false or true",
+    "input": {},
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "null.literal",
+    "expression": "null",
+    "input": {},
+    "expect": {
+      "value": null
+    }
+  },
+  {
+    "name": "null.equals_null_path",
+    "expression": "x = null",
+    "input": {
+      "x": null
+    },
+    "expect": {
+      "value": true
+    }
+  },
+  {
+    "name": "array.predicate_filter_then_path",
+    "expression": "items[price > 1].name",
+    "input": {
+      "items": [
+        {
+          "name": "a",
+          "price": 1
+        },
+        {
+          "name": "b",
+          "price": 2
+        },
+        {
+          "name": "c",
+          "price": 3
+        }
+      ]
+    },
+    "expect": {
+      "value": [
+        "b",
+        "c"
+      ]
+    }
+  },
+  {
+    "name": "array.count",
+    "expression": "$count([1, 2, 3])",
+    "input": {},
+    "expect": {
+      "value": 3
+    }
+  },
+  {
+    "name": "array.sum",
+    "expression": "$sum([1, 2, 3.5])",
+    "input": {},
+    "expect": {
+      "value": 6.5
+    }
+  },
+  {
+    "name": "array.sum_empty",
+    "expression": "$sum([])",
+    "input": {},
+    "expect": {
+      "value": 0
+    }
+  },
+  {
+    "name": "array.sum_mixed_is_type_error",
+    "expression": "$sum([1, \"a\"])",
+    "input": {},
+    "expect": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "array.range",
+    "expression": "[1..5]",
+    "input": {},
+    "expect": {
+      "value": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    }
+  },
+  {
+    "name": "array.undefined_items_are_dropped",
+    "expression": "[1, missing, 3]",
+    "input": {},
+    "expect": {
+      "value": [
+        1,
+        3
+      ]
+    }
+  },
+  {
+    "name": "array.map",
+    "expression": "$map([1, 2, 3], function($v) { $v * 2 })",
+    "input": {},
+    "expect": {
+      "value": [
+        2,
+        4,
+        6
+      ]
+    }
+  },
+  {
+    "name": "array.filter",
+    "expression": "$filter([1, 2, 3, 4], function($v) { $v % 2 = 0 })",
+    "input": {},
+    "expect": {
+      "value": [
+        2,
+        4
+      ]
+    }
+  },
+  {
+    "name": "array.reduce",
+    "expression": "$reduce([1, 2, 3], function($a, $b) { $a + $b })",
+    "input": {},
+    "expect": {
+      "value": 6
+    }
+  },
+  {
+    "name": "array.reduce_with_initial_value",
+    "expression": "$reduce([], function($a, $b) { $a + $b }, 10)",
+    "input": {},
+    "expect": {
+      "value": 10
+    }
+  },
+  {
+    "name": "array.sort_numbers",
+    "expression": "$sort([3, 1, 2])",
+    "input": {},
+    "expect": {
+      "value": [
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  {
+    "name": "array.sort_by_comparator",
+    "expression": "$sort(items, function($l, $r) { $l.n > $r.n }).n",
+    "input": {
+      "items": [
+        {
+          "n": 2
+        },
+        {
+          "n": 1
+        }
+      ]
+    },
+    "expect": {
+      "value": [
+        1,
+        2
+      ]
+    }
+  },
+  {
+    "name": "array.distinct",
+    "expression": "$distinct([1, 2, 2, 3, 1])",
+    "input": {},
+    "expect": {
+      "value": [
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  {
+    "name": "object.keys",
+    "expression": "$keys({\"a\": 1, \"b\": 2})",
+    "input": {},
+    "expect": {
+      "value": [
+        "a",
+        "b"
+      ]
+    }
+  },
+  {
+    "name": "object.lookup",
+    "expression": "$lookup({\"a\": 1}, \"a\")",
+    "input": {},
+    "expect": {
+      "value": 1
+    }
+  },
+  {
+    "name": "object.lookup_missing_is_undefined",
+    "expression": "$lookup({\"a\": 1}, \"z\")",
+    "input": {},
+    "expect": {
+      "undefined": true
+    }
+  },
+  {
+    "name": "object.merge",
+    "expression": "$merge([{\"a\": 1}, {\"b\": 2}])",
+    "input": {},
+    "expect": {
+      "value": {
+        "a": 1,
+        "b": 2
+      }
+    }
+  },
+  {
+    "name": "object.construct_from_paths",
+    "expression": "{\"name\": name, \"total\": $sum(items.price)}",
+    "input": {
+      "name": "cart",
+      "items": [
+        {
+          "price": 1
+        },
+        {
+          "price": 2
+        }
+      ]
+    },
+    "expect": {
+      "value": {
+        "name": "cart",
+        "total": 3
+      }
+    }
+  },
+  {
+    "name": "object.undefined_value_is_omitted",
+    "expression": "{\"a\": 1, \"b\": missing}",
+    "input": {},
+    "expect": {
+      "value": {
+        "a": 1
+      }
+    }
+  },
+  {
+    "name": "object.group_by_key",
+    "expression": "items{category: $sum(price)}",
+    "input": {
+      "items": [
+        {
+          "category": "x",
+          "price": 1
+        },
+        {
+          "category": "y",
+          "price": 2
+        },
+        {
+          "category": "x",
+          "price": 2
+        }
+      ]
+    },
+    "expect": {
+      "value": {
+        "x": 3,
+        "y": 2
+      }
+    }
+  },
+  {
+    "name": "object.string_is_compact_json",
+    "expression": "$string({\"a\": [1, 2]})",
+    "input": {},
+    "expect": {
+      "value": "{\"a\":[1,2]}"
+    }
+  },
+  {
+    "name": "cond.ternary_true_branch",
+    "expression": "x > 1 ? \"big\" : \"small\"",
+    "input": {
+      "x": 2
+    },
+    "expect": {
+      "value": "big"
+    }
+  },
+  {
+    "name": "cond.undefined_condition_is_false",
+    "expression": "missing ? 1 : 2",
+    "input": {},
+    "expect": {
+      "value": 2
+    }
+  },
+  {
+    "name": "cond.null_condition_is_false",
+    "expression": "x ? \"y\" : \"n\"",
+    "input": {
+      "x": null
+    },
+    "expect": {
+      "value": "n"
+    }
+  },
+  {
+    "name": "cond.without_else_is_undefined",
+    "expression": "x > 5 ? \"yes\"",
+    "input": {
+      "x": 1
+    },
+    "expect": {
+      "undefined": true
+    }
+  },
+  {
+    "name": "default.coalesce_undefined",
+    "expression": "missing ?? \"d\"",
+    "input": {},
+    "expect": {
+      "value": "d"
+    }
+  },
+  {
+    "name": "default.coalesce_keeps_null",
+    "expression": "x ?? \"d\"",
+    "input": {
+      "x": null
+    },
+    "expect": {
+      "value": null
+    }
+  },
+  {
+    "name": "default.coalesce_keeps_zero",
+    "expression": "x ?? \"d\"",
+    "input": {
+      "x": 0
+    },
+    "expect": {
+      "value": 0
+    }
+  },
+  {
+    "name": "default.elvis_null",
+    "expression": "x ?: \"d\"",
+    "input": {
+      "x": null
+    },
+    "expect": {
+      "value": "d"
+    }
+  },
+  {
+    "name": "default.elvis_empty_string",
+    "expression": "x ?: \"d\"",
+    "input": {
+      "x": ""
+    },
+    "expect": {
+      "value": "d"
+    }
+  },
+  {
+    "name": "default.elvis_zero",
+    "expression": "x ?: \"d\"",
+    "input": {
+      "x": 0
+    },
+    "expect": {
+      "value": "d"
+    }
+  },
+  {
+    "name": "default.elvis_false",
+    "expression": "x ?: \"d\"",
+    "input": {
+      "x": false
+    },
+    "expect": {
+      "value": "d"
+    }
+  },
+  {
+    "name": "default.elvis_empty_array",
+    "expression": "x ?: \"d\"",
+    "input": {
+      "x": []
+    },
+    "expect": {
+      "value": "d"
+    }
+  },
+  {
+    "name": "default.elvis_keeps_truthy",
+    "expression": "x ?: \"d\"",
+    "input": {
+      "x": 5
+    },
+    "expect": {
+      "value": 5
+    }
+  },
+  {
+    "name": "default.elvis_undefined",
+    "expression": "missing ?: \"d\"",
+    "input": {},
+    "expect": {
+      "value": "d"
+    }
+  },
+  {
+    "name": "error.syntax_unclosed_paren",
+    "expression": "(1 + 2",
+    "input": {},
+    "expect": {
+      "error": "syntax"
+    }
+  },
+  {
+    "name": "error.syntax_dangling_operator",
+    "expression": "1 +",
+    "input": {},
+    "expect": {
+      "error": "syntax"
+    }
+  },
+  {
+    "name": "error.syntax_bad_object",
+    "expression": "{\"a\" 1}",
+    "input": {},
+    "expect": {
+      "error": "syntax"
+    }
+  },
+  {
+    "name": "error.unknown_function_is_type_error",
+    "expression": "$nosuch(1)",
+    "input": {},
+    "expect": {
+      "error": "type"
+    }
+  },
+  {
+    "name": "error.deep_recursion_is_too_deep",
+    "expression": "($f := function($n) { $n = 0 ? 0 : 1 + $f($n - 1) }; $f(100000))",
+    "input": {},
+    "expect": {
+      "error": "too_deep"
+    }
+  },
+  {
+    "name": "error.endless_loop_times_out",
+    "expression": "($f := function($n) { $f($n + 1) }; $f(0))",
+    "input": {},
+    "expect": {
+      "error": "timeout"
+    }
+  },
+  {
+    "name": "error.huge_range_is_sequence_limit",
+    "expression": "[1..100000]",
+    "input": {},
+    "expect": {
+      "error": "sequence_limit"
+    }
+  },
+  {
+    "name": "error.range_beyond_engine_cap_is_sequence_limit",
+    "expression": "[1..20000000]",
+    "input": {},
+    "expect": {
+      "error": "sequence_limit"
+    }
+  },
+  {
+    "name": "limit.sequence_under_limit_is_fine",
+    "expression": "$count([1..9000])",
+    "input": {},
+    "expect": {
+      "value": 9000
+    }
+  },
+  {
+    "name": "number.division_by_zero_is_type_error",
+    "expression": "1 / 0",
+    "input": {},
+    "expect": {
+      "error": "type"
+    }
+  }
+]

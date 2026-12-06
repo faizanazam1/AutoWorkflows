@@ -11,3 +11,7 @@ Five canonical roles, using the default label strings: `needs-triage`, `needs-in
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Commits
+
+Commit as `faizanazam1 <faizanazam1@users.noreply.github.com>`. Do not add `Co-Authored-By` or `Claude-Session` trailers to commit messages.

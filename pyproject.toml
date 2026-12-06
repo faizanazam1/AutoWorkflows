@@ -1,14 +1,120 @@
 [project]
 name = "autoworkflows"
 version = "0.1.0"
-description = "Add your description here"
+description = "Workflow orchestration engine"
 readme = "README.md"
-requires-python = ">=3.12"
-dependencies = []
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg",
+    "alembic",
+    "pydantic>=2",
+    "pydantic-settings",
+    "httpx",
+    "uuid6>=2025.0.1",
+    "argon2-cffi>=25.1.0",
+    "jsonata-python>=0.7.2",
+    "google-re2>=1.1.20251105",
+    "cryptography>=51.0.1",
+    "opentelemetry-api>=1.46.1",
+    "opentelemetry-sdk>=1.46.1",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.1",
+]
 
 [project.scripts]
 autoworkflows = "autoworkflows:main"
 
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "testcontainers[postgres]",
+    "ruff",
+    "pyright",
+    "import-linter",
+    "hypothesis>=6.170.29",
+]
+
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "basic"
+strict = ["src/autoworkflows/domain", "src/autoworkflows/engine"]
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+testpaths = ["tests"]
+# Load tests (tests/load, `make load`) are measurements, not gates: deselected unless -m load is
+# given on the command line, which overrides this (addopts come first).
+addopts = ["-m", "not load"]
+markers = [
+    "faults: seam B process-level fault tests (real worker subprocesses killed at failpoints)",
+    "load: load and noisy-tenant measurements on the real clock (tests/load, deselected by default)",
+]
+
+[tool.importlinter]
+root_package = "autoworkflows"
+
+[[tool.importlinter.contracts]]
+name = "domain imports nothing else from the project"
+type = "forbidden"
+source_modules = ["autoworkflows.domain"]
+forbidden_modules = [
+    "autoworkflows.engine",
+    "autoworkflows.nodes",
+    "autoworkflows.triggers",
+    "autoworkflows.api",
+    "autoworkflows.infra",
+    "autoworkflows.main",
+]
+
+[[tool.importlinter.contracts]]
+name = "api and engine are independent"
+type = "independence"
+modules = ["autoworkflows.api", "autoworkflows.engine"]
+
+[[tool.importlinter.contracts]]
+name = "nodes depend only on domain and the SDK"
+type = "forbidden"
+source_modules = ["autoworkflows.nodes"]
+forbidden_modules = [
+    "autoworkflows.api",
+    "autoworkflows.engine",
+    "autoworkflows.triggers",
+    "autoworkflows.infra",
+]
+
+[[tool.importlinter.contracts]]
+name = "runs is shared by api, triggers and engine, so it imports none of them"
+type = "forbidden"
+source_modules = ["autoworkflows.runs"]
+forbidden_modules = [
+    "autoworkflows.api",
+    "autoworkflows.engine",
+    "autoworkflows.triggers",
+]
+
+[[tool.importlinter.contracts]]
+name = "triggers may not import api or engine"
+type = "forbidden"
+source_modules = ["autoworkflows.triggers"]
+forbidden_modules = [
+    "autoworkflows.api",
+    "autoworkflows.engine",
+]

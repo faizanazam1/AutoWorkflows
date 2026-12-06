@@ -1,0 +1,9 @@
+# HTTPS for the hosted demo (deploy/compose.prod.yml). Caddy obtains and renews the certificate
+# for $DOMAIN itself; ports 80 and 443 must be open to the internet.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:8000 {
+		# Run timelines are Server-Sent Events: pass each event through at once.
+		flush_interval -1
+	}
+}
