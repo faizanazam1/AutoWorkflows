@@ -4,11 +4,15 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `docker compose up` with no setup brings up the app and Postgres 17, using a `.env.example` of dev defaults
-- [ ] `GET /api/v1/health` reports app and database status
-- [ ] The built SPA placeholder is served at `/`, and unknown non-API paths fall back to it
-- [ ] Alembic runs on startup or with one command; the baseline migration is empty
-- [ ] `make test` runs pytest with testcontainers Postgres 17 locally
-- [ ] GitHub Actions runs ruff, pyright and pytest on every push
+- [x] `docker compose up` with no setup brings up the app and Postgres 17, using a `.env.example` of dev defaults
+- [x] `GET /api/v1/health` reports app and database status
+- [x] The built SPA placeholder is served at `/`, and unknown non-API paths fall back to it
+- [x] Alembic runs on startup or with one command; the baseline migration is empty
+- [x] `make test` runs pytest with testcontainers Postgres 17 locally
+- [x] GitHub Actions runs ruff, pyright and pytest on every push
+
+## Comments
+
+- Implemented. `docker compose build` was verified only with a sandbox CA injected (the sandbox TLS proxy is not trusted inside build containers); confirm stock build on a normal machine.
