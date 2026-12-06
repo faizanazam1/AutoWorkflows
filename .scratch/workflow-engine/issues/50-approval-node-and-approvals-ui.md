@@ -15,3 +15,4 @@
 
 - Lead: an `approvals` table (migration 0031) holds one row per suspend; `Suspend.approval` in the node SDK lets the engine open it without knowing the node type. Decisions lock Run, then approval, then Step; two concurrent decisions give one 200 and one 409 `approval_decided`. A pending approval whose Step is no longer waiting is 409 `approval_closed`.
 - A cancelled Run leaves its approval row `pending`; the pending list hides it because its Step is not waiting. Timeouts set it `timed_out` and the Step fails `approval_timeout`.
+- Lead (code review): an Approval timeout fails `approval_timeout`, not `wait_timeout`: same mechanism as Wait, a more specific class.

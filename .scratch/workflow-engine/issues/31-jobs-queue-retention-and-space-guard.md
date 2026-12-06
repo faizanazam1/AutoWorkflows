@@ -14,3 +14,5 @@
 ## Comments
 
 - Global `jobs` and `system_state` tables; workers claim Jobs only when no Step is claimable; idle workers enqueue the hourly prune (dedupe key). Guest deletion is two-pass across hours. Lead changes: prune cancels through `runs.end_run`; the size override reads only `AW_TEST_ONLY_DB_STORAGE_USED_BYTES`. A Job handler error fails the Job without retry. Untested: Job lease recovery after a crash, the 0023 downgrade.
+- Lead (code review): Jobs are not retried. A failed `cancel_run` leaves the child running until its own deadline (never later than the parent's); a failed `loop_refill` leaves the Loop Step waiting until the Run's deadline. Both are logged.
+- Lead (code review): a Guest Workspace whose Triggers keep starting Runs can have its deletion delayed, because deletion requires no open Run when the hourly pass looks.

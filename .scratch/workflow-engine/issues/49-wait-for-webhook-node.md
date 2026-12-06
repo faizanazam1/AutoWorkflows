@@ -13,3 +13,4 @@
 ## Comments
 
 - Lead: the resume URL is sealed with the keyring while the Step waits, so `steps.<key>.resume_url` can be shown to the author without storing the raw token. Only the hash is used for lookup. The timeout goes through the scheduler with `reason = timeout`.
+- Lead (code review): the engine wakes a due waiting Step with `resume.reason = timer`; the Wait node reads a timer wake as its timeout and fails `wait_timeout`. The spec's `reason = timeout` name is not used. The wake goes `waiting` → `running` directly (the claim takes it), not through `queued`.

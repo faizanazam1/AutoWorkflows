@@ -16,3 +16,4 @@
 ## Comments
 
 - Lead: depth counts from the Root Run (depth 0); bodies may nest up to level 3. Cancelling a parent does not cascade to its Child Runs yet; that is ticket 53.
+- Lead (code review): a Workflow output Expression that fails to evaluate fails the Run with `failure_reason = output_failed`, a deliberate exception to "a Run fails iff a Step has an Unhandled failure": a parent must not receive a silent null.

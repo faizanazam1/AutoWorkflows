@@ -15,3 +15,4 @@
 ## Comments
 
 - Only failure outcomes spend retry budget, so suspend/resume is free and non-suspending Steps behave as before. `step_runs.resume` (0024) carries the timer resume through deferrals and lease recovery. Delay supports `duration_s` only (no `until`). Resume tokens and spawned children fail as `unsupported_suspend` until tickets 49/51.
+- Lead (code review): suspending nodes (Delay, Wait, Approval, Sub-workflow, Loop) default to 1 attempt, as the spec sets for Delay. A worker crash during a resumed Attempt therefore fails the Step `lease_expired` (routable through the Error edge) rather than retrying it.
