@@ -34,3 +34,21 @@ jobs:
       - run: npx biome check .
       - run: npm test
       - run: npm run build
+
+  api-contract:
+    # The committed OpenAPI document and the generated TS types must match the backend.
+    # tests/test_openapi_fresh.py also checks the document inside the backend job.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run check:api
+        working-directory: frontend

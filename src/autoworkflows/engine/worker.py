@@ -10,6 +10,7 @@ import logging
 from typing import Any, cast
 
 import asyncpg  # pyright: ignore[reportMissingTypeStubs]
+from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -19,6 +20,7 @@ from autoworkflows.engine.runtime import run_claimed_step
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import STRICT_POLICY, GuardedHttpClient, SsrfPolicy
+from autoworkflows.infra.tracing import RunTracing
 from autoworkflows.nodes.registry import NodeRegistry
 
 logger = logging.getLogger("autoworkflows.engine.worker")
@@ -62,7 +64,10 @@ class Worker:
         concurrency: int = 4,
         *,
         http_policy: SsrfPolicy = STRICT_POLICY,
+        tracer_provider: TracerProvider | None = None,
     ) -> None:
+        """`tracer_provider` (built by infra.tracing.new_tracer_provider) turns on Run spans. None
+        (the default) emits none."""
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
         self._engine = engine_engine
@@ -75,6 +80,7 @@ class Worker:
         # One SSRF-guarded client per worker. Production always passes STRICT_POLICY (the
         # default); only test fixtures pass another policy.
         self._http = OutboundHttp(GuardedHttpClient(http_policy))
+        self._tracing = RunTracing(tracer_provider) if tracer_provider is not None else None
         # Set once run_forever is LISTENing, so a caller can avoid a missed NOTIFY.
         self.listening = asyncio.Event()
 
@@ -152,6 +158,7 @@ class Worker:
             self._expressions,
             self._http,
             claimed,
+            self._tracing,
         )
 
     async def _process(self, claimed: ClaimedStep) -> None:

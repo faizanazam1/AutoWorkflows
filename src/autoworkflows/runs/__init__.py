@@ -4,6 +4,13 @@ This package must not import api, engine or triggers (import-linter contract). I
 connection it is given; the caller decides the database role.
 """
 
-from autoworkflows.runs.creation import RunCreationError, create_run
+from autoworkflows.runs.admission import admit_queued, lock_workflow
+from autoworkflows.runs.creation import ConcurrencyLimitReached, RunCreationError, create_run
 
-__all__ = ["RunCreationError", "create_run"]
+__all__ = [
+    "ConcurrencyLimitReached",
+    "RunCreationError",
+    "admit_queued",
+    "create_run",
+    "lock_workflow",
+]

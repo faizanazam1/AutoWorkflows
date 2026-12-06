@@ -3,6 +3,11 @@
 One transaction, on the caller's connection: the Run row, one Step row per Node, and a NOTIFY.
 Root Steps (no incoming Edges) are queued at once; the rest wait for their upstream Steps. The
 Graph is validated again here, against the Node catalog the caller passes in.
+
+Admission (ticket 30, runs/admission.py): the Workflow row is locked FOR UPDATE. Queued Runs
+ahead of this one take any free slot first. If the Workflow is still at its cap, `queue` inserts
+this Run as a single `queued` row with no Steps, and `drop` raises ConcurrencyLimitReached and
+creates nothing.
 """
 
 import json
@@ -15,8 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog, validate_graph
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import runs, step_runs, workflow_versions, workflows
-from autoworkflows.runs.events import append_events, run_status_event, step_status_event
+from autoworkflows.infra.schema import runs, workflow_versions
+from autoworkflows.runs.admission import (
+    admit_queued,
+    insert_steps,
+    lock_workflow,
+    run_clock,
+)
+from autoworkflows.runs.events import append_events, run_status_event
 from autoworkflows.runs.quotas import (
     RUNS_METRIC,
     STEPS_METRIC,
@@ -44,6 +55,20 @@ class RunCreationError(Exception):
         self.errors = errors or []
 
 
+class ConcurrencyLimitReached(Exception):
+    """The Workflow is at `max_concurrent_runs` and its `on_limit` is `drop` (ticket 30). The API
+    maps it to 429 `concurrency_limit`. Nothing was created."""
+
+    def __init__(self, *, limit: int, running: int) -> None:
+        self.limit = limit
+        self.running = running
+        self.message = (
+            f"The workflow already has {running} of {limit} Runs running, "
+            "and it drops Runs over its concurrency limit"
+        )
+        super().__init__(self.message)
+
+
 async def create_run(
     conn: AsyncConnection,
     *,
@@ -56,27 +81,21 @@ async def create_run(
     idempotency_key: str | None = None,
     version_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    """Create a Run of a Workflow Version and its Steps. Returns the Run id.
+    """Create a Run of a Workflow Version and its Steps, or a queued Run. Returns the Run id.
 
-    The Workflow row is locked FOR SHARE, so an archive cannot land between the check and the
-    insert. Manual Runs do not check `enabled`: it pauses automatic Triggers only.
+    The Workflow row is locked FOR UPDATE, so an archive cannot land between the check and the
+    insert, and two creates cannot both take the last slot. Manual Runs do not check `enabled`:
+    it pauses automatic Triggers only.
 
     Daily quotas (raise QuotaExceeded, which rolls back with the caller's transaction): once
     today's Steps reach the limit, no new Run starts, whatever its kind. A Child Run counts
     Steps only, so it skips the Runs-per-day increment. The Run increment is taken here, in
-    the same transaction as the Run row, so a refused Run leaves no count behind.
+    the same transaction as the Run row, so a refused Run leaves no count behind. Quotas are
+    checked before Admission.
+
+    Raises ConcurrencyLimitReached when the Workflow is at its cap and `on_limit` is `drop`.
     """
-    wf = (
-        await conn.execute(
-            select(
-                workflows.c.archived_at,
-                workflows.c.active_version_id,
-                workflows.c.run_timeout_s,
-            )
-            .where(workflows.c.id == workflow_id)
-            .with_for_update(read=True)
-        )
-    ).one_or_none()
+    wf = await lock_workflow(conn, workflow_id)
     if wf is None:
         raise RunCreationError("not_found", "Workflow not found")
     if wf.archived_at is not None:
@@ -125,70 +144,55 @@ async def create_run(
                 retry_after_s=reset.retry_after_s,
             )
 
-    # The database owns the clock (ADR-0008). One statement gives both instants so they agree.
-    clock = (
-        await conn.execute(
-            text(
-                "WITH t AS (SELECT app_now() AS now) "
-                "SELECT now, now + make_interval(secs => :run_timeout_s) AS deadline FROM t"
-            ),
-            {"run_timeout_s": wf.run_timeout_s},
-        )
-    ).one()
-    now, deadline = clock.now, clock.deadline
+    # Admission. Queued Runs of this Workflow that are ahead of this one take free slots first.
+    running = await admit_queued(
+        conn,
+        workspace_id=workspace_id,
+        workflow_id=workflow_id,
+        max_concurrent_runs=wf.max_concurrent_runs,
+        run_timeout_s=wf.run_timeout_s,
+    )
+    # Child Runs ignore the Body Workflow's cap (spec "Body Workflows"); they are never queued.
+    limit = None if trigger_kind == "child" else wf.max_concurrent_runs
+    at_limit = limit is not None and running >= limit
+    if limit is not None and at_limit and wf.on_limit == "drop":
+        raise ConcurrencyLimitReached(limit=limit, running=running)
 
+    # The database owns the clock (ADR-0008). One statement gives both instants so they agree.
+    clock = await run_clock(conn, wf.run_timeout_s)
     run_id = new_id()
+    common: dict[str, Any] = {
+        "id": run_id,
+        "workspace_id": workspace_id,
+        "workflow_id": workflow_id,
+        "workflow_version_id": version.id,
+        "trigger_kind": trigger_kind,
+        "trigger_payload": trigger_payload,
+        "idempotency_key": idempotency_key,
+        "lineage_id": run_id,
+        "created_at": clock.now,
+    }
+    if at_limit:
+        # queue: one row, no Steps, no start and no deadline until Admission.
+        await conn.execute(
+            insert(runs).values(**common, status="queued", pending_steps=0, deadline_at=None)
+        )
+        await append_events(conn, run_id, workspace_id, [run_status_event("queued")])
+        return run_id
+
     await conn.execute(
         insert(runs).values(
-            id=run_id,
-            workspace_id=workspace_id,
-            workflow_id=workflow_id,
-            workflow_version_id=version.id,
+            **common,
             status="running",
-            trigger_kind=trigger_kind,
-            trigger_payload=trigger_payload,
-            idempotency_key=idempotency_key,
-            lineage_id=run_id,
             pending_steps=len(graph.nodes),
-            deadline_at=deadline,
-            created_at=now,
-            started_at=now,
+            deadline_at=clock.deadline,
+            started_at=clock.now,
         )
     )
-
-    incoming = {node.key: 0 for node in graph.nodes}
-    for edge in graph.edges:
-        incoming[edge.to] += 1
-    step_rows: list[dict[str, Any]] = []
-    for node in graph.nodes:
-        is_root = incoming[node.key] == 0
-        step_rows.append(
-            {
-                "id": new_id(),
-                "workspace_id": workspace_id,
-                "run_id": run_id,
-                "node_key": node.key,
-                "node_type": node.type,
-                "type_version": node.type_version,
-                "status": "queued" if is_root else "pending",
-                "pending_deps": incoming[node.key],
-                "available_at": now if is_root else None,
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
-    await conn.execute(insert(step_runs), step_rows)
+    step_events = await insert_steps(
+        conn, run_id=run_id, workspace_id=workspace_id, graph=graph, now=clock.now
+    )
     # The timeline starts with the Run, then each queued Root Step, in the same transaction.
-    await append_events(
-        conn,
-        run_id,
-        workspace_id,
-        [run_status_event("running")]
-        + [
-            step_status_event(step_id=row["id"], node_key=row["node_key"], status="queued")
-            for row in step_rows
-            if row["status"] == "queued"
-        ],
-    )
+    await append_events(conn, run_id, workspace_id, [run_status_event("running"), *step_events])
     await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return run_id

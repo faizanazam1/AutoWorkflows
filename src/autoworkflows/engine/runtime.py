@@ -27,16 +27,18 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.domain.expression_data import build_expression_data
-from autoworkflows.domain.graph import Graph
+from autoworkflows.domain.graph import Graph, RetrySpec
 from autoworkflows.engine.credentials import EngineCredentials
 from autoworkflows.engine.logs import LogBuffer, flush_periodically
 from autoworkflows.engine.queue import ClaimedStep, begin_attempt
 from autoworkflows.engine.redaction import Redactor
+from autoworkflows.engine.trace_export import export_attempt, export_run
 from autoworkflows.engine.transitions import complete_step
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions
 from autoworkflows.infra.templates import TemplateError, resolve_config
+from autoworkflows.infra.tracing import RunTracing
 from autoworkflows.nodes.registry import NodeRegistry
 from autoworkflows.nodes.sdk import (
     Complete,
@@ -49,6 +51,7 @@ from autoworkflows.nodes.sdk import (
     MissingCredential,
     NodeResult,
     NodeType,
+    RetryPolicy,
     StepContext,
 )
 
@@ -65,6 +68,18 @@ class StepInputs:
     lineage_id: uuid.UUID
     # The expression input {"trigger": ..., "steps": {key: {"output": ...}}} for this Step.
     data: dict[str, Any]
+    # The Node's own retry override from the graph, or None for the Node type's default.
+    retry: RetrySpec | None = None
+
+
+def retry_policy(spec: RetrySpec | None, node_cls: type[NodeType] | None) -> RetryPolicy:
+    """The policy a Step retries under: the Node's override, else its type's default. An unknown
+    Node type gets one Attempt (it fails before it can run anyway)."""
+    if spec is not None:
+        return RetryPolicy(spec.max_attempts, spec.base_delay_s, spec.max_delay_s)
+    if node_cls is not None:
+        return node_cls.default_retry
+    return RetryPolicy(max_attempts=1)
 
 
 @dataclass(frozen=True)
@@ -110,7 +125,9 @@ async def load_step_inputs(conn: AsyncConnection, claimed: ClaimedStep) -> StepI
     data = build_expression_data(
         run.trigger_payload, outputs, [key for key, _status, _output, _handled in rows]
     )
-    return StepInputs(raw_config=node.config, lineage_id=run.lineage_id, data=data)
+    return StepInputs(
+        raw_config=node.config, lineage_id=run.lineage_id, data=data, retry=node.retry
+    )
 
 
 async def run_claimed_step(
@@ -121,11 +138,13 @@ async def run_claimed_step(
     expressions: Expressions,
     http: HttpClientPort,
     claimed: ClaimedStep,
+    tracing: RunTracing | None = None,
 ) -> None:
     """Run one Step from its claim to its completion. Fenced-out Steps are dropped silently.
 
     `api_engine` (role aw_api) and `keyring` are for credentials: the executor reads them under
-    RLS and decrypts them (engine/credentials.py).
+    RLS and decrypts them (engine/credentials.py). `tracing` (None: no spans) is called after
+    the completion transaction commits (engine/trace_export.py).
     """
     async with engine.begin() as conn:
         inputs = await load_step_inputs(conn, claimed)
@@ -170,7 +189,16 @@ async def run_claimed_step(
         if scrubbed_input != stored_input:
             await _store_scrubbed_input(engine, claimed, scrubbed_input)
     async with engine.begin() as conn:
-        await complete_step(conn, claimed, _scrub_result(redactor, result))
+        completion = await complete_step(
+            conn,
+            claimed,
+            _scrub_result(redactor, result),
+            retry_policy(inputs.retry, node_cls),
+        )
+    if tracing is not None and completion != "fenced":
+        await export_attempt(engine, tracing, claimed)
+        if completion == "finalized":
+            await export_run(engine, tracing, claimed.run_id)
 
 
 async def _store_scrubbed_input(
@@ -302,7 +330,7 @@ async def _execute(
     except CredentialUnreadable:
         return Fail("credential_unreadable", "the credential could not be decrypted", False)
     except Exception as exc:
-        # Retries arrive with ticket 22; until then an unexpected error fails the Step. The log
+        # An unexpected error is retryable (spec "Retries and error classification"). The log
         # line carries the type and the scrubbed message, not the traceback: the message of an
         # exception can contain a secret the executor was handed.
         message = redactor.scrub_text(str(exc))

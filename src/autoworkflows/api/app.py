@@ -1,9 +1,11 @@
 """Application factory for the HTTP API and the SPA."""
 
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.api.csrf import CsrfHeaderMiddleware
@@ -30,6 +32,18 @@ from autoworkflows.infra.settings import Settings
 from autoworkflows.nodes.registry import NodeRegistry, default_registry
 
 Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
+
+
+def _operation_id(route: APIRoute) -> str:
+    """FastAPI's default operation id, but built from the lowest method name.
+
+    The default takes the first element of a set of methods, and set order changes between
+    processes (string hashing). A route with two methods, such as the webhook intake, would then
+    get a different id on each export, so the committed frontend/openapi.json would drift.
+    Single-method routes get the same ids as the default.
+    """
+    base = re.sub(r"\W", "_", f"{route.name}{route.path_format}")
+    return f"{base}_{min(route.methods or {'get'}).lower()}"
 
 
 def create_app(
@@ -59,7 +73,11 @@ def create_app(
             if owns_expressions:
                 pool.close()
 
-    app = FastAPI(title="AutoWorkflows", lifespan=run_lifespan)
+    app = FastAPI(
+        title="AutoWorkflows",
+        lifespan=run_lifespan,
+        generate_unique_id_function=_operation_id,
+    )
     app.state.engine = engine
     app.state.settings = settings
     app.state.email_sender = email_sender or ConsoleEmailSender()

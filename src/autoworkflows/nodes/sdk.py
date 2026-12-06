@@ -41,11 +41,16 @@ class Complete:
 
 @dataclass(frozen=True)
 class Fail:
-    """The Step failed. Unhandled unless an error edge routes it (ticket 13 treats all as fatal)."""
+    """The Step failed. A retryable failure is retried while Attempts remain (spec "Retries and
+    error classification"); otherwise it is routed by an error edge, or is Unhandled.
+
+    `retry_after_s` is the server's Retry-After in seconds. The engine waits the larger of it and
+    the backoff, and fails the Step as rate_limited_too_long when it is over 15 minutes."""
 
     error_class: str
     message: str
     retryable: bool = False
+    retry_after_s: float | None = None
 
 
 class ExpressionFailed(Exception):

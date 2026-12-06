@@ -32,10 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
-from autoworkflows.infra.schema import runs, triggers, workflows
+from autoworkflows.infra.crypto import DecryptionError, Keyring, credential_aad
+from autoworkflows.infra.schema import credentials, runs, triggers, workflows
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
-from autoworkflows.runs import RunCreationError, create_run
+from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
 from autoworkflows.runs.quotas import QuotaExceeded
+from autoworkflows.triggers.signature import HmacConfig, SignatureRefused, verify_signature
 
 WEBHOOK_BODY_LIMIT = 1024 * 1024
 MAX_IDEMPOTENCY_KEY_LENGTH = 200
@@ -43,10 +45,14 @@ IDEMPOTENCY_HEADER = "idempotency-key"
 STRIPPED_HEADERS = frozenset({"cookie", "authorization"})
 STRIPPED_HEADER_PREFIX = "x-forwarded-"
 SUPPORTED_MEDIA_TYPES = ("application/json", "application/x-www-form-urlencoded", "text/plain")
+SIGNATURE_TITLES = {
+    "invalid_signature": "The request signature is missing or does not match",
+    "stale_timestamp": "The request timestamp is outside the 5 minute tolerance",
+}
 
 
 class WebhookConfig(BaseModel):
-    """Per-Trigger settings. HMAC verification (ticket 35) adds fields here."""
+    """Per-Trigger settings: idempotency, and optional HMAC verification (ticket 35)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -56,6 +62,8 @@ class WebhookConfig(BaseModel):
     )
     # Opt-in: identical bodies on this Trigger's Workflow dedupe, with no header needed.
     dedupe_on_body: bool = False
+    # Optional signature check on the raw body. Verified before the body is parsed.
+    hmac: HmacConfig | None = None
 
 
 class WebhookError(Exception):
@@ -136,13 +144,14 @@ async def locate_webhook(engine: AsyncEngine, token: str) -> WebhookTarget | Non
 async def _check_workflow_available(
     conn: AsyncConnection, workflow_id: uuid.UUID, *, lock: bool
 ) -> None:
-    """Refuse (410) unless the Workflow is live, enabled and published. `lock` takes FOR SHARE,
-    so a concurrent disable or archive waits until the Run is created."""
+    """Refuse (410) unless the Workflow is live, enabled and published. `lock` takes FOR UPDATE,
+    so a concurrent disable or archive waits until the Run is created. It is FOR UPDATE, not
+    FOR SHARE, because create_run takes the same lock in this transaction (ticket 30)."""
     query = select(
         workflows.c.enabled, workflows.c.archived_at, workflows.c.active_version_id
     ).where(workflows.c.id == workflow_id)
     if lock:
-        query = query.with_for_update(read=True)
+        query = query.with_for_update()
     row = (await conn.execute(query)).one_or_none()
     if (
         row is None
@@ -277,11 +286,69 @@ def _repeat(existing: RowMapping, body_hash: str) -> WebhookResult:
     return WebhookResult(run_id=existing["id"], created=False)
 
 
+async def _signing_secret(
+    conn: AsyncConnection, keyring: Keyring, workspace_id: uuid.UUID, credential_id: uuid.UUID
+) -> str | None:
+    """The signing secret: the `token` of a bearer credential in this Workspace. Returns None
+    when the credential is gone, is not bearer, or does not decrypt, so the caller fails closed.
+    A bearer credential is used because it holds exactly one secret string."""
+    row = (
+        await conn.execute(
+            select(
+                credentials.c.kind,
+                credentials.c.key_version,
+                credentials.c.nonce,
+                credentials.c.ciphertext,
+            ).where(
+                credentials.c.id == credential_id,
+                credentials.c.workspace_id == workspace_id,
+            )
+        )
+    ).one_or_none()
+    if row is None or row.kind != "bearer":
+        return None
+    try:
+        plaintext = keyring.decrypt(
+            row.key_version,
+            row.nonce,
+            row.ciphertext,
+            credential_aad(workspace_id, credential_id),
+        )
+        token = json.loads(plaintext)["token"]
+    except (DecryptionError, ValueError, KeyError, TypeError):
+        return None
+    return token if isinstance(token, str) else None
+
+
+async def _verify_signature(
+    engine: AsyncEngine,
+    keyring: Keyring,
+    target: WebhookTarget,
+    hmac_config: HmacConfig,
+    headers: Mapping[str, str],
+    raw: bytes,
+) -> None:
+    """Refuse (401) a delivery whose signature is missing, wrong or stale. Reads the secret and
+    the clock under RLS. Nothing about the expected signature leaves this function."""
+    async with tenant_transaction(engine, target.workspace_id) as conn:
+        secret = await _signing_secret(
+            conn, keyring, target.workspace_id, hmac_config.credential_id
+        )
+        now = (await conn.execute(text("SELECT app_now()"))).scalar_one()
+    if secret is None:
+        raise WebhookError(401, "invalid_signature", SIGNATURE_TITLES["invalid_signature"])
+    try:
+        verify_signature(hmac_config, secret, headers, raw, now)
+    except SignatureRefused as exc:
+        raise WebhookError(401, exc.code, SIGNATURE_TITLES[exc.code]) from None
+
+
 async def accept_webhook(
     engine: AsyncEngine,
     catalog: NodeCatalog,
     quotas: Quotas,
     *,
+    keyring: Keyring,
     token: str,
     method: str,
     headers: Mapping[str, str],
@@ -299,6 +366,9 @@ async def accept_webhook(
     # Rate limit (ticket 38) goes here, keyed by target.trigger_id.
 
     raw = await read_body(stream, headers.get("content-length"))
+    # Verified on the raw bytes, before parsing, and before any key or Run is recorded.
+    if target.config.hmac is not None:
+        await _verify_signature(engine, keyring, target, target.config.hmac, headers, raw)
     body = parse_body(headers.get("content-type"), raw)
     body_hash = hashlib.sha256(raw).hexdigest()
     payload = {
@@ -333,6 +403,10 @@ async def accept_webhook(
                 )
         except RunCreationError as exc:
             raise WebhookError(410, "workflow_unavailable", exc.message) from exc
+        except ConcurrencyLimitReached as exc:
+            raise WebhookError(
+                429, "concurrency_limit", "Concurrency limit reached", detail=exc.message
+            ) from exc
         except QuotaExceeded as exc:
             raise WebhookError(
                 429,

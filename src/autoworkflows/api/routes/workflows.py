@@ -27,6 +27,7 @@ from autoworkflows.infra.schema import APP_NOW, workflows, workspaces
 from autoworkflows.infra.settings import Settings
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import NodeRegistry, RegistryCatalog
+from autoworkflows.runs.admission import admit_queued
 from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["workflows"])
@@ -246,6 +247,15 @@ async def update_workflow(
         else:
             stmt = select(*_COLUMNS).where(workflows.c.id == workflow_id)
         row = (await conn.execute(stmt)).mappings().one_or_none()
+        if row is not None and "max_concurrent_runs" in values:
+            # A raised or cleared cap frees slots now, so queued Runs start now (ticket 30).
+            await admit_queued(
+                conn,
+                workspace_id=ctx.workspace_id,
+                workflow_id=workflow_id,
+                max_concurrent_runs=row["max_concurrent_runs"],
+                run_timeout_s=row["run_timeout_s"],
+            )
     if row is None:
         raise ProblemError(404, "not_found", "Workflow not found")
     return dict(row)

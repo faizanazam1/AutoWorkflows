@@ -18,7 +18,7 @@ from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam,
 from autoworkflows.api.problems import ProblemError
 from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import APP_NOW, triggers, workflows
+from autoworkflows.infra.schema import APP_NOW, credentials, triggers, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.triggers.webhook import WebhookConfig, new_webhook_token
 
@@ -65,7 +65,8 @@ def _trigger_body(request: Request, row: Any, *, show_url: bool = True) -> dict[
 
 def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
     try:
-        return WebhookConfig.model_validate(config).model_dump()
+        # mode="json" so the stored config holds only JSON types (the HMAC credential id is a UUID).
+        return WebhookConfig.model_validate(config).model_dump(mode="json")
     except ValidationError as exc:
         errors = [
             {
@@ -78,6 +79,37 @@ def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
         raise ProblemError(
             422, "invalid_trigger_config", "The trigger config is invalid", errors=errors
         ) from exc
+
+
+async def _check_signing_credential(
+    conn: AsyncConnection, workspace_id: uuid.UUID, config: dict[str, Any]
+) -> None:
+    """An HMAC Trigger must name a bearer credential of this Workspace: its token is the secret.
+    Checked on save, so a Trigger cannot be saved that could never verify a delivery."""
+    hmac_config = config.get("hmac")
+    if hmac_config is None:
+        return
+    credential_id = uuid.UUID(hmac_config["credential_id"])
+    kind = (
+        await conn.execute(
+            select(credentials.c.kind).where(
+                credentials.c.id == credential_id,
+                credentials.c.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if kind is None:
+        code, message = "credential_not_found", "No credential with this id is in the workspace"
+    elif kind != "bearer":
+        code, message = "credential_kind_invalid", "The signing credential must be a bearer kind"
+    else:
+        return
+    raise ProblemError(
+        422,
+        "invalid_trigger_config",
+        "The trigger config is invalid",
+        errors=[{"path": "config/hmac/credential_id", "code": code, "message": message}],
+    )
 
 
 async def _lock_trigger(conn: AsyncConnection, trigger_id: uuid.UUID) -> Any:
@@ -121,6 +153,7 @@ async def create_trigger(
             raise ProblemError(404, "not_found", "Workflow not found")
         if wf["archived_at"] is not None:
             raise ProblemError(409, "workflow_archived", "The workflow is archived")
+        await _check_signing_credential(conn, ctx.workspace_id, config)
         trigger_id = new_id()
         row = (
             (
@@ -192,6 +225,7 @@ async def update_trigger(
     config = _validate_config(body.config)
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         row = await _lock_trigger(conn, trigger_id)
+        await _check_signing_credential(conn, ctx.workspace_id, config)
         changes = diff_summary({"config": row["config"]}, {"config": config})
         if changes:
             row = (

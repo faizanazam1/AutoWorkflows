@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
@@ -5,5 +6,16 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: "dist",
+  },
+  server: {
+    // Same origin in dev as in production (ADR-0006): the API runs on :8000 and is proxied.
+    proxy: {
+      "/api": "http://localhost:8000",
+      "/hooks": "http://localhost:8000",
+    },
+  },
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./src/test/setup.ts"],
   },
 });

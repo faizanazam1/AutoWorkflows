@@ -1,8 +1,9 @@
 """Webhook intake: POST or PUT /hooks/{token} (mounted at /hooks, outside /api, so CSRF does not
 apply). The token is the only credential. The logic is in autoworkflows.triggers.webhook.
 
-Answers: 202 with the new Run's id; 200 with the existing Run's id for a repeated key; 404 unknown
-token; 410 workflow not live; 409 a reused key with a different body; 413 body over 1 MiB; 415
+Answers: 202 with the new Run's id; 200 with the existing Run's id for a repeated key; 401 a
+missing, wrong or stale HMAC signature (invalid_signature, stale_timestamp); 404 unknown token;
+410 workflow not live; 409 a reused key with a different body; 413 body over 1 MiB; 415
 unsupported content type; 400 bad body.
 """
 
@@ -18,7 +19,8 @@ from autoworkflows.triggers.webhook import WebhookError, accept_webhook
 router = APIRouter(tags=["webhooks"])
 
 
-@router.api_route("/{token}", methods=["POST", "PUT"])
+@router.post("/{token}")
+@router.put("/{token}")
 async def receive_webhook(
     token: str,
     request: Request,
@@ -32,6 +34,7 @@ async def receive_webhook(
             engine,
             catalog,
             quotas,
+            keyring=request.app.state.keyring,
             token=token,
             method=request.method,
             headers=request.headers,

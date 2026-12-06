@@ -37,10 +37,16 @@ async def editor(workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace)
 async def _run_http(
     client: AsyncClient,
     engine_harness: EngineHarness,
+    *,
+    retry: dict[str, Any] | None = None,
     **config: Any,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Publish a one-node Workflow with an HTTP Node, run it, and return (run, its Step)."""
-    workflow_id = await publish_workflow(client, graph([node("fetch", "http", **config)]))
+    """Publish a one-node Workflow with an HTTP Node, run it, and return (run, its Step). `retry`
+    overrides the Node's retry policy; without it the Node's default applies."""
+    fetch = node("fetch", "http", **config)
+    if retry is not None:
+        fetch["retry"] = retry
+    workflow_id = await publish_workflow(client, graph([fetch]))
     run_id = await _start(client, workflow_id)
     await engine_harness.run_until_idle()
     return await _run_and_step(client, run_id, "fetch")
@@ -247,14 +253,21 @@ async def test_fail_on_status_false_succeeds_with_the_status_in_the_output(
     assert step["output"]["body"] == "nope"
 
 
-async def test_a_server_error_is_still_a_failed_step_with_its_status_class(
+async def test_a_server_error_that_stays_down_fails_with_its_status_class(
     editor: AsyncClient,
     engine_harness: EngineHarness,
     scripted_http: ScriptedHttpServer,
 ) -> None:
+    """A 503 is retried; with one Attempt allowed it is the final failure (retries: see
+    tests/nodes/test_http_classification.py)."""
     scripted_http.script("/down", Reply.text("down", status=503))
 
-    _, step = await _run_http(editor, engine_harness, url=scripted_http.url("/down"))
+    _, step = await _run_http(
+        editor,
+        engine_harness,
+        retry={"max_attempts": 1, "base_delay_s": 2, "max_delay_s": 300},
+        url=scripted_http.url("/down"),
+    )
 
     assert step["error"]["error_class"] == "http_503"
 
@@ -415,7 +428,12 @@ async def test_a_dropped_connection_fails_as_connect_reset(
 ) -> None:
     scripted_http.script("/drop", Reply.drop())
 
-    run, step = await _run_http(editor, engine_harness, url=scripted_http.url("/drop"))
+    run, step = await _run_http(
+        editor,
+        engine_harness,
+        retry={"max_attempts": 1, "base_delay_s": 2, "max_delay_s": 300},
+        url=scripted_http.url("/drop"),
+    )
 
     assert run["status"] == "failed"
     assert step["error"]["error_class"] == "connect_reset"

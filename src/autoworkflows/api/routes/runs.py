@@ -21,10 +21,10 @@ from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError, quota_problem
-from autoworkflows.infra.schema import runs, step_runs
+from autoworkflows.infra.schema import runs, step_attempts, step_runs
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import RegistryCatalog
-from autoworkflows.runs import RunCreationError, create_run
+from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
 from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["runs"])
@@ -41,6 +41,7 @@ _RUN_COLUMNS = (
     runs.c.trigger_payload,
     runs.c.created_at,
     runs.c.started_at,
+    runs.c.deadline_at,
     runs.c.finished_at,
     runs.c.pending_steps,
 )
@@ -80,6 +81,10 @@ def _creation_problem(exc: RunCreationError) -> ProblemError:
         "The workflow version is invalid",
         errors=exc.errors,
     )
+
+
+def _concurrency_problem(exc: ConcurrencyLimitReached) -> ProblemError:
+    return ProblemError(429, "concurrency_limit", "Concurrency limit reached", exc.message)
 
 
 async def _run_by_key(
@@ -134,6 +139,8 @@ async def start_run(
             raise _creation_problem(exc) from exc
         except QuotaExceeded as exc:
             raise quota_problem(exc) from exc
+        except ConcurrencyLimitReached as exc:
+            raise _concurrency_problem(exc) from exc
         except IntegrityError:
             # Only the idempotency key can collide with a fresh id, so a violation is a repeat.
             existing = await _run_by_key(conn, workflow_id, key) if key is not None else None
@@ -180,6 +187,51 @@ async def list_run_steps(
                     select(*_STEP_COLUMNS)
                     .where(step_runs.c.run_id == run_id)
                     .order_by(step_runs.c.created_at, step_runs.c.id)
+                )
+            )
+            .mappings()
+            .all()
+        ]
+    return {"items": rows, "next_cursor": None}
+
+
+_ATTEMPT_COLUMNS = (
+    step_attempts.c.attempt_no,
+    step_attempts.c.started_at,
+    step_attempts.c.finished_at,
+    step_attempts.c.outcome,
+    step_attempts.c.error_class,
+    step_attempts.c.message,
+)
+
+
+@router.get("/runs/{run_id}/steps/{step_id}/attempts")
+async def list_step_attempts(
+    run_id: uuid.UUID,
+    step_id: uuid.UUID,
+    ctx: RequestContextDep,
+    engine: EngineDep,
+) -> dict[str, Any]:
+    """Every Attempt of the Step, in order, with its timings, outcome and error class. An Attempt
+    that was retried ends `retry_scheduled`. A Step has at most its Node's Attempt limit, so no
+    paging yet."""
+    async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        exists = (
+            await conn.execute(
+                select(step_runs.c.id).where(
+                    step_runs.c.id == step_id, step_runs.c.run_id == run_id
+                )
+            )
+        ).one_or_none()
+        if exists is None:
+            raise ProblemError(404, "not_found", "Step not found")
+        rows = [
+            dict(row)
+            for row in (
+                await conn.execute(
+                    select(*_ATTEMPT_COLUMNS)
+                    .where(step_attempts.c.step_id == step_id)
+                    .order_by(step_attempts.c.attempt_no)
                 )
             )
             .mappings()

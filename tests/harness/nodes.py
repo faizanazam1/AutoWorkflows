@@ -12,12 +12,16 @@ from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, NodeType, StepCo
 
 
 class ScriptedConfig(BaseModel):
-    outcome: Literal["succeed", "fail"] = "succeed"
+    # "raise" throws an exception the executor does not handle, which the engine treats as an
+    # unexpected error (retryable).
+    outcome: Literal["succeed", "fail", "raise"] = "succeed"
     output: Any = None
     # The port a successful Step emits.
     port: str = "main"
     # The error_class a failing Step reports.
     error_class: str = "scripted_failure"
+    # Whether a failing Step is retryable.
+    retryable: bool = False
     # Free-form: template tests put `{{ }}` strings here.
     params: dict[str, Any] = {}
     # A raw JSONata Expression, listed in ScriptedNode.expression_fields.
@@ -35,7 +39,9 @@ class ScriptedNode(NodeType):
     async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
         assert isinstance(config, ScriptedConfig)
         if config.outcome == "fail":
-            return Fail(config.error_class, "scripted failure")
+            return Fail(config.error_class, "scripted failure", retryable=config.retryable)
+        if config.outcome == "raise":
+            raise RuntimeError("scripted crash")
         return Complete(output=config.output, port=config.port)
 
 

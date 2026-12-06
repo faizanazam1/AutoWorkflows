@@ -11,13 +11,22 @@ below cover each block class. Unknown names are NXDOMAIN, as real DNS would answ
 
 import asyncio
 import contextlib
+import datetime
 import json
 import socket
+import ssl
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from autoworkflows.infra.http import SsrfPolicy
 
@@ -33,6 +42,8 @@ FAKE_DNS: Mapping[str, list[str]] = {
     "mixed.test": ["93.184.216.34", "10.0.0.1"],
     "mapped-private.test": ["::ffff:10.0.0.5"],
 }
+# Names whose lookup fails on the DNS server side (SERVFAIL, a timeout): not NXDOMAIN.
+FAKE_DNS_FAILURES: Mapping[str, int] = {"unstable.test": socket.EAI_AGAIN}
 
 
 @dataclass(frozen=True)
@@ -82,34 +93,96 @@ class RecordedRequest:
 class FakeResolver:
     """A DNS stand-in. Records each name it is asked for, so tests can see what was resolved."""
 
-    def __init__(self, records: Mapping[str, list[str]] = FAKE_DNS) -> None:
+    def __init__(
+        self,
+        records: Mapping[str, list[str]] = FAKE_DNS,
+        failures: Mapping[str, int] = FAKE_DNS_FAILURES,
+    ) -> None:
         self._records = dict(records)
+        self._failures = dict(failures)
         self.lookups: list[str] = []
 
     async def __call__(self, host: str) -> list[str]:
         self.lookups.append(host)
+        if host in self._failures:
+            raise socket.gaierror(self._failures[host], f"lookup failed: {host}")
         if host not in self._records:
             raise socket.gaierror(socket.EAI_NONAME, f"no such host: {host}")
         return list(self._records[host])
 
 
+_TLS_CERT: tuple[Path, Path] | None = None
+
+
+def _self_signed_pair() -> tuple[Path, Path]:
+    """A self-signed certificate for the scripted name, written once per test process. httpx
+    does not trust it, so a client that verifies it fails with a certificate error."""
+    global _TLS_CERT
+    if _TLS_CERT is None:
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, SCRIPTED_HOST)])
+        now = datetime.datetime.now(datetime.UTC)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(SCRIPTED_HOST)]), False)
+            .sign(key, hashes.SHA256())
+        )
+        directory = Path(tempfile.mkdtemp(prefix="scripted-tls-"))
+        cert_path = directory / "cert.pem"
+        key_path = directory / "key.pem"
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        key_path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        _TLS_CERT = (cert_path, key_path)
+    return _TLS_CERT
+
+
 class ScriptedHttpServer:
     def __init__(self) -> None:
         self.port = 0
+        # An HTTPS listener with a certificate no client trusts (see _self_signed_pair).
+        self.tls_port = 0
+        # A bound port that nobody listens on: connecting to it is refused by the kernel.
+        self.refused_port = 0
+        self._refused: socket.socket | None = None
         self._queues: dict[str, list[Reply]] = {}
         self._requests: list[RecordedRequest] = []
         self._echo: set[str] = set()
         self._server: asyncio.Server | None = None
+        self._tls_server: asyncio.Server | None = None
         self._connections: set[asyncio.Task[None]] = set()
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
         self.port = int(self._server.sockets[0].getsockname()[1])
+        cert_path, key_path = _self_signed_pair()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert_path, key_path)
+        self._tls_server = await asyncio.start_server(self._accept, "127.0.0.1", 0, ssl=context)
+        self.tls_port = int(self._tls_server.sockets[0].getsockname()[1])
+        self._refused = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._refused.bind(("127.0.0.1", 0))
+        self.refused_port = int(self._refused.getsockname()[1])
 
     async def aclose(self) -> None:
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
+        if self._refused is not None:
+            self._refused.close()
+            self._refused = None
+        for server in (self._server, self._tls_server):
+            if server is not None:
+                server.close()
+                await server.wait_closed()
         for task in list(self._connections):
             task.cancel()
         if self._connections:
@@ -134,6 +207,12 @@ class ScriptedHttpServer:
 
     def url(self, path: str) -> str:
         return f"http://{SCRIPTED_HOST}:{self.port}{path}"
+
+    def tls_url(self, path: str) -> str:
+        return f"https://{SCRIPTED_HOST}:{self.tls_port}{path}"
+
+    def refused_url(self, path: str = "/") -> str:
+        return f"http://{SCRIPTED_HOST}:{self.refused_port}{path}"
 
     def _next_reply(self, target: str) -> Reply:
         path = urlsplit(target).path
@@ -208,9 +287,15 @@ class ScriptedHttpServer:
 
 
 def scripted_policy(server: ScriptedHttpServer, resolver: FakeResolver) -> SsrfPolicy:
-    """The only policy a test may use: the scripted server's loopback port is allowed, and DNS
-    is the fake. Everything else is the strict guard."""
+    """The only policy a test may use: the scripted server's loopback ports are allowed (plain,
+    TLS and the refused one), and DNS is the fake. Everything else is the strict guard."""
     return SsrfPolicy(
-        test_allow=frozenset({("127.0.0.1", server.port)}),
+        test_allow=frozenset(
+            {
+                ("127.0.0.1", server.port),
+                ("127.0.0.1", server.tls_port),
+                ("127.0.0.1", server.refused_port),
+            }
+        ),
         resolver=resolver,
     )

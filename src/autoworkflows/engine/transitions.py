@@ -14,12 +14,14 @@ complete_step runs in one transaction on the caller's connection:
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any, Literal
 
-from sqlalchemy import select, text, update
+from sqlalchemy import Float, Integer, cast, func, literal_column, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.domain.graph import ERROR_PORT, Graph
+from autoworkflows.domain.retries import retry_after_within_limit
 from autoworkflows.domain.trigger_rules import (
     EdgeState,
     SourceOutcome,
@@ -28,7 +30,8 @@ from autoworkflows.domain.trigger_rules import (
 )
 from autoworkflows.engine.queue import ClaimedStep
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
-from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, Suspend
+from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, RetryPolicy, Suspend
+from autoworkflows.runs.admission import admit_queued, lock_workflow
 from autoworkflows.runs.events import (
     NewEvent,
     append_events,
@@ -36,7 +39,10 @@ from autoworkflows.runs.events import (
     step_status_event,
 )
 
-CompletionResult = Literal["completed", "fenced"]
+# "completed": the Step's result is recorded and the Run is still going. "finalized": the same
+# transaction also finalized the Run (the trace root is emitted for that one). "fenced": nothing
+# changed.
+CompletionResult = Literal["completed", "finalized", "fenced"]
 
 # An outgoing Edge as the propagation needs it: (edge_id, port, target node key).
 _OutEdge = tuple[str, str, str]
@@ -55,17 +61,20 @@ _EDGE_STATE_SQL = text(
 
 
 async def complete_step(
-    conn: AsyncConnection, claimed: ClaimedStep, result: NodeResult
+    conn: AsyncConnection, claimed: ClaimedStep, result: NodeResult, retry: RetryPolicy
 ) -> CompletionResult:
     """Record the result of a claimed Step and advance the Run. Returns "fenced" if the lease
-    no longer matches, in which case nothing else is changed."""
+    no longer matches, in which case nothing else is changed. A retryable failure with Attempts
+    left is re-queued instead (see _schedule_retry); `retry` is the Step's effective policy."""
     if isinstance(result, Suspend):
         raise NotImplementedError("Suspend arrives with ticket 48")
 
     # 1. Every Step transition takes the Run row lock first (ADR-0002).
     run_row = (
         await conn.execute(
-            select(runs.c.workflow_version_id).where(runs.c.id == claimed.run_id).with_for_update()
+            select(runs.c.workflow_id, runs.c.workflow_version_id)
+            .where(runs.c.id == claimed.run_id)
+            .with_for_update()
         )
     ).one()
 
@@ -82,6 +91,13 @@ async def complete_step(
     for edge in graph.edges:
         out_edges[edge.from_].append((edge.id, edge.port, edge.to))
     rules: dict[str, str] = {node.key: node.trigger_rule for node in graph.nodes}
+
+    # A retryable failure with Attempts left is not final: it goes back to the queue, and
+    # nothing downstream moves (pending_steps and the Edge states are unchanged).
+    if isinstance(result, Fail):
+        result = _apply_rate_limit(result)
+        if result.retryable and claimed.attempt < retry.max_attempts:
+            return await _schedule_retry(conn, claimed, result, retry)
 
     # 2. Fenced completion. The Step's own row is what the lease protects.
     values: dict[str, Any] = {
@@ -106,9 +122,9 @@ async def complete_step(
     else:
         assert isinstance(result, Fail)
         outcome = "failed"
-        # A failure is handled when the Node has an `error` Edge (ADR-0003). Retries are not
-        # here yet (ticket 23), so every Fail is final. The error object is also the output, so
-        # downstream Nodes can read steps.<key>.output.message.
+        # Reached only when the failure is final: not retryable, or out of Attempts. A failure
+        # is handled when the Node has an `error` Edge (ADR-0003). The error object is also the
+        # output, so downstream Nodes can read steps.<key>.output.message.
         handled = any(port == ERROR_PORT for _, port, _ in out_edges[claimed.node_key])
         emitted_port = ERROR_PORT if handled else None
         error_obj: dict[str, Any] = {
@@ -194,7 +210,8 @@ async def complete_step(
             .returning(runs.c.pending_steps, runs.c.unhandled_failures)
         )
     ).one()
-    if counters.pending_steps == 0:
+    finalized = counters.pending_steps == 0
+    if finalized:
         failed = counters.unhandled_failures > 0
         await conn.execute(
             update(runs)
@@ -211,8 +228,112 @@ async def complete_step(
 
     # 6. Timeline first (its NOTIFY carries the Run id), then wake idle workers.
     await append_events(conn, claimed.run_id, claimed.workspace_id, events)
+    # 7. Admission (ticket 30). A finished Run frees a slot of its Workflow: lock the Workflow
+    # row (Run → Workflow), then admit the oldest queued Runs that fit. Admission admits the
+    # queued Runs' own Steps and notifies for them.
+    if finalized:
+        workflow = await lock_workflow(conn, run_row.workflow_id)
+        if workflow is not None:
+            await admit_queued(
+                conn,
+                workspace_id=claimed.workspace_id,
+                workflow_id=run_row.workflow_id,
+                max_concurrent_runs=workflow.max_concurrent_runs,
+                run_timeout_s=workflow.run_timeout_s,
+            )
     if any_queued:
         await conn.execute(text("SELECT pg_notify('step_ready', '')"))
+    return "finalized" if finalized else "completed"
+
+
+def _apply_rate_limit(result: Fail) -> Fail:
+    """A retryable failure whose Retry-After is over the 15-minute limit fails now, as
+    rate_limited_too_long, rather than waiting that long (spec "Retries and error
+    classification")."""
+    if (
+        not result.retryable
+        or result.retry_after_s is None
+        or retry_after_within_limit(result.retry_after_s)
+    ):
+        return result
+    return replace(
+        result,
+        error_class="rate_limited_too_long",
+        message=(
+            f"{result.message}; Retry-After of {result.retry_after_s:g} s is over the 15 minute "
+            "limit"
+        ),
+        retryable=False,
+        retry_after_s=None,
+    )
+
+
+async def _schedule_retry(
+    conn: AsyncConnection, claimed: ClaimedStep, result: Fail, retry: RetryPolicy
+) -> CompletionResult:
+    """Put the Step back in the queue, due later. The delay is the larger of Retry-After and a
+    full-jitter backoff, random() * min(max_delay, base * 2^(attempt-1)), computed in SQL from
+    app_now() (ADR-0008). The Step stays non-terminal, so pending_steps is unchanged.
+
+    The Run lock was taken by complete_step, and the update is fenced on the lease."""
+    cap = func.least(
+        cast(retry.max_delay_s, Float),
+        cast(retry.base_delay_s, Float) * func.power(2.0, cast(claimed.attempt - 1, Integer)),
+    )
+    delay = func.greatest(cast(result.retry_after_s or 0.0, Float), func.random() * cap)
+    fenced = (
+        await conn.execute(
+            update(step_runs)
+            .where(
+                step_runs.c.id == claimed.id,
+                step_runs.c.lease_id == claimed.lease_id,
+                step_runs.c.status == "running",
+            )
+            .values(
+                status="queued",
+                lease_id=None,
+                lease_expires_at=None,
+                available_at=literal_column("app_now()")
+                + func.make_interval(0, 0, 0, 0, 0, 0, delay),
+                error={
+                    "error_class": result.error_class,
+                    "message": result.message,
+                    "attempt": claimed.attempt,
+                },
+                updated_at=APP_NOW,
+            )
+            .returning(step_runs.c.node_key)
+        )
+    ).first()
+    if fenced is None:
+        return "fenced"
+    await conn.execute(
+        update(step_attempts)
+        .where(
+            step_attempts.c.step_id == claimed.id,
+            step_attempts.c.attempt_no == claimed.attempt,
+        )
+        .values(
+            finished_at=APP_NOW,
+            outcome="retry_scheduled",
+            error_class=result.error_class,
+            message=result.message,
+        )
+    )
+    await append_events(
+        conn,
+        claimed.run_id,
+        claimed.workspace_id,
+        [
+            step_status_event(
+                step_id=claimed.id,
+                node_key=claimed.node_key,
+                status="queued",
+                attempt=claimed.attempt,
+                error_class=result.error_class,
+            )
+        ],
+    )
     return "completed"
 
 

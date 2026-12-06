@@ -84,7 +84,11 @@ async def test_create_returns_a_url_and_a_post_starts_a_run(
     workflow_id, trigger = await _live_webhook(editor)
 
     assert trigger["kind"] == "webhook"
-    assert trigger["config"] == {"idempotency_header": None, "dedupe_on_body": False}
+    assert trigger["config"] == {
+        "idempotency_header": None,
+        "dedupe_on_body": False,
+        "hmac": None,
+    }
     assert _path(trigger["url"]).startswith("/hooks/")
     assert len(_token(trigger["url"])) == 43  # 32 random bytes, base64url, no padding
 
@@ -393,7 +397,11 @@ async def test_patch_turns_on_body_dedupe_for_later_deliveries(
         f"/api/v1/triggers/{trigger['id']}", json={"config": {"dedupe_on_body": True}}
     )
     assert patched.status_code == 200, patched.text
-    assert patched.json()["config"] == {"idempotency_header": None, "dedupe_on_body": True}
+    assert patched.json()["config"] == {
+        "idempotency_header": None,
+        "dedupe_on_body": True,
+        "hmac": None,
+    }
 
     first = await app_client.post(url, json={"x": 1})
     second = await app_client.post(url, json={"x": 1})

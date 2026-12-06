@@ -28,7 +28,13 @@ from autoworkflows.domain.credentials import SecretError, parse_secret
 from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.crypto import Keyring, credential_aad
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import APP_NOW, credentials, workflow_versions, workflows
+from autoworkflows.infra.schema import (
+    APP_NOW,
+    credentials,
+    triggers,
+    workflow_versions,
+    workflows,
+)
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import NodeRegistry
 
@@ -147,7 +153,8 @@ def _graph_references(graph: Any, registry: NodeRegistry, credential_id: uuid.UU
 async def _used_by(
     conn: AsyncConnection, registry: NodeRegistry, credential_id: uuid.UUID
 ) -> list[dict[str, str]]:
-    """The non-archived Workflows whose Draft or active Version references the credential."""
+    """The non-archived Workflows whose Draft or active Version references the credential, or
+    whose webhook Trigger signs with it."""
     rows = (
         await conn.execute(
             select(workflows.c.id, workflows.c.name, workflows.c.draft, workflow_versions.c.graph)
@@ -161,10 +168,21 @@ async def _used_by(
             .order_by(workflows.c.id)
         )
     ).all()
+    # A webhook Trigger that verifies signatures with the credential is a use too (ticket 35).
+    signing = set(
+        (
+            await conn.execute(
+                select(triggers.c.workflow_id).where(
+                    triggers.c.config["hmac"]["credential_id"].astext == str(credential_id)
+                )
+            )
+        ).scalars()
+    )
     return [
         {"workflow_id": str(row.id), "name": row.name}
         for row in rows
-        if _graph_references(row.draft, registry, credential_id)
+        if row.id in signing
+        or _graph_references(row.draft, registry, credential_id)
         or _graph_references(row.graph, registry, credential_id)
     ]
 

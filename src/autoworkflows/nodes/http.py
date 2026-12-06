@@ -13,6 +13,11 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from pydantic import BaseModel, Field
 
 from autoworkflows.domain.credentials import SecretError, parse_secret
+from autoworkflows.domain.retries import (
+    http_status_retryable,
+    parse_retry_after,
+    transport_error_retryable,
+)
 from autoworkflows.nodes.sdk import (
     Complete,
     Credential,
@@ -29,9 +34,6 @@ from autoworkflows.nodes.sdk import (
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
 
-# Transport error kinds that a retry cannot fix.
-_FATAL_TRANSPORT_KINDS = frozenset({"dns_nxdomain", "tls_invalid"})
-
 
 class HttpConfig(BaseModel):
     method: Method = "GET"
@@ -47,10 +49,6 @@ class HttpConfig(BaseModel):
     # A stored credential (spec "Secrets"). Its kind decides how it is sent: bearer and basic set
     # Authorization, header sets the named header, query appends the parameter to the URL.
     credential_id: uuid.UUID | None = None
-
-
-def _retryable_status(status: int) -> bool:
-    return status in {408, 425, 429} or (500 <= status <= 599 and status not in {501, 505})
 
 
 def _encode_body(body: Any, headers: dict[str, str]) -> bytes | None:
@@ -115,14 +113,19 @@ class HttpNode(NodeType):
         except OutboundBlocked as exc:
             return Fail(exc.code, exc.message, retryable=False)
         except OutboundTransportError as exc:
-            return Fail(exc.kind, exc.message, retryable=exc.kind not in _FATAL_TRANSPORT_KINDS)
+            return Fail(exc.kind, exc.message, retryable=transport_error_retryable(exc.kind))
 
         host = urlsplit(response.url).hostname or ""
         if config.fail_on_status and not 200 <= response.status < 300:
+            retryable = http_status_retryable(response.status)
             return Fail(
                 f"http_{response.status}",
                 f"HTTP {response.status} from {host}",
-                retryable=_retryable_status(response.status),
+                retryable=retryable,
+                # Retry-After only means something on a failure the engine may retry.
+                retry_after_s=(
+                    parse_retry_after(response.headers.get("retry-after")) if retryable else None
+                ),
             )
 
         output: Any = {

@@ -18,6 +18,8 @@ dependencies = [
     "jsonata-python>=0.7.2",
     "google-re2>=1.1.20251105",
     "cryptography>=51.0.1",
+    "opentelemetry-api>=1.46.1",
+    "opentelemetry-sdk>=1.46.1",
 ]
 
 [project.scripts]
@@ -31,6 +33,7 @@ dev = [
     "ruff",
     "pyright",
     "import-linter",
+    "hypothesis>=6.170.29",
 ]
 
 [build-system]

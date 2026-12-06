@@ -1,0 +1,44 @@
+import { Navigate, type RouteObject } from "react-router";
+import { RequireAccount } from "./app/RequireAccount";
+import { Root } from "./app/Root";
+import { Shell } from "./app/Shell";
+import { LoginPage } from "./pages/LoginPage";
+import { PlaceholderPage } from "./pages/PlaceholderPage";
+import { ResetPasswordPage } from "./pages/ResetPasswordPage";
+import { SignupPage } from "./pages/SignupPage";
+import { VerifyEmailPage } from "./pages/VerifyEmailPage";
+import { WorkflowsPage } from "./pages/WorkflowsPage";
+
+export const routes: RouteObject[] = [
+  {
+    element: <Root />,
+    children: [
+      { path: "/login", element: <LoginPage /> },
+      { path: "/signup", element: <SignupPage /> },
+      { path: "/reset-password", element: <ResetPasswordPage /> },
+      { path: "/verify-email", element: <VerifyEmailPage /> },
+      {
+        element: <RequireAccount />,
+        children: [
+          {
+            element: <Shell />,
+            children: [
+              { path: "/workflows", element: <WorkflowsPage /> },
+              { path: "/runs", element: <PlaceholderPage title="Runs" /> },
+              {
+                path: "/credentials",
+                element: <PlaceholderPage title="Credentials" />,
+              },
+              {
+                path: "/settings",
+                element: <PlaceholderPage title="Settings" />,
+              },
+            ],
+          },
+        ],
+      },
+      { path: "/", element: <Navigate to="/workflows" replace /> },
+      { path: "*", element: <PlaceholderPage title="Page not found" /> },
+    ],
+  },
+];

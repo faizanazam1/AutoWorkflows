@@ -387,7 +387,8 @@ runs = Table(
         nullable=False,
         server_default=text("0"),
     ),
-    Column("deadline_at", TIMESTAMP(timezone=True), nullable=False),
+    # NULL while queued: the deadline starts at Admission (migration 0016).
+    Column("deadline_at", TIMESTAMP(timezone=True), nullable=True),
     Column("output", JSONB, nullable=True),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("started_at", TIMESTAMP(timezone=True), nullable=True),
@@ -396,8 +397,9 @@ runs = Table(
     Column("event_seq", BigInteger, nullable=False, server_default=text("0")),
     UniqueConstraint("workspace_id", "id", name="runs_workspace_id_id_key"),
     UniqueConstraint("workflow_id", "idempotency_key", name="runs_workflow_idempotency_key"),
+    CheckConstraint("status = 'queued' OR deadline_at IS NOT NULL", name="runs_deadline_at_check"),
     Index("runs_workspace_id_id_idx", "workspace_id", text("id DESC")),
-    Index("runs_workflow_id_status_idx", "workflow_id", "status"),
+    Index("runs_workflow_id_status_id_idx", "workflow_id", "status", "id"),
     ForeignKeyConstraint(
         ["workspace_id", "workflow_id"],
         ["workflows.workspace_id", "workflows.id"],

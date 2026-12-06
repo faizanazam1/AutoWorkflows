@@ -50,8 +50,11 @@ async def _credential(client: AsyncClient, kind: str, secret: dict[str, str]) ->
 async def _run_http(
     client: AsyncClient, engine_harness: EngineHarness, **config: Any
 ) -> tuple[str, dict[str, Any]]:
-    """Publish a one-node HTTP Workflow, run it, and return (run_id, its Step)."""
-    workflow_id = await publish_workflow(client, graph([node("fetch", "http", **config)]))
+    """Publish a one-node HTTP Workflow, run it, and return (run_id, its Step). The Node makes
+    one Attempt, so a failure is final (retries: see tests/nodes/test_http_classification.py)."""
+    fetch = node("fetch", "http", **config)
+    fetch["retry"] = {"max_attempts": 1, "base_delay_s": 2, "max_delay_s": 300}
+    workflow_id = await publish_workflow(client, graph([fetch]))
     started = await client.post(f"{WORKFLOWS}/{workflow_id}/runs", json={})
     assert started.status_code == 201, started.text
     run_id: str = started.json()["id"]

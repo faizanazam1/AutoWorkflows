@@ -180,6 +180,29 @@ async def test_get_lists_the_workflows_that_use_the_credential(
     assert [item["name"] for item in response.json()["used_by"]] == ["Uses the key"]
 
 
+async def test_a_webhook_trigger_signing_with_the_credential_counts_as_a_use(
+    owner: AsyncClient,
+) -> None:
+    created = await _create(owner)
+    workflow_id = await publish_workflow(owner, graph([node("noop")]), name="Signed hook")
+    trigger = await owner.post(
+        f"/api/v1/workflows/{workflow_id}/triggers",
+        json={
+            "kind": "webhook",
+            "config": {"hmac": {"credential_id": created["id"], "header": "X-Signature"}},
+        },
+    )
+    assert trigger.status_code == 201, trigger.text
+    path = f"{CREDENTIALS}/{created['id']}"
+
+    assert (await owner.get(path)).json()["used_by"] == [
+        {"workflow_id": workflow_id, "name": "Signed hook"}
+    ]
+    refused = await owner.delete(path)
+    assert refused.status_code == 409
+    assert refused.json()["used_by"] == [{"workflow_id": workflow_id, "name": "Signed hook"}]
+
+
 async def test_deleting_a_credential_in_use_needs_confirmation(owner: AsyncClient) -> None:
     created = await _create(owner)
     workflow_id = await publish_workflow(

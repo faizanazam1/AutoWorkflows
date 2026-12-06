@@ -4,6 +4,8 @@
 code the production worker runs. A test drives it and then reads the results through the API.
 """
 
+from opentelemetry.sdk.trace import TracerProvider
+
 from autoworkflows.engine.worker import Worker
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
@@ -16,7 +18,8 @@ MAX_STEPS = 10_000
 
 class EngineHarness:
     """`http_policy` is the test SSRF policy (tests.harness.http_server.scripted_policy). It is
-    the only way a test's workers reach the scripted server."""
+    the only way a test's workers reach the scripted server. `tracer_provider` (optional) is
+    passed to every worker; None emits no spans."""
 
     def __init__(
         self,
@@ -25,12 +28,14 @@ class EngineHarness:
         expressions: Expressions,
         http_policy: SsrfPolicy,
         keyring: Keyring,
+        tracer_provider: TracerProvider | None = None,
     ) -> None:
         self._db = db
         self._registry = registry
         self._expressions = expressions
         self._http_policy = http_policy
         self._keyring = keyring
+        self._tracer_provider = tracer_provider
         self._workers: list[Worker] = []
         self._worker = self.new_worker("harness")
 
@@ -48,6 +53,7 @@ class EngineHarness:
             self._keyring,
             worker_id=name,
             http_policy=self._http_policy,
+            tracer_provider=self._tracer_provider,
         )
         self._workers.append(worker)
         return worker
