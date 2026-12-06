@@ -46,8 +46,10 @@ async def test_client_route_falls_back_to_index(client: AsyncClient) -> None:
 async def test_unknown_api_path_is_json_404(client: AsyncClient) -> None:
     response = await client.get("/api/v1/nope")
     assert response.status_code == 404
-    assert response.headers["content-type"].startswith("application/json")
-    assert response.json() == {"detail": "Not Found"}
+    assert response.headers["content-type"].startswith("application/problem+json")
+    body = response.json()
+    assert body["status"] == 404
+    assert body["code"] == "not_found"
 
 
 async def test_hooks_path_is_not_swallowed_by_spa(client: AsyncClient) -> None:
