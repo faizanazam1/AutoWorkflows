@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.domain.validation import NodeCatalog, validate_graph
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions, workflows
+from autoworkflows.runs.events import append_events, run_status_event, step_status_event
 
 RunCreationCode = Literal["not_found", "workflow_archived", "not_published", "graph_invalid"]
 
@@ -143,5 +144,17 @@ async def create_run(
             }
         )
     await conn.execute(insert(step_runs), step_rows)
+    # The timeline starts with the Run, then each queued Root Step, in the same transaction.
+    await append_events(
+        conn,
+        run_id,
+        workspace_id,
+        [run_status_event("running")]
+        + [
+            step_status_event(step_id=row["id"], node_key=row["node_key"], status="queued")
+            for row in step_rows
+            if row["status"] == "queued"
+        ],
+    )
     await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return run_id

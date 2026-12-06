@@ -8,9 +8,9 @@ so this file must stay free of infra, api and engine imports.
 
 import uuid
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -48,6 +48,16 @@ class Fail:
     retryable: bool = False
 
 
+class ExpressionFailed(Exception):
+    """A JSONata Expression the executor asked for failed. The engine fails the Step fatally
+    with `code` as its error_class (spec: "Expressions and Templates")."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
 @dataclass(frozen=True)
 class Suspend:
     """The Step waits (ticket 48). Not executed by the engine yet."""
@@ -61,9 +71,83 @@ class Suspend:
 NodeResult = Complete | Fail | Suspend
 
 
-def _discard_log(message: str) -> None:
-    """Run log sink until Run events arrive (ticket 14)."""
-    del message
+LogLevel = Literal["debug", "info", "warning", "error"]
+
+
+class LogSink(Protocol):
+    """What StepContext.log is. Synchronous: the engine buffers lines and flushes them as Run
+    events (engine/logs.py). Lines past the per-Attempt limit are dropped."""
+
+    def __call__(self, message: str, *, level: LogLevel = "info") -> None: ...
+
+
+def _discard_log(message: str, *, level: LogLevel = "info") -> None:
+    """The log sink of a context built outside the engine (unit tests of a Node)."""
+    del message, level
+
+
+@dataclass(frozen=True)
+class HttpResponse:
+    """A response from the SSRF-guarded client. Header names are lowercased."""
+
+    status: int
+    headers: Mapping[str, str]
+    body: bytes
+    url: str
+
+
+class OutboundBlocked(Exception):
+    """The guard refused the request. `code` is ssrf_blocked, too_many_redirects or
+    response_too_large, and the Step fails fatally with that code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class OutboundTransportError(Exception):
+    """The request failed on the wire. `kind` is the error class (connect_refused, dns_nxdomain,
+    tls_invalid, ...) and decides whether the Step is retried."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
+class HttpClientPort(Protocol):
+    """The outbound HTTP client a Node sees. The engine adapts the SSRF-guarded client to it."""
+
+    async def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        content: bytes | None,
+        timeout_s: float,
+    ) -> HttpResponse: ...
+
+
+class _NoHttp:
+    async def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, str],
+        content: bytes | None,
+        timeout_s: float,
+    ) -> HttpResponse:
+        raise RuntimeError("this StepContext was built without an HTTP client")
+
+
+async def _no_evaluate_with(expr: str, data: Any) -> Any:
+    raise RuntimeError("this StepContext was built without an expression evaluator")
+
+
+_NO_HTTP: HttpClientPort = _NoHttp()
 
 
 @dataclass(frozen=True)
@@ -73,6 +157,12 @@ class StepContext:
     `steps` maps each Node key of the Run to {"output": ...}. The output is None unless that
     Step has succeeded. `trigger` is the Run's trigger payload. `resume` is None on a first
     execution (resumption arrives with ticket 48).
+
+    `evaluate` evaluates a raw JSONata Expression against this Step's data, {trigger, steps}.
+    It returns None when the expression is undefined, and raises ExpressionFailed on error.
+
+    `evaluate_with(expr, data)` evaluates an Expression against arbitrary data, with the same
+    rules. `http` is the SSRF-guarded client (spec "Outbound integrations and protection").
     """
 
     run_id: uuid.UUID
@@ -83,8 +173,11 @@ class StepContext:
     idempotency_key: str
     trigger: Any
     steps: Mapping[str, Mapping[str, Any]]
+    evaluate: Callable[[str], Awaitable[Any]]
     resume: dict[str, Any] | None = None
-    log: Callable[[str], None] = _discard_log
+    log: LogSink = _discard_log
+    http: HttpClientPort = _NO_HTTP
+    evaluate_with: Callable[[str, Any], Awaitable[Any]] = _no_evaluate_with
 
 
 class NodeType(ABC):
@@ -97,6 +190,10 @@ class NodeType(ABC):
     # JSON pointers (relative to config) of fields holding a raw JSONata Expression, such as a
     # Transform's "/expression". They are parsed and reference-checked, never scanned for {{ }}.
     expression_fields: ClassVar[tuple[str, ...]] = ()
+    # Expression fields evaluated against data the Node builds itself, not the Run's Steps:
+    # pointer -> the root that data sits under. The HTTP Node's "/select" maps to "response",
+    # so its references are checked against that root alone. Keys must also be in expression_fields.
+    local_expression_roots: ClassVar[Mapping[str, str]] = {}
     default_retry: ClassVar[RetryPolicy] = RetryPolicy()
 
     @abstractmethod

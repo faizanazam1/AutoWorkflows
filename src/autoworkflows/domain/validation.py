@@ -26,7 +26,7 @@ after rule 7 in validate_graph.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
@@ -58,6 +58,11 @@ class NodeTypeInfo(Protocol):
     @property
     def expression_fields(self) -> tuple[str, ...]:
         """JSON pointers (relative to config) of fields holding a raw JSONata Expression."""
+        ...
+
+    @property
+    def local_expression_roots(self) -> Mapping[str, str]:
+        """Expression fields evaluated against the Node's own data: pointer -> that data's root."""
         ...
 
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
@@ -389,6 +394,7 @@ def _check_templates(
     for index, node in enumerate(graph.nodes):
         info = catalog.lookup(node.type, node.type_version)
         expression_fields = info.expression_fields if info is not None else ()
+        local_roots: Mapping[str, str] = info.local_expression_roots if info is not None else {}
         base = f"/nodes/{index}/config"
         check = _NodeReferenceCheck(node.key, keys, ancestors.get(node.key, set()), analyzer)
 
@@ -407,7 +413,9 @@ def _check_templates(
         for pointer in expression_fields:
             value = _value_at(node.config, pointer)
             if isinstance(value, str):
-                errors.extend(check.expression(value, base + pointer))
+                errors.extend(
+                    check.expression(value, base + pointer, local_root=local_roots.get(pointer))
+                )
     return errors
 
 
@@ -420,7 +428,7 @@ class _NodeReferenceCheck:
         self._ancestors = ancestor_keys
         self._analyzer = analyzer
 
-    def expression(self, expr: str, path: str) -> list[GraphError]:
+    def expression(self, expr: str, path: str, local_root: str | None = None) -> list[GraphError]:
         try:
             references = self._analyzer.references(expr)
         except ExpressionSyntaxError as exc:
@@ -428,6 +436,18 @@ class _NodeReferenceCheck:
 
         errors: list[GraphError] = []
         for reference in sorted(references):
+            if local_root is not None:
+                # Evaluated against the Node's own data: only that root exists here.
+                if (reference[0] if reference else None) != local_root:
+                    errors.append(
+                        _graph_error(
+                            path,
+                            "template_unknown_root",
+                            f"Reference {'.'.join(reference)!r} must start with {local_root!r}",
+                            self._node_key,
+                        )
+                    )
+                continue
             error = self._reference_error(reference, path)
             if error is not None:
                 errors.append(error)

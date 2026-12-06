@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel
@@ -20,6 +20,7 @@ class _EchoConfig(BaseModel):
 class _EchoInfo:
     ports: tuple[str, ...] = ("main", "alt")
     expression_fields: tuple[str, ...] = ()
+    local_expression_roots: dict[str, str] = field(default_factory=dict)
 
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
         try:

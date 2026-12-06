@@ -6,6 +6,7 @@ clock function that the lint forbids.
 """
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Column,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     Index,
     Integer,
     MetaData,
+    PrimaryKeyConstraint,
     Table,
     Text,
     UniqueConstraint,
@@ -361,6 +363,8 @@ runs = Table(
     ),
     Column("trigger_payload", JSONB, nullable=False),
     Column("idempotency_key", Text, nullable=True),
+    # sha256 hex of the raw webhook body (migration 0013). Tells a same-body repeat from a reuse.
+    Column("idempotency_body_hash", Text, nullable=True),
     Column("lineage_id", UUID(as_uuid=True), nullable=False),
     Column("replay_of_run_id", UUID(as_uuid=True), nullable=True),
     Column("rerun_of_run_id", UUID(as_uuid=True), nullable=True),
@@ -387,6 +391,8 @@ runs = Table(
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("started_at", TIMESTAMP(timezone=True), nullable=True),
     Column("finished_at", TIMESTAMP(timezone=True), nullable=True),
+    # Last run_events.seq handed out for this Run. Bumped under the Run row lock (runs/events.py).
+    Column("event_seq", BigInteger, nullable=False, server_default=text("0")),
     UniqueConstraint("workspace_id", "id", name="runs_workspace_id_id_key"),
     UniqueConstraint("workflow_id", "idempotency_key", name="runs_workflow_idempotency_key"),
     Index("runs_workspace_id_id_idx", "workspace_id", text("id DESC")),
@@ -543,6 +549,86 @@ step_attempts = Table(
         ["workspace_id", "run_id"],
         ["runs.workspace_id", "runs.id"],
         name="step_attempts_run_fkey",
+        ondelete="CASCADE",
+    ),
+)
+
+# Tenant table, append-only (a BEFORE UPDATE trigger from migration 0012 rejects UPDATE). One row
+# per Run event: the Run timeline and the SSE source. seq is per Run and is the SSE id and the
+# timeline cursor. It is allocated under the Run row lock, so it follows commit order.
+run_events = Table(
+    "run_events",
+    metadata,
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column(
+        "seq", BigInteger, CheckConstraint("seq > 0", name="run_events_seq_check"), nullable=False
+    ),
+    Column("id", UUID(as_uuid=True), nullable=False),
+    Column(
+        "kind",
+        Text,
+        CheckConstraint(
+            "kind IN ('run_status', 'step_status', 'log')", name="run_events_kind_check"
+        ),
+        nullable=False,
+    ),
+    Column("step_id", UUID(as_uuid=True), nullable=True),
+    Column("node_key", Text, nullable=True),
+    Column("attempt", Integer, nullable=True),
+    Column("data", JSONB, nullable=False),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    PrimaryKeyConstraint("run_id", "seq", name="run_events_pkey"),
+    UniqueConstraint("workspace_id", "id", name="run_events_workspace_id_id_key"),
+    Index("run_events_workspace_id_run_id_idx", "workspace_id", "run_id"),
+    ForeignKeyConstraint(
+        ["workspace_id", "run_id"],
+        ["runs.workspace_id", "runs.id"],
+        name="run_events_run_fkey",
+        ondelete="CASCADE",
+    ),
+)
+
+
+# Tenant table. A Trigger starts Runs of one Workflow. Only kind='webhook' exists so far.
+# webhook_token is the URL capability in /hooks/{token}; it is UNIQUE and looked up through the
+# SELECT-only webhook_token_lookup policy (migration 0013), so intake finds the row before the
+# Workspace is known.
+triggers = Table(
+    "triggers",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("workflow_id", UUID(as_uuid=True), nullable=False),
+    Column(
+        "kind",
+        Text,
+        CheckConstraint("kind IN ('webhook', 'cron', 'poll')", name="triggers_kind_check"),
+        nullable=False,
+    ),
+    Column("config", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("webhook_token", Text, nullable=True, unique=True),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    CheckConstraint(
+        "(kind = 'webhook') = (webhook_token IS NOT NULL)",
+        name="triggers_webhook_token_check",
+    ),
+    UniqueConstraint("workspace_id", "id", name="triggers_workspace_id_id_key"),
+    ForeignKeyConstraint(
+        ["workspace_id", "workflow_id"],
+        ["workflows.workspace_id", "workflows.id"],
+        name="triggers_workflow_fkey",
         ondelete="CASCADE",
     ),
 )

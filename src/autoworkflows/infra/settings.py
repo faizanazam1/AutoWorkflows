@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     # The RSS watchdog logs a WARNING when resident memory exceeds this many MB.
     rss_warn_mb: int = 250
     rss_check_interval_s: float = 30.0
+    # Live Run streams (spec "SSE for a Run"): a ": ping" comment every sse_ping_s seconds, the
+    # server closes a stream after sse_max_stream_s, and each Workspace may hold at most
+    # sse_max_streams_per_workspace streams open in this process.
+    sse_ping_s: float = 15.0
+    sse_max_stream_s: float = 240.0
+    sse_max_streams_per_workspace: int = 5
 
     @property
     def api_database_url(self) -> str:

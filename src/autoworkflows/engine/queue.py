@@ -1,18 +1,24 @@
 """The queue: claiming Steps and beginning Attempts (engine-design.md "Claim", "Attempt begin").
 
 Claiming takes no Run lock (ADR-0002). Every claim gets a fresh lease_id, and completion is
-fenced on it. Beginning an Attempt is a short fenced transaction on the same lease.
+fenced on it. Beginning an Attempt is a short fenced transaction on the same lease that also
+writes the Step's `running` Run event.
+
+Lock order: every transaction that touches both a Run and its Steps locks the Run row FIRST
+(completion, cancellation, begin_attempt). The claim locks only the Step row and must never take
+the Run lock, otherwise claim (Step → Run) and cancel (Run → Step) could deadlock.
 """
 
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, insert, text, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import APP_NOW, step_attempts, step_runs
+from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs
+from autoworkflows.runs.events import append_events, step_status_event
 
 _CLAIM_SQL = text(
     """
@@ -82,10 +88,14 @@ async def claim_step(conn: AsyncConnection, worker_id: str) -> ClaimedStep | Non
 async def begin_attempt(
     conn: AsyncConnection, claimed: ClaimedStep, *, input: dict[str, Any]
 ) -> int | None:
-    """Begin the next Attempt: bump the counter, store the input, insert the attempt row.
+    """Begin the next Attempt: bump the counter, store the input, insert the attempt row, and
+    write the Step's `running` event carrying the Attempt number.
 
     Returns the new attempt number, or None when the lease no longer matches (fenced out).
     """
+    # Run lock first (see the module docstring); append_events would take it anyway, but only
+    # after the Step row, which is the order that can deadlock against cancellation.
+    await conn.execute(select(runs.c.id).where(runs.c.id == claimed.run_id).with_for_update())
     attempt = (
         await conn.execute(
             update(step_runs)
@@ -114,6 +124,16 @@ async def begin_attempt(
             attempt_no=attempt,
             started_at=APP_NOW,
         )
+    )
+    await append_events(
+        conn,
+        claimed.run_id,
+        claimed.workspace_id,
+        [
+            step_status_event(
+                step_id=claimed.id, node_key=claimed.node_key, status="running", attempt=attempt
+            )
+        ],
     )
     return int(attempt)
 

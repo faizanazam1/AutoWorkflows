@@ -1,0 +1,42 @@
+"""Webhook intake: POST or PUT /hooks/{token} (mounted at /hooks, outside /api, so CSRF does not
+apply). The token is the only credential. The logic is in autoworkflows.triggers.webhook.
+
+Answers: 202 with the new Run's id; 200 with the existing Run's id for a repeated key; 404 unknown
+token; 410 workflow not live; 409 a reused key with a different body; 413 body over 1 MiB; 415
+unsupported content type; 400 bad body.
+"""
+
+from typing import Any
+
+from fastapi import APIRouter, Request, Response
+
+from autoworkflows.api.deps import EngineDep
+from autoworkflows.api.problems import ProblemError
+from autoworkflows.nodes.registry import RegistryCatalog
+from autoworkflows.triggers.webhook import WebhookError, accept_webhook
+
+router = APIRouter(tags=["webhooks"])
+
+
+@router.api_route("/{token}", methods=["POST", "PUT"])
+async def receive_webhook(
+    token: str,
+    request: Request,
+    response: Response,
+    engine: EngineDep,
+) -> dict[str, Any]:
+    catalog = RegistryCatalog(request.app.state.node_registry)
+    try:
+        result = await accept_webhook(
+            engine,
+            catalog,
+            token=token,
+            method=request.method,
+            headers=request.headers,
+            query_pairs=list(request.query_params.multi_items()),
+            stream=request.stream(),
+        )
+    except WebhookError as exc:
+        raise ProblemError(exc.status, exc.code, exc.title) from exc
+    response.status_code = 202 if result.created else 200
+    return {"run_id": result.run_id}

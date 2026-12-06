@@ -7,7 +7,8 @@ complete_step runs in one transaction on the caller's connection:
   3. close the Attempt row
   4. propagate Edge states through the version graph, in the same transaction
   5. decrement runs.pending_steps by the Steps that became terminal; at 0, finalize the Run
-  6. NOTIFY step_ready if any Step became queued
+  6. append the Run events of steps 2, 4 and 5, in order, in this transaction (runs/events.py)
+  7. NOTIFY step_ready if any Step became queued
 """
 
 import uuid
@@ -28,6 +29,12 @@ from autoworkflows.domain.trigger_rules import (
 from autoworkflows.engine.queue import ClaimedStep
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
 from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, Suspend
+from autoworkflows.runs.events import (
+    NewEvent,
+    append_events,
+    run_status_event,
+    step_status_event,
+)
 
 CompletionResult = Literal["completed", "fenced"]
 
@@ -112,6 +119,16 @@ async def complete_step(
     ).first()
     if fenced is None:
         return "fenced"
+    # The timeline for this transaction, in the order the changes happen.
+    events: list[NewEvent] = [
+        step_status_event(
+            step_id=claimed.id,
+            node_key=claimed.node_key,
+            status=outcome,
+            attempt=claimed.attempt,
+            error_class=error_class,
+        )
+    ]
 
     # 3. Close the Attempt that this lease was executing.
     await conn.execute(
@@ -148,7 +165,7 @@ async def complete_step(
     source_states = outgoing_edge_states(
         outcome, source_edges, emitted_port=emitted_port, handled=False
     )
-    terminal_extra, any_queued = await _propagate(
+    terminal_extra, any_queued, propagated = await _propagate(
         conn,
         run_id=claimed.run_id,
         finished_key=claimed.node_key,
@@ -156,6 +173,7 @@ async def complete_step(
         out_edges=out_edges,
         rules=rules,
     )
+    events.extend(propagated)
 
     # 5. pending_steps counts the completed Step and every Step that became terminal above.
     unhandled = 1 if outcome == "failed" else 0
@@ -181,8 +199,12 @@ async def complete_step(
                 finished_at=APP_NOW,
             )
         )
+        events.append(
+            run_status_event("failed", "step_failed") if failed else run_status_event("succeeded")
+        )
 
-    # 6. Wake idle workers if anything became runnable.
+    # 6. Timeline first (its NOTIFY carries the Run id), then wake idle workers.
+    await append_events(conn, claimed.run_id, claimed.workspace_id, events)
     if any_queued:
         await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return "completed"
@@ -196,13 +218,15 @@ async def _propagate(
     finished_states: dict[str, EdgeState],
     out_edges: Mapping[str, list[_OutEdge]],
     rules: Mapping[str, str],
-) -> tuple[int, bool]:
+) -> tuple[int, bool, list[NewEvent]]:
     """Apply the Edge states of a finished Step, then spread Skipped and Upstream-failed Steps.
 
-    Returns (number of Steps that became terminal here, whether any Step became queued).
+    Returns (number of Steps that became terminal here, whether any Step became queued, and the
+    step_status events of every Step whose status changed here, in order).
     """
     terminal = 0
     any_queued = False
+    events: list[NewEvent] = []
     work: deque[tuple[str, dict[str, EdgeState]]] = deque([(finished_key, finished_states)])
     while work:
         source_key, states = work.popleft()
@@ -219,18 +243,30 @@ async def _propagate(
             target_status = evaluate_trigger_rule(rules[target], row.edge_states)
             target_edges = [(eid, port) for eid, port, _ in out_edges[target]]
             if target_status == "queued":
-                await conn.execute(
-                    update(step_runs)
-                    .where(step_runs.c.run_id == run_id, step_runs.c.node_key == target)
-                    .values(status="queued", available_at=APP_NOW, updated_at=APP_NOW)
+                target_id = (
+                    await conn.execute(
+                        update(step_runs)
+                        .where(step_runs.c.run_id == run_id, step_runs.c.node_key == target)
+                        .values(status="queued", available_at=APP_NOW, updated_at=APP_NOW)
+                        .returning(step_runs.c.id)
+                    )
+                ).scalar_one()
+                events.append(
+                    step_status_event(step_id=target_id, node_key=target, status="queued")
                 )
                 any_queued = True
                 continue
-            await conn.execute(
-                update(step_runs)
-                .where(step_runs.c.run_id == run_id, step_runs.c.node_key == target)
-                .values(status=target_status, finished_at=APP_NOW, updated_at=APP_NOW)
+            target_id = (
+                await conn.execute(
+                    update(step_runs)
+                    .where(step_runs.c.run_id == run_id, step_runs.c.node_key == target)
+                    .values(status=target_status, finished_at=APP_NOW, updated_at=APP_NOW)
+                    .returning(step_runs.c.id)
+                )
+            ).scalar_one()
+            events.append(
+                step_status_event(step_id=target_id, node_key=target, status=target_status)
             )
             terminal += 1
             work.append((target, outgoing_edge_states(target_status, target_edges)))
-    return terminal, any_queued
+    return terminal, any_queued, events

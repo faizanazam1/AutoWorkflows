@@ -17,9 +17,11 @@ from autoworkflows.infra.schema import (
     api_keys,
     audit_log,
     memberships,
+    run_events,
     runs,
     step_attempts,
     step_runs,
+    triggers,
     users,
     workflow_versions,
     workflows,
@@ -202,6 +204,43 @@ async def _step_attempt_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> N
     )
 
 
+async def _trigger_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    workflow_id = new_id()
+    await conn.execute(
+        insert(workflows).values(
+            id=workflow_id,
+            workspace_id=workspace_id,
+            name="Triggered test workflow",
+            draft={"schema_version": 1, "nodes": [], "edges": []},
+        )
+    )
+    await conn.execute(
+        insert(triggers).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+            kind="webhook",
+            config={},
+            webhook_token=secrets.token_urlsafe(32),
+        )
+    )
+
+
+async def _run_event_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    run_id, _step_id = await _run_chain(conn, workspace_id)
+    await conn.execute(
+        insert(run_events).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            run_id=run_id,
+            seq=1,
+            kind="run_status",
+            data={"status": "succeeded"},
+        )
+    )
+
+
 TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "memberships": _membership_row,
     "audit_log": _audit_log_row,
@@ -211,4 +250,6 @@ TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "runs": _run_row,
     "step_runs": _step_run_row,
     "step_attempts": _step_attempt_row,
+    "triggers": _trigger_row,
+    "run_events": _run_event_row,
 }

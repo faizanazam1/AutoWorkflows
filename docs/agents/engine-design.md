@@ -57,8 +57,11 @@ RETURNING s.*;
 ```
 Claiming does not take the Run lock (ADR-0002). Ticket 24 extends the WHERE with expired leases; ticket 48 with due `waiting` Steps; ticket 41 replaces the pick with fair LATERAL scheduling.
 
+## Lock order
+Any transaction touching a Run and its Steps locks the Run row first (completion, cancellation, timeouts, begin_attempt). The claim locks only the Step row (SKIP LOCKED) and never takes the Run lock. Across Runs: child → parent only (ADR-0002). Run events (`runs/events.py`) bump `runs.event_seq`, which takes the Run lock, so only write them where the Run is already locked or nothing else is held.
+
 ## Attempt begin
-After the claim (and, from ticket 38, after the outbound rate-limit check), a short fenced transaction: `UPDATE step_runs SET attempt = attempt + 1, started_at = COALESCE(started_at, app_now()) WHERE id = :id AND lease_id = :lease_id RETURNING attempt` and insert the `step_attempts` row. Then templates are resolved, `input` stored, and the executor invoked.
+After the claim (and, from ticket 38, after the outbound rate-limit check), a short fenced transaction: `UPDATE step_runs SET attempt = attempt + 1, started_at = COALESCE(started_at, app_now()) WHERE id = :id AND lease_id = :lease_id RETURNING attempt` and insert the `step_attempts` row. The same transaction locks the Run row first and writes the Step's `running` Run event with the Attempt number. Templates are resolved before it so the resolved `input` is stored in it; then the executor is invoked.
 
 ## Completion transaction (fenced, ADR-0002)
 1. `SELECT … FROM runs WHERE id = :run_id FOR UPDATE` — every Step transition takes the Run lock first.

@@ -13,8 +13,11 @@ import asyncpg  # pyright: ignore[reportMissingTypeStubs]
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from autoworkflows.engine.outbound import OutboundHttp
 from autoworkflows.engine.queue import ClaimedStep, claim_step, next_due_seconds
 from autoworkflows.engine.runtime import run_claimed_step
+from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.http import STRICT_POLICY, GuardedHttpClient, SsrfPolicy
 from autoworkflows.nodes.registry import NodeRegistry
 
 logger = logging.getLogger("autoworkflows.engine.worker")
@@ -48,15 +51,22 @@ class Worker:
         self,
         engine_engine: AsyncEngine,
         registry: NodeRegistry,
+        expressions: Expressions,
         worker_id: str,
         concurrency: int = 4,
+        *,
+        http_policy: SsrfPolicy = STRICT_POLICY,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
         self._engine = engine_engine
         self._registry = registry
+        self._expressions = expressions
         self._worker_id = worker_id
         self._concurrency = concurrency
+        # One SSRF-guarded client per worker. Production always passes STRICT_POLICY (the
+        # default); only test fixtures pass another policy.
+        self._http = OutboundHttp(GuardedHttpClient(http_policy))
         # Set once run_forever is LISTENing, so a caller can avoid a missed NOTIFY.
         self.listening = asyncio.Event()
 
@@ -64,12 +74,16 @@ class Worker:
     def worker_id(self) -> str:
         return self._worker_id
 
+    async def aclose(self) -> None:
+        """Release the outbound HTTP client. Call after run_forever and every run_once return."""
+        await self._http.aclose()
+
     async def run_once(self) -> bool:
         """Claim, execute and complete one Step. False when nothing is claimable."""
         claimed = await self._claim()
         if claimed is None:
             return False
-        await run_claimed_step(self._engine, self._registry, claimed)
+        await run_claimed_step(self._engine, self._registry, self._expressions, self._http, claimed)
         return True
 
     async def run_forever(self, stop: asyncio.Event) -> None:
@@ -123,7 +137,9 @@ class Worker:
 
     async def _process(self, claimed: ClaimedStep) -> None:
         try:
-            await run_claimed_step(self._engine, self._registry, claimed)
+            await run_claimed_step(
+                self._engine, self._registry, self._expressions, self._http, claimed
+            )
         except Exception:
             # The Step keeps its lease and is recovered by lease expiry (ticket 24).
             logger.exception("worker %s failed while running step %s", self._worker_id, claimed.id)

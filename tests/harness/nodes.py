@@ -53,3 +53,24 @@ class EchoNode(NodeType):
 
     async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
         return Complete(output={"trigger": ctx.trigger, "steps": dict(ctx.steps)})
+
+
+class LoggerConfig(BaseModel):
+    # How many lines to log, and how many filler characters follow each line's number.
+    lines: int = 3
+    line_size: int = 0
+
+
+class LoggerNode(NodeType):
+    """Logs `lines` lines through ctx.log, for the log limits and the log events tests."""
+
+    type: ClassVar[str] = "test.logger"
+    version: ClassVar[int] = 1
+    Config = LoggerConfig
+    ports: ClassVar[tuple[str, ...]] = ("main",)
+
+    async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
+        assert isinstance(config, LoggerConfig)
+        for number in range(config.lines):
+            ctx.log(f"line {number} " + "x" * config.line_size)
+        return Complete(output={"lines": config.lines})

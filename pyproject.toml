@@ -97,3 +97,12 @@ forbidden_modules = [
     "autoworkflows.engine",
     "autoworkflows.triggers",
 ]
+
+[[tool.importlinter.contracts]]
+name = "triggers may not import api or engine"
+type = "forbidden"
+source_modules = ["autoworkflows.triggers"]
+forbidden_modules = [
+    "autoworkflows.api",
+    "autoworkflows.engine",
+]

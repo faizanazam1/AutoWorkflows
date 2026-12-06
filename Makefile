@@ -1,7 +1,12 @@
-.PHONY: test lint typecheck fmt migrate up
+.PHONY: test test-python test-frontend lint typecheck fmt migrate up
 
-test:
+test: test-python test-frontend
+
+test-python:
 	uv run pytest
+
+test-frontend:
+	cd frontend && npm test
 
 lint:
 	uv run ruff check .

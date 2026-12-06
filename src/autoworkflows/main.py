@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from autoworkflows.api.app import create_app
 from autoworkflows.engine.worker import Worker
 from autoworkflows.infra.db import build_engine
+from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.memory import rss_watchdog
 from autoworkflows.infra.settings import get_settings
@@ -29,10 +30,21 @@ logger = logging.getLogger("autoworkflows")
 
 async def _run_worker(stop: asyncio.Event) -> None:
     worker_engine = build_engine(settings.engine_database_url)
+    expressions = Expressions()
     try:
-        worker = Worker(worker_engine, default_registry, worker_id=f"worker-{new_id()}")
-        await worker.run_forever(stop)
+        # http_policy is left at its default, STRICT_POLICY: no configuration reaches it.
+        worker = Worker(
+            worker_engine,
+            default_registry,
+            expressions,
+            worker_id=f"worker-{new_id()}",
+        )
+        try:
+            await worker.run_forever(stop)
+        finally:
+            await worker.aclose()
     finally:
+        expressions.close()
         await worker_engine.dispose()
 
 

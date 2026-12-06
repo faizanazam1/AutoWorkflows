@@ -15,8 +15,11 @@ from testcontainers.community.postgres import PostgresContainer
 
 from autoworkflows.api.app import create_app
 from autoworkflows.infra.clock import FakeClock
+from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.settings import Settings
+from autoworkflows.nodes.http import HttpNode
 from autoworkflows.nodes.registry import NodeRegistry
+from autoworkflows.nodes.transform import TransformNode
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import (
     TEMPLATE_DB,
@@ -30,7 +33,8 @@ from tests.harness.database import (
 )
 from tests.harness.email import RecordingEmailSender
 from tests.harness.engine import EngineHarness
-from tests.harness.nodes import EchoNode, ScriptedNode
+from tests.harness.http_server import FakeResolver, ScriptedHttpServer, scripted_policy
+from tests.harness.nodes import EchoNode, LoggerNode, ScriptedNode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -99,18 +103,61 @@ async def app_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
 
 @pytest.fixture
 def node_registry() -> NodeRegistry:
-    """A fresh Node registry holding the test-only Node types. Empty production registry is
-    never used in tests."""
+    """A fresh Node registry holding the test-only Node types and the built-in Transform.
+    The production registry is never used in tests."""
     registry = NodeRegistry()
     registry.register(ScriptedNode)
     registry.register(EchoNode)
+    registry.register(LoggerNode)
+    registry.register(TransformNode)
+    registry.register(HttpNode)
     return registry
 
 
 @pytest.fixture
-def engine_harness(db: TestDatabase, node_registry: NodeRegistry) -> EngineHarness:
-    """Drains the queue in-process with the same claim, execute and complete code as the worker."""
-    return EngineHarness(db, node_registry)
+def expressions() -> Iterator[Expressions]:
+    """A JSONata pool for the worker, closed after the test."""
+    pool = Expressions()
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def scripted_http() -> AsyncIterator[ScriptedHttpServer]:
+    """A scripted external HTTP server on 127.0.0.1. Only the test SSRF policy reaches it."""
+    server = ScriptedHttpServer()
+    await server.start()
+    try:
+        yield server
+    finally:
+        await server.aclose()
+
+
+@pytest.fixture
+def fake_dns() -> FakeResolver:
+    """Replaces DNS for the test policy. Records every name the guard resolves."""
+    return FakeResolver()
+
+
+@pytest_asyncio.fixture(loop_scope="function")
+async def engine_harness(
+    db: TestDatabase,
+    node_registry: NodeRegistry,
+    expressions: Expressions,
+    scripted_http: ScriptedHttpServer,
+    fake_dns: FakeResolver,
+) -> AsyncIterator[EngineHarness]:
+    """Drains the queue in-process with the same claim, execute and complete code as the worker.
+    Its workers use the test SSRF policy, so the scripted server is reachable and nothing else."""
+    harness = EngineHarness(
+        db, node_registry, expressions, scripted_policy(scripted_http, fake_dns)
+    )
+    try:
+        yield harness
+    finally:
+        await harness.aclose()
 
 
 @pytest.fixture

@@ -1,13 +1,15 @@
 """In-code registry of Node types, and the adapter that lets domain validation use it.
 
-Real Node types register in their own modules (later tickets). `default_registry` is empty
-until then. Tests build their own NodeRegistry and pass it to create_app.
+`default_registry` holds the built-in Node types (nodes.builtin). Tests build their own
+NodeRegistry and pass it to create_app.
 """
 
+from collections.abc import Mapping
 from typing import Any
 
 from pydantic import ValidationError
 
+from autoworkflows.nodes.builtin import BUILTIN_NODE_TYPES
 from autoworkflows.nodes.sdk import NodeType
 
 
@@ -30,6 +32,8 @@ class NodeRegistry:
 
 
 default_registry = NodeRegistry()
+for _node_cls in BUILTIN_NODE_TYPES:
+    default_registry.register(_node_cls)
 
 
 class _NodeTypeInfo:
@@ -45,6 +49,10 @@ class _NodeTypeInfo:
     @property
     def expression_fields(self) -> tuple[str, ...]:
         return self._node_cls.expression_fields
+
+    @property
+    def local_expression_roots(self) -> Mapping[str, str]:
+        return self._node_cls.local_expression_roots
 
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
         try:
