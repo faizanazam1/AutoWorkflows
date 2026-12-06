@@ -1,6 +1,7 @@
 // Aliases over the schema generated from the backend (schema.d.ts, regenerate with
 // `npm run gen:api`). Shapes the backend does not declare (the Workflow routes return a plain
 // dict) are typed by hand here, and say so.
+import type { ValidationIssue } from "./client";
 import type { components } from "./schema";
 
 type Schemas = components["schemas"];
@@ -10,12 +11,54 @@ export type Role = Account["role"];
 export type AccountUser = Account["user"];
 export type AccountWorkspace = Account["workspace"];
 export type ResetRequestResult = Schemas["ResetRequestOut"];
+/** One registered Node type, from GET /node-types. */
+export type NodeTypeInfo = Schemas["NodeTypeOut"];
+
+/**
+ * A Draft's Node, as stored in the graph JSON (domain/graph.py NodeSpec). `ui` is the editor's
+ * own place for the canvas position; the backend stores it without reading it.
+ */
+export interface DraftNode {
+  key: string;
+  type: string;
+  type_version: number;
+  name?: string;
+  config: Record<string, unknown>;
+  retry?: {
+    max_attempts: number;
+    base_delay_s: number;
+    max_delay_s: number;
+  } | null;
+  timeout_s?: number | null;
+  trigger_rule?: string;
+  ui?: { x: number; y: number; [extra: string]: unknown } | null;
+}
+
+/** A Draft's Edge. `from` is a Node key; `port` is one of the source Node's ports, or "error". */
+export interface DraftEdge {
+  id: string;
+  from: string;
+  port: string;
+  to: string;
+}
+
+/** The graph JSON of a Draft (domain/graph.py Graph). Hand-written: the Workflow routes return a dict. */
+export interface Draft {
+  schema_version: 1;
+  nodes: DraftNode[];
+  edges: DraftEdge[];
+}
 
 /** Not in the schema yet: GET /workflows and friends return an untyped dict. Keep in step with api/routes/workflows.py and workflow_versions.py. */
 export interface Workflow {
   id: string;
   name: string;
-  draft: unknown;
+  draft: Draft;
+  /**
+   * The Draft's validation errors (empty when valid). The server returns them from GET, POST and
+   * PATCH. The list endpoint leaves them out, so they are optional here.
+   */
+  draft_issues?: ValidationIssue[];
   enabled: boolean;
   archived_at: string | null;
   active_version_id: string | null;

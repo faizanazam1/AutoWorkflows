@@ -131,3 +131,62 @@ async def next_daily_reset(conn: AsyncConnection) -> DailyReset:
     """The next UTC midnight, and the seconds until it (at least 1)."""
     row = (await conn.execute(_RESET_SQL)).one()
     return DailyReset(resets_at=row.resets_at, retry_after_s=int(row.retry_after_s))
+
+
+# Email (ticket 39). The Workspace counts its Workflow emails per day; the platform counts both
+# categories in a global table, so the 250 Workflow emails and the 50 account emails are shared by
+# every Workspace.
+EMAILS_METRIC = "emails"
+PLATFORM_WORKFLOW_EMAILS = "workflow_emails"
+PLATFORM_ACCOUNT_EMAILS = "account_emails"
+
+_PLATFORM_BUMP_SQL = text(
+    f"""
+    INSERT INTO platform_usage_counters (metric, window_start, count)
+    VALUES (:metric, {_DAY_START}, 1)
+    ON CONFLICT (metric, window_start)
+    DO UPDATE SET count = platform_usage_counters.count + 1
+    RETURNING count
+    """
+)
+
+
+async def _bump_platform(conn: AsyncConnection, metric: str) -> int:
+    count = (await conn.execute(_PLATFORM_BUMP_SQL, {"metric": metric})).scalar_one()
+    return int(count)
+
+
+async def _platform_refusal(conn: AsyncConnection, quota: str, limit: int) -> QuotaExceeded:
+    reset = await next_daily_reset(conn)
+    return QuotaExceeded(quota, limit, resets_at=reset.resets_at, retry_after_s=reset.retry_after_s)
+
+
+async def reserve_workflow_email(
+    conn: AsyncConnection,
+    workspace_id: uuid.UUID,
+    *,
+    per_workspace: int,
+    platform_per_day: int,
+) -> None:
+    """Count one Workflow email against the Workspace and the platform. Raises QuotaExceeded when
+    either is used up. The caller's transaction rolls back then, so nothing stays counted."""
+    count = await bump_daily(conn, workspace_id, EMAILS_METRIC, 1)
+    if count > per_workspace:
+        reset = await next_daily_reset(conn)
+        raise QuotaExceeded(
+            EMAILS_METRIC,
+            per_workspace,
+            resets_at=reset.resets_at,
+            retry_after_s=reset.retry_after_s,
+        )
+    if await _bump_platform(conn, PLATFORM_WORKFLOW_EMAILS) > platform_per_day:
+        raise await _platform_refusal(
+            conn, f"platform_{PLATFORM_WORKFLOW_EMAILS}", platform_per_day
+        )
+
+
+async def reserve_account_email(conn: AsyncConnection, *, platform_per_day: int) -> None:
+    """Count one account email (sign-up, verification, reset) against the platform's reserved
+    share. Raises QuotaExceeded when the share is used up."""
+    if await _bump_platform(conn, PLATFORM_ACCOUNT_EMAILS) > platform_per_day:
+        raise await _platform_refusal(conn, f"platform_{PLATFORM_ACCOUNT_EMAILS}", platform_per_day)

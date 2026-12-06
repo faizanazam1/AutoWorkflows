@@ -239,9 +239,8 @@ async def test_a_condition_edge_from_the_main_port_is_rejected(
 
     response = await client.post(WORKFLOWS, json={"name": "Bad port", "draft": draft})
 
-    assert response.status_code == 422
-    body = response.json()
-    assert body["code"] == "graph_invalid"
-    invalid = [e for e in body["errors"] if e["code"] == "invalid_port"]
+    # Saved so the author can fix it. Publishing it is refused (see test_workflow_versions).
+    assert response.status_code == 201, response.text
+    invalid = [e for e in response.json()["draft_issues"] if e["code"] == "invalid_port"]
     assert len(invalid) == 1
     assert invalid[0]["edge_id"] == "e1"

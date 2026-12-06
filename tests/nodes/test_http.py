@@ -580,12 +580,15 @@ async def test_select_may_only_read_the_response(
     editor: AsyncClient, scripted_http: ScriptedHttpServer
 ) -> None:
     """select runs over {"response": ...}. A reference to anything else would be undefined at run
-    time, so the draft is refused when it is saved."""
+    time, so the saved draft carries the issue and cannot be published."""
     draft = graph([node("fetch", "http", url=scripted_http.url("/x"), select="trigger.order")])
 
-    refused = await editor.post(WORKFLOWS, json={"name": "Bad select", "draft": draft})
+    saved = await editor.post(WORKFLOWS, json={"name": "Bad select", "draft": draft})
 
+    assert saved.status_code == 201, saved.text
+    [issue] = saved.json()["draft_issues"]
+    assert issue["code"] == "template_unknown_root"
+    assert issue["path"] == "/nodes/0/config/select"
+    refused = await editor.post(f"{WORKFLOWS}/{saved.json()['id']}/publish")
     assert refused.status_code == 422
-    [error] = refused.json()["errors"]
-    assert error["code"] == "template_unknown_root"
-    assert error["path"] == "/nodes/0/config/select"
+    assert [error["code"] for error in refused.json()["errors"]] == ["template_unknown_root"]

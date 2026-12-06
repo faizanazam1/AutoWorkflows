@@ -191,6 +191,37 @@ async def test_invalid_draft_publish_is_422_and_creates_no_version(
     assert (await _workflow(client, created["id"]))["active_version_id"] is None
 
 
+async def test_an_invalid_draft_saves_but_cannot_be_published(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    cyclic = {
+        "schema_version": 1,
+        "nodes": [_node("a"), _node("b")],
+        "edges": [
+            {"id": "e1", "from": "a", "port": "main", "to": "b"},
+            {"id": "e2", "from": "b", "port": "main", "to": "a"},
+        ],
+    }
+    created = await _create(client)
+
+    saved = await client.patch(_url(created["id"]), json={"draft": cyclic})
+    assert saved.status_code == 200, saved.text
+    assert {e["code"] for e in saved.json()["draft_issues"]} == {"cycle"}
+
+    published = await client.post(_url(created["id"], "publish"))
+    assert published.status_code == 422
+    assert published.json()["code"] == "graph_invalid"
+    assert {e["code"] for e in published.json()["errors"]} == {"cycle"}
+
+    listing = (await client.get(_url(created["id"], "versions"))).json()
+    assert listing["items"] == []
+    reloaded = await _workflow(client, created["id"])
+    assert reloaded["draft"] == cyclic
+    assert reloaded["active_version_id"] is None
+
+
 # ---- immutability ----------------------------------------------------------------------
 
 

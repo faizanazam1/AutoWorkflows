@@ -39,6 +39,8 @@ Railway injects `PORT`. The Dockerfile listens on it. Leave `PORT` unset.
 
 Optional: `LOG_LEVEL` (default `INFO`), `RSS_WARN_MB` (default `250`), `RSS_CHECK_INTERVAL_S` (default `30`).
 
+Email: set `BREVO_API_KEY` to send through Brevo's HTTPS API (Railway blocks SMTP). Without it, email is written to the log. `EMAIL_FROM_ADDRESS` must be a sender verified with Brevo (default `noreply@example.com`, which is not). `EMAIL_FROM_NAME` (default `AutoWorkflows`) and `EMAIL_REPLY_TO` are optional. The platform budget is 250 Workflow emails and 50 account emails a day (`AW_PLATFORM_EMAILS_WORKFLOW_PER_DAY`, `AW_PLATFORM_EMAILS_ACCOUNT_PER_DAY`).
+
 `DATABASE_URL` belongs to the migration owner (the Railway `postgres` superuser). The app connects as the `aw_api` and `aw_engine` roles, which migration 0002 creates with the passwords above. The migration needs superuser rights because it creates roles with `BYPASSRLS`.
 
 ### 4. Tune Postgres

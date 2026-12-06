@@ -29,9 +29,11 @@ from autoworkflows.domain.trigger_rules import (
     outgoing_edge_states,
 )
 from autoworkflows.engine.queue import ClaimedStep
+from autoworkflows.infra.failpoints import failpoint
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
 from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, RetryPolicy, Suspend
 from autoworkflows.runs.admission import admit_queued, lock_workflow
+from autoworkflows.runs.error_workflow import ErrorWorkflowContext, fire_error_workflow
 from autoworkflows.runs.events import (
     NewEvent,
     append_events,
@@ -61,11 +63,17 @@ _EDGE_STATE_SQL = text(
 
 
 async def complete_step(
-    conn: AsyncConnection, claimed: ClaimedStep, result: NodeResult, retry: RetryPolicy
+    conn: AsyncConnection,
+    claimed: ClaimedStep,
+    result: NodeResult,
+    retry: RetryPolicy,
+    *,
+    error_workflow: ErrorWorkflowContext,
 ) -> CompletionResult:
     """Record the result of a claimed Step and advance the Run. Returns "fenced" if the lease
     no longer matches, in which case nothing else is changed. A retryable failure with Attempts
-    left is re-queued instead (see _schedule_retry); `retry` is the Step's effective policy."""
+    left is re-queued instead (see _schedule_retry); `retry` is the Step's effective policy.
+    `error_workflow` is what a failed Root Run needs to start the Workspace's error workflow."""
     if isinstance(result, Suspend):
         raise NotImplementedError("Suspend arrives with ticket 48")
 
@@ -176,7 +184,7 @@ async def complete_step(
         )
         .values(
             finished_at=APP_NOW,
-            outcome=outcome,
+            outcome=_attempt_outcome(outcome, error_class),
             error_class=error_class,
             message=message,
         )
@@ -211,8 +219,10 @@ async def complete_step(
         )
     ).one()
     finalized = counters.pending_steps == 0
+    run_failed = False
     if finalized:
         failed = counters.unhandled_failures > 0
+        run_failed = failed
         await conn.execute(
             update(runs)
             .where(runs.c.id == claimed.run_id, runs.c.status == "running")
@@ -226,6 +236,7 @@ async def complete_step(
             run_status_event("failed", "step_failed") if failed else run_status_event("succeeded")
         )
 
+    failpoint("mid_completion_tx")
     # 6. Timeline first (its NOTIFY carries the Run id), then wake idle workers.
     await append_events(conn, claimed.run_id, claimed.workspace_id, events)
     # 7. Admission (ticket 30). A finished Run frees a slot of its Workflow: lock the Workflow
@@ -241,9 +252,29 @@ async def complete_step(
                 max_concurrent_runs=workflow.max_concurrent_runs,
                 run_timeout_s=workflow.run_timeout_s,
             )
+    # 8. Error workflow (ticket 29): a failed Root Run starts one Run of the Workspace's error
+    # workflow, in this transaction. A refusal is logged on this Run and does not undo the finalize.
+    if run_failed:
+        refusal = await fire_error_workflow(
+            conn,
+            workspace_id=claimed.workspace_id,
+            run_id=claimed.run_id,
+            context=error_workflow,
+        )
+        if refusal is not None:
+            await append_events(conn, claimed.run_id, claimed.workspace_id, [refusal])
     if any_queued:
         await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return "finalized" if finalized else "completed"
+
+
+def _attempt_outcome(outcome: str, error_class: str | None) -> str:
+    """The outcome an Attempt closes with. A timed-out Attempt is `timeout` and a lapsed lease
+    is `lease_expired` (spec: an expired lease counts as an Attempt); otherwise the Attempt
+    keeps the outcome its completion gave it."""
+    if error_class in ("timeout", "lease_expired"):
+        return error_class
+    return outcome
 
 
 def _apply_rate_limit(result: Fail) -> Fail:
@@ -315,7 +346,7 @@ async def _schedule_retry(
         )
         .values(
             finished_at=APP_NOW,
-            outcome="retry_scheduled",
+            outcome=_attempt_outcome("retry_scheduled", result.error_class),
             error_class=result.error_class,
             message=result.message,
         )

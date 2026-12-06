@@ -18,8 +18,10 @@ from autoworkflows.infra.schema import (
     audit_log,
     credentials,
     memberships,
+    rate_limit_buckets,
     run_events,
     runs,
+    side_effects,
     step_attempts,
     step_runs,
     triggers,
@@ -39,6 +41,7 @@ TENANT_TABLE_ALLOWLIST: dict[str, str] = {
     "email_tokens": "global single-use email links: hold only a token hash, no tenant data",
     "login_attempts": "global failed-login log for throttling: IP and email, no tenant data",
     "crypto_canary": "global encryption canary: one ciphertext that checks the keyring at startup",
+    "platform_usage_counters": "global platform email budget per UTC day: metric and count only",
 }
 
 RowFactory = Callable[[AsyncConnection, uuid.UUID], Awaitable[None]]
@@ -273,7 +276,35 @@ async def _credential_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> Non
     )
 
 
+async def _side_effect_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    await conn.execute(
+        insert(side_effects).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            key=f"{new_id()}:mail",
+            kind="email",
+            status="pending",
+        )
+    )
+
+
+async def _rate_limit_bucket_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    await conn.execute(
+        insert(rate_limit_buckets).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            bucket_key=f"test-{secrets.token_hex(4)}",
+            tokens=1.0,
+            updated_at=text("app_now()"),
+        )
+    )
+
+
 TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
+    "rate_limit_buckets": _rate_limit_bucket_row,
+    "side_effects": _side_effect_row,
     "credentials": _credential_row,
     "memberships": _membership_row,
     "audit_log": _audit_log_row,

@@ -22,7 +22,7 @@ from autoworkflows.api.context import (
     set_session_cookie,
 )
 from autoworkflows.api.guest import seed_guest_workspace
-from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.problems import ProblemError, quota_problem
 from autoworkflows.infra.auth import hash_password, hash_token, new_raw_token, verify_password
 from autoworkflows.infra.email import EmailMessage, EmailSender
 from autoworkflows.infra.ids import new_id
@@ -35,6 +35,7 @@ from autoworkflows.infra.schema import (
     workspaces,
 )
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
+from autoworkflows.runs.quotas import QuotaExceeded, reserve_account_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -185,6 +186,17 @@ def _reset_message(base_url: str, to: str, raw_token: str) -> EmailMessage:
 
 
 async def _send(request: Request, message: EmailMessage) -> None:
+    if message.category == "account":
+        # Account email has its own share of the platform's daily budget (spec "Email"). Past it,
+        # the request is refused (429) and nothing is sent. The refusal rolls the count back.
+        settings = request.app.state.settings
+        async with global_transaction(request.app.state.engine) as conn:
+            try:
+                await reserve_account_email(
+                    conn, platform_per_day=settings.aw_platform_emails_account_per_day
+                )
+            except QuotaExceeded as exc:
+                raise quota_problem(exc) from exc
     sender: EmailSender = request.app.state.email_sender
     await sender.send(message)
 

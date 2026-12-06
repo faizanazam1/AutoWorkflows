@@ -59,6 +59,9 @@ include = ["src", "tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 testpaths = ["tests"]
+markers = [
+    "faults: seam B process-level fault tests (real worker subprocesses killed at failpoints)",
+]
 
 [tool.importlinter]
 root_package = "autoworkflows"

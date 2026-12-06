@@ -195,15 +195,18 @@ async def test_a_node_may_retry_up_to_ten_attempts(
     assert outcomes == ["retry_scheduled"] * 9 + ["failed"]
 
 
-async def test_the_retry_policy_is_refused_outside_one_to_ten_attempts(
+async def test_the_retry_policy_outside_one_to_ten_attempts_is_an_issue_not_a_save_refusal(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     client = await _client(workspace_factory, as_workspace)
 
-    for attempts, status in ((0, 422), (11, 422), (10, 201)):
+    # A draft outside the range is still saved, with its issue, so the author can fix it.
+    # Publishing it is refused (see test_workflow_versions).
+    for attempts, has_issue in ((0, True), (11, True), (10, False)):
         draft = graph([_retry("a", _policy(attempts), outcome="succeed")])
         response = await client.post(WORKFLOWS, json={"name": f"retry {attempts}", "draft": draft})
-        assert response.status_code == status, (attempts, response.text)
+        assert response.status_code == 201, (attempts, response.text)
+        assert bool(response.json()["draft_issues"]) is has_issue, (attempts, response.text)
 
 
 async def test_a_retryable_failure_with_one_attempt_is_final_at_once(

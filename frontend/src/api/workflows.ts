@@ -1,5 +1,5 @@
 import { api, unwrap } from "./client";
-import type { Page, Workflow } from "./types";
+import type { Draft, Page, Workflow } from "./types";
 
 // The list and mutation routes return an untyped dict in the schema, so the casts below are
 // unchecked. A typed response_model on those routes would remove them.
@@ -30,6 +30,30 @@ export const disableWorkflow = (id: string) =>
 export const archiveWorkflow = (id: string) =>
   unwrap<void>(
     api.DELETE("/api/v1/workflows/{workflow_id}", {
+      params: { path: { workflow_id: id } },
+    }),
+  );
+
+export const getWorkflow = (id: string) =>
+  unwrap<Workflow>(
+    api.GET("/api/v1/workflows/{workflow_id}", {
+      params: { path: { workflow_id: id } },
+    }),
+  );
+
+/** Saves the Draft. The server validates it, so a 422 carries the problems in `errors`. */
+export const saveWorkflowDraft = (id: string, draft: Draft) =>
+  unwrap<Workflow>(
+    api.PATCH("/api/v1/workflows/{workflow_id}", {
+      params: { path: { workflow_id: id } },
+      body: { draft },
+    }),
+  );
+
+/** Publishes the stored Draft as a new Workflow Version. Returns the Version. */
+export const publishWorkflow = (id: string) =>
+  unwrap<{ id: string; version_no: number }>(
+    api.POST("/api/v1/workflows/{workflow_id}/publish", {
       params: { path: { workflow_id: id } },
     }),
   );

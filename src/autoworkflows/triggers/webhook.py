@@ -11,12 +11,15 @@ a Run of the same Workflow with that key is found first. The same body hash give
 Run (200). A different hash gives 409. runs.idempotency_body_hash holds the hash of every webhook
 Run, so the two cases can be told apart.
 
-Rate limiting (60 per minute per Trigger, ticket 38) plugs in at the marked point in
-`accept_webhook`.
+Rate limiting (ticket 38). Each Trigger has a token bucket of 60 deliveries, refilled at one a
+second (60 a minute). It is checked right after the Trigger is found and before the body is read,
+so an over-limit delivery costs no body read, no HMAC and no Run. A refusal is 429 with
+`Retry-After` in whole seconds. A delivery that is refused takes no token.
 """
 
 import hashlib
 import json
+import math
 import secrets
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -33,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.crypto import DecryptionError, Keyring, credential_aad
+from autoworkflows.infra.rate_limits import take_token
 from autoworkflows.infra.schema import credentials, runs, triggers, workflows
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
 from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
@@ -40,6 +44,8 @@ from autoworkflows.runs.quotas import QuotaExceeded
 from autoworkflows.triggers.signature import HmacConfig, SignatureRefused, verify_signature
 
 WEBHOOK_BODY_LIMIT = 1024 * 1024
+# Deliveries per Trigger: a bucket of this many tokens, refilled over one minute.
+WEBHOOK_PER_MINUTE = 60
 MAX_IDEMPOTENCY_KEY_LENGTH = 200
 IDEMPOTENCY_HEADER = "idempotency-key"
 STRIPPED_HEADERS = frozenset({"cookie", "authorization"})
@@ -343,6 +349,19 @@ async def _verify_signature(
         raise WebhookError(401, exc.code, SIGNATURE_TITLES[exc.code]) from None
 
 
+async def _take_delivery_token(engine: AsyncEngine, target: WebhookTarget) -> float | None:
+    """Take one delivery token from the Trigger's bucket. None when taken, otherwise the seconds
+    until the next one is available."""
+    async with tenant_transaction(engine, target.workspace_id) as conn:
+        return await take_token(
+            conn,
+            target.workspace_id,
+            f"webhook:{target.trigger_id}",
+            capacity=WEBHOOK_PER_MINUTE,
+            per_seconds=60.0,
+        )
+
+
 async def accept_webhook(
     engine: AsyncEngine,
     catalog: NodeCatalog,
@@ -363,7 +382,16 @@ async def accept_webhook(
     async with tenant_transaction(engine, target.workspace_id) as conn:
         await _check_workflow_available(conn, target.workflow_id, lock=False)
 
-    # Rate limit (ticket 38) goes here, keyed by target.trigger_id.
+    wait_s = await _take_delivery_token(engine, target)
+    if wait_s is not None:
+        retry_after = max(1, math.ceil(wait_s))
+        raise WebhookError(
+            429,
+            "rate_limited",
+            "This webhook is receiving too many requests",
+            detail=f"At most {WEBHOOK_PER_MINUTE} deliveries a minute are accepted.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
     raw = await read_body(stream, headers.get("content-length"))
     # Verified on the raw bytes, before parsing, and before any key or Run is recorded.

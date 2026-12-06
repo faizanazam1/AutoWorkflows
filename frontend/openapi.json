@@ -157,6 +157,46 @@
         "title": "LoginIn",
         "type": "object"
       },
+      "NodeTypeOut": {
+        "properties": {
+          "config_schema": {
+            "additionalProperties": true,
+            "title": "Config Schema",
+            "type": "object"
+          },
+          "expression_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Expression Fields",
+            "type": "array"
+          },
+          "ports": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ports",
+            "type": "array"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          },
+          "type_version": {
+            "title": "Type Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "type",
+          "type_version",
+          "ports",
+          "expression_fields",
+          "config_schema"
+        ],
+        "title": "NodeTypeOut",
+        "type": "object"
+      },
       "PasswordResetIn": {
         "properties": {
           "new_password": {
@@ -190,6 +230,26 @@
           "password_reset"
         ],
         "title": "PasswordResetOut",
+        "type": "object"
+      },
+      "ReplayBody": {
+        "description": "Where a Replay starts. Omitted, the Replay starts from every failed, cancelled or\nupstream-failed Step of the Run.",
+        "properties": {
+          "from_node_key": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From Node Key"
+          }
+        },
+        "title": "ReplayBody",
         "type": "object"
       },
       "ResendOut": {
@@ -1485,6 +1545,31 @@
         ]
       }
     },
+    "/api/v1/node-types": {
+      "get": {
+        "operationId": "list_node_types_api_v1_node_types_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NodeTypeOut"
+                  },
+                  "title": "Response List Node Types Api V1 Node Types Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Node Types",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
     "/api/v1/runs/{run_id}": {
       "get": {
         "operationId": "get_run_api_v1_runs__run_id__get",
@@ -1596,6 +1681,115 @@
           }
         },
         "summary": "List Run Events",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/replay": {
+      "post": {
+        "description": "Replay a failed or cancelled Run (spec \"Cancellation, Replay and Re-run\"). The new Run\nis on the same Workflow Version and Lineage. Steps not downstream of the replay point are\ncopied from the original Run and do not run again. Returns the new Run, 201. A queued Run\n(over the concurrency cap) comes back `queued`.",
+        "operationId": "replay_run_api_v1_runs__run_id__replay_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ReplayBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Replay Run Api V1 Runs  Run Id  Replay Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replay Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/runs/{run_id}/rerun": {
+      "post": {
+        "description": "Re-run a finished Run: a fresh Run with the original payload on the Workflow's current\nactive Version, in a new Lineage. It reuses nothing. Returns the new Run, 201.",
+        "operationId": "rerun_run_api_v1_runs__run_id__rerun_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Rerun Run Api V1 Runs  Run Id  Rerun Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rerun Run",
         "tags": [
           "runs"
         ]

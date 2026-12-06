@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from "react";
+import { Link } from "react-router";
 import { toApiError } from "../api/client";
 import {
   useArchiveWorkflow,
@@ -73,6 +74,12 @@ export function WorkflowsPage() {
               >
                 {workflow.enabled ? "Disable" : "Enable"}
               </button>
+              <Link
+                to={`/workflows/${workflow.id}/edit`}
+                aria-label={`Edit ${workflow.name}`}
+              >
+                Edit
+              </Link>
               <button
                 type="button"
                 aria-label={`Archive ${workflow.name}`}

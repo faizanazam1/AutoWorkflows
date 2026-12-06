@@ -5,6 +5,7 @@ behind a SimpleSpanProcessor, so each span is exported as soon as it ends.
 """
 
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from httpx import AsyncClient
@@ -13,14 +14,18 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
+from autoworkflows.engine.queue import LEASE_S
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.http import STRICT_POLICY
 from autoworkflows.infra.tracing import new_tracer_provider, root_span_id_for_run
 from autoworkflows.nodes.registry import NodeRegistry
+from autoworkflows.nodes.sdk import Complete, NodeResult, StepContext
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import TestDatabase
-from tests.harness.engine import EngineHarness
+from tests.harness.engine import EngineHarness, drain
 from tests.harness.http_server import FakeResolver, ScriptedHttpServer, scripted_policy
+from tests.harness.nodes import HookNode
 from tests.harness.workflows import edge, graph, node, publish_workflow
 
 RUNS = "/api/v1/runs"
@@ -189,3 +194,62 @@ async def test_failed_run_root_and_failed_attempt_are_marked_as_errors(
     assert attempts["b"].status.status_code == StatusCode.ERROR
     assert attempts["a"].status.status_code != StatusCode.ERROR
     assert {_trace_id(span) for span in spans} == {run_id.int}
+
+
+async def test_an_attempt_whose_lease_lapsed_is_exported_as_a_lease_expired_span(
+    workspace_factory: WorkspaceFactory,
+    as_workspace: AsWorkspace,
+    db: TestDatabase,
+    node_registry: NodeRegistry,
+    expressions: Expressions,
+    keyring: Keyring,
+) -> None:
+    """The spike emits nothing for an Attempt that never completes (tracing-spike.md "Limits").
+    Ticket 24 closes the lapsed Attempt during recovery, and the recovering worker exports it as
+    a span with outcome lease_expired, before the recovered Attempt's own span."""
+    exporter = InMemorySpanExporter()
+    provider = new_tracer_provider(SimpleSpanProcessor(exporter))
+    harness = EngineHarness(
+        db,
+        node_registry,
+        expressions,
+        STRICT_POLICY,
+        keyring,
+        tracer_provider=provider,
+    )
+    calls: list[int] = []
+    recoverer = harness.new_worker("recoverer")
+
+    async def hook(ctx: StepContext) -> NodeResult:
+        calls.append(ctx.attempt)
+        if len(calls) > 1:
+            return Complete(output="recovered")
+        db.advance_time(timedelta(seconds=LEASE_S + 1))
+        await drain(recoverer)
+        return Complete(output="late")
+
+    try:
+        ws = await workspace_factory.create()
+        client = await as_workspace(ws.id, "editor")
+        workflow_id = await publish_workflow(client, graph([node("a", HookNode.type)]))
+        response = await client.post(f"{WORKFLOWS}/{workflow_id}/runs", json={})
+        assert response.status_code == 201, response.text
+        run_id = response.json()["id"]
+        HookNode.hook = hook
+        try:
+            await harness.run_until_idle()
+        finally:
+            HookNode.hook = None
+    finally:
+        await harness.aclose()
+
+    assert (await client.get(f"{RUNS}/{run_id}")).json()["status"] == "succeeded"
+    spans = [span for span in _attempts(list(exporter.get_finished_spans())) if _key(span) == "a"]
+    assert [
+        (span.attributes["attempt"], span.attributes["outcome"])
+        for span in spans
+        if span.attributes
+    ] == [
+        (1, "lease_expired"),
+        (2, "succeeded"),
+    ]

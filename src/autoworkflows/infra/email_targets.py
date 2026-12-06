@@ -12,12 +12,21 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.infra.schema import memberships, users, workspaces
 
 
-async def verified_send_target(conn: AsyncConnection, workspace_id: uuid.UUID) -> str | None:
-    """The verified email of the Workspace owner, or None.
+class NoSendTarget(Exception):
+    """The Workspace has no address to send to. `code` is the Step's error class."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+async def require_send_target(conn: AsyncConnection, workspace_id: uuid.UUID) -> str:
+    """The verified email of the Workspace owner. Raises NoSendTarget otherwise.
 
     Run inside `tenant_transaction` for `workspace_id`: the Workspace and membership rows are
-    tenant-scoped under RLS. Returns None for a guest Workspace, a Workspace with no owner, and
-    an owner whose email is not verified.
+    tenant-scoped under RLS. A guest Workspace refuses with `email_guest_workspace`; a Workspace
+    with no owner, or an owner whose address is not verified, refuses with `email_unverified`.
     """
     row = (
         await conn.execute(
@@ -41,8 +50,18 @@ async def verified_send_target(conn: AsyncConnection, workspace_id: uuid.UUID) -
             .limit(1)
         )
     ).first()
-    if row is None or row.kind == "guest" or row.is_guest:
-        return None
-    if row.email_verified_at is None or row.email is None:
-        return None
+    if row is not None and (row.kind == "guest" or row.is_guest):
+        raise NoSendTarget("email_guest_workspace", "a guest Workspace cannot send email")
+    if row is None or row.email_verified_at is None or row.email is None:
+        raise NoSendTarget(
+            "email_unverified", "the Workspace owner's email address is not verified"
+        )
     return str(row.email)
+
+
+async def verified_send_target(conn: AsyncConnection, workspace_id: uuid.UUID) -> str | None:
+    """The verified email of the Workspace owner, or None (see require_send_target)."""
+    try:
+        return await require_send_target(conn, workspace_id)
+    except NoSendTarget:
+        return None

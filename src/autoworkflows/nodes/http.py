@@ -86,6 +86,14 @@ class HttpNode(NodeType):
     credential_fields: ClassVar[tuple[str, ...]] = ("/credential_id",)
     # `select` runs over {"response": <output>}, so that is the only root its references may use.
     local_expression_roots: ClassVar[Mapping[str, str]] = {"/select": "response"}
+    # 30 requests a minute to each host, per Workspace (spec "Quotas": outbound HTTP 30/min).
+    rate_limit: ClassVar[tuple[int, float] | None] = (30, 60.0)
+
+    @classmethod
+    def rate_limit_key(cls, config: BaseModel) -> str | None:
+        assert isinstance(config, HttpConfig)
+        host = urlsplit(config.url).hostname
+        return f"http:{host}" if host else None
 
     async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
         assert isinstance(config, HttpConfig)
@@ -96,6 +104,11 @@ class HttpNode(NodeType):
             if isinstance(bound, Fail):
                 return bound
             url, headers = bound
+        # The outbound key is the Lineage and the Node key (spec "Idempotency and side effects"):
+        # the same across Attempts and Replays, so a provider that honours the header can drop a
+        # repeat. A header the config sets explicitly is kept.
+        if not any(name.lower() == "idempotency-key" for name in headers):
+            headers["Idempotency-Key"] = ctx.idempotency_key
 
         try:
             content = _encode_body(config.body, headers)

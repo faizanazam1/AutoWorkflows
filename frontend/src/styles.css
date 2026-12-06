@@ -215,3 +215,126 @@ a {
     color: #fff3c4;
   }
 }
+
+/* Visual editor (pages/WorkflowEditorPage, editor/). */
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.editor-toolbar h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.editor-save {
+  opacity: 0.75;
+  font-size: 0.9rem;
+}
+
+.editor-problems {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: #b00020;
+}
+
+.editor-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 0.75rem;
+}
+
+.editor-canvas {
+  height: calc(100vh - 220px);
+  min-height: 420px;
+  border: 1px solid #8884;
+  border-radius: 6px;
+}
+
+.editor-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.editor-inspector input {
+  width: 100%;
+}
+
+.linkish {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.aw-node {
+  position: relative;
+  min-width: 180px;
+  padding: 0.5rem 0.75rem;
+  border: 2px solid #8886;
+  border-radius: 6px;
+  background: #fff;
+  color: #1b1b1b;
+  font-size: 0.85rem;
+}
+
+.aw-node--selected {
+  border-color: #3b6fd8;
+}
+
+.aw-node--error {
+  border-color: #d32f2f;
+  box-shadow: 0 0 0 2px #d32f2f55;
+}
+
+.aw-node--unknown {
+  border-style: dashed;
+}
+
+.aw-node__title {
+  font-weight: 600;
+}
+
+.aw-node__type {
+  opacity: 0.7;
+  margin-bottom: 0.5rem;
+}
+
+.aw-node__port {
+  position: absolute;
+  right: 14px;
+  transform: translateY(-50%);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.aw-handle {
+  width: 10px;
+  height: 10px;
+}
+
+.aw-handle--error {
+  background: #d32f2f;
+}
+
+.aw-edge--error .react-flow__edge-path {
+  stroke: #d32f2f;
+  stroke-width: 2.5px;
+}
+
+@media (max-width: 800px) {
+  .editor-body {
+    grid-template-columns: 1fr;
+  }
+}

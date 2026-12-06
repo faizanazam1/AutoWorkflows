@@ -6,20 +6,30 @@ code the production worker runs. A test drives it and then reads the results thr
 
 from opentelemetry.sdk.trace import TracerProvider
 
+from autoworkflows.domain.quotas import Quotas
+from autoworkflows.engine.email import EmailService
+from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S
 from autoworkflows.engine.worker import Worker
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import SsrfPolicy
+from autoworkflows.infra.settings import Settings
 from autoworkflows.nodes.registry import NodeRegistry
 from tests.harness.database import TestDatabase
 
 MAX_STEPS = 10_000
+# The settings defaults. Only the Error workflow Run reads them (its quota check).
+DEFAULT_QUOTAS = Settings(
+    _env_file=None,  # type: ignore[call-arg]
+    database_url="postgresql+asyncpg://unused/unused",
+).quotas()
+PUBLIC_BASE_URL = "http://localhost:8000"
 
 
 class EngineHarness:
     """`http_policy` is the test SSRF policy (tests.harness.http_server.scripted_policy). It is
     the only way a test's workers reach the scripted server. `tracer_provider` (optional) is
-    passed to every worker; None emits no spans."""
+    passed to every worker; None emits no spans. `quotas` defaults to the settings defaults."""
 
     def __init__(
         self,
@@ -29,6 +39,8 @@ class EngineHarness:
         http_policy: SsrfPolicy,
         keyring: Keyring,
         tracer_provider: TracerProvider | None = None,
+        email: EmailService | None = None,
+        quotas: Quotas = DEFAULT_QUOTAS,
     ) -> None:
         self._db = db
         self._registry = registry
@@ -36,6 +48,8 @@ class EngineHarness:
         self._http_policy = http_policy
         self._keyring = keyring
         self._tracer_provider = tracer_provider
+        self._email = email
+        self._quotas = quotas
         self._workers: list[Worker] = []
         self._worker = self.new_worker("harness")
 
@@ -43,8 +57,11 @@ class EngineHarness:
     def worker(self) -> Worker:
         return self._worker
 
-    def new_worker(self, name: str) -> Worker:
-        """A separate worker on the same engine and registry, for concurrency tests."""
+    def new_worker(
+        self, name: str, *, heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S
+    ) -> Worker:
+        """A separate worker on the same engine and registry, for concurrency tests. A test can
+        shorten the heartbeat interval (ticket 24); production's is 10 s."""
         worker = Worker(
             self._db.engine_engine,
             self._db.api_engine,
@@ -54,6 +71,10 @@ class EngineHarness:
             worker_id=name,
             http_policy=self._http_policy,
             tracer_provider=self._tracer_provider,
+            email=self._email,
+            quotas=self._quotas,
+            public_base_url=PUBLIC_BASE_URL,
+            heartbeat_interval_s=heartbeat_interval_s,
         )
         self._workers.append(worker)
         return worker

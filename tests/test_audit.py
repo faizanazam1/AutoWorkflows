@@ -1,12 +1,12 @@
 """Audit log: entries written with workspace setting changes, read API, rollback and isolation."""
 
-import uuid
 from datetime import datetime
 
 from httpx import AsyncClient
 
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import TestDatabase
+from tests.harness.workflows import graph, node, publish_workflow
 
 PATCH_URL = "/api/v1/workspace"
 AUDIT_URL = "/api/v1/audit-log"
@@ -53,19 +53,18 @@ async def test_settings_change_is_audited_with_flat_field_names(
 ) -> None:
     ws = await workspace_factory.create()
     owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
-    workflow_id = uuid.uuid4()
+    workflow_id = await publish_workflow(owner, graph([node("a")]))
 
-    response = await owner.patch(
-        PATCH_URL, json={"settings": {"error_workflow_id": str(workflow_id)}}
-    )
+    response = await owner.patch(PATCH_URL, json={"settings": {"error_workflow_id": workflow_id}})
     assert response.status_code == 200
-    assert response.json()["settings"] == {"error_workflow_id": str(workflow_id)}
+    assert response.json()["settings"] == {"error_workflow_id": workflow_id}
 
-    items = await _audit_items(owner)
+    # Publishing the Workflow is audited too; only the settings change is checked here.
+    items = [
+        item for item in await _audit_items(owner) if item["action"] == "workspace.settings_changed"
+    ]
     assert len(items) == 1
-    assert items[0]["diff"] == {
-        "settings.error_workflow_id": {"from": None, "to": str(workflow_id)}
-    }
+    assert items[0]["diff"] == {"settings.error_workflow_id": {"from": None, "to": workflow_id}}
 
 
 async def test_noop_patch_writes_no_audit_entry(

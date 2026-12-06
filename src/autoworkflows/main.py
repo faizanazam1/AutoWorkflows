@@ -12,10 +12,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from autoworkflows.api.app import create_app
+from autoworkflows.engine.email import EmailService
 from autoworkflows.engine.worker import Worker
 from autoworkflows.infra.crypto import Keyring, verify_canary
 from autoworkflows.infra.db import build_engine
+from autoworkflows.infra.email import build_email_sender
 from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.http import GuardedHttpClient
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.memory import rss_watchdog
 from autoworkflows.infra.settings import get_settings
@@ -28,6 +31,16 @@ settings = get_settings()
 engine = build_engine(settings.api_database_url)
 # Parsed at import: a malformed SECRET_KEYS stops the process before it serves.
 keyring = Keyring.parse(settings.secret_keys)
+# One SSRF-guarded client for the email provider (Brevo), shared by the API and the worker. Brevo
+# is public, so the production policy reaches it; without a key the console backend is used.
+email_client = GuardedHttpClient()
+email_sender = build_email_sender(settings, email_client)
+email_service = EmailService(
+    sender=email_sender,
+    workspace_per_day=settings.quotas().emails_per_day,
+    budget=settings.email_budget(),
+    reply_to=settings.email_reply_to,
+)
 memory_log = logging.getLogger("autoworkflows.memory")
 logger = logging.getLogger("autoworkflows")
 
@@ -44,6 +57,9 @@ async def _run_worker(stop: asyncio.Event) -> None:
             expressions,
             keyring,
             worker_id=f"worker-{new_id()}",
+            email=email_service,
+            quotas=settings.quotas(),
+            public_base_url=settings.public_base_url,
         )
         try:
             await worker.run_forever(stop)
@@ -89,11 +105,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         watchdog.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watchdog
+        await email_client.aclose()
         await engine.dispose()
 
 
 if settings.aw_role in ("all", "api"):
-    app = create_app(settings, engine, lifespan=lifespan, keyring=keyring)
+    app = create_app(
+        settings, engine, lifespan=lifespan, keyring=keyring, email_sender=email_sender
+    )
 else:
     # worker role: no HTTP routes, only the lifespan (background loops).
     app = FastAPI(title="AutoWorkflows worker", lifespan=lifespan)

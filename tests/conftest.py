@@ -15,11 +15,16 @@ from httpx import ASGITransport, AsyncClient
 from testcontainers.community.postgres import PostgresContainer
 
 from autoworkflows.api.app import create_app
+from autoworkflows.domain.quotas import EmailBudget
+from autoworkflows.engine.email import EmailService
 from autoworkflows.infra.clock import FakeClock
 from autoworkflows.infra.crypto import Keyring
+from autoworkflows.infra.email import BrevoEmailSender
 from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.http import GuardedHttpClient
 from autoworkflows.infra.settings import DEV_SECRET_KEYS, Settings
 from autoworkflows.nodes.condition import ConditionNode
+from autoworkflows.nodes.email import EmailNode
 from autoworkflows.nodes.http import HttpNode
 from autoworkflows.nodes.registry import NodeRegistry
 from autoworkflows.nodes.transform import TransformNode
@@ -37,7 +42,7 @@ from tests.harness.database import (
 from tests.harness.email import RecordingEmailSender
 from tests.harness.engine import EngineHarness
 from tests.harness.http_server import FakeResolver, ScriptedHttpServer, scripted_policy
-from tests.harness.nodes import EchoNode, LoggerNode, ScriptedNode
+from tests.harness.nodes import EchoNode, HookNode, LoggerNode, RateLimitedNode, ScriptedNode
 
 # Settings has no SECRET_KEYS default (production must set it); every test uses the dev keyring.
 os.environ.setdefault("SECRET_KEYS", DEV_SECRET_KEYS)
@@ -118,6 +123,9 @@ def node_registry() -> NodeRegistry:
     registry.register(TransformNode)
     registry.register(HttpNode)
     registry.register(ConditionNode)
+    registry.register(EmailNode)
+    registry.register(RateLimitedNode)
+    registry.register(HookNode)
     return registry
 
 
@@ -162,16 +170,38 @@ async def engine_harness(
     scripted_http: ScriptedHttpServer,
     fake_dns: FakeResolver,
     keyring: Keyring,
+    settings: Settings,
 ) -> AsyncIterator[EngineHarness]:
     """Drains the queue in-process with the same claim, execute and complete code as the worker.
-    Its workers use the test SSRF policy, so the scripted server is reachable and nothing else."""
+    Its workers use the test SSRF policy, so the scripted server is reachable and nothing else.
+    Email goes through the real Brevo backend, pointed at the scripted server."""
+    policy = scripted_policy(scripted_http, fake_dns)
+    provider_client = GuardedHttpClient(policy)
+    email = EmailService(
+        sender=BrevoEmailSender(
+            provider_client,
+            api_key="test-key",
+            base_url=scripted_http.url(""),
+            sender_email="noreply@example.test",
+            sender_name="AutoWorkflows",
+        ),
+        workspace_per_day=10,
+        budget=EmailBudget(workflow_per_day=250, account_per_day=50),
+    )
     harness = EngineHarness(
-        db, node_registry, expressions, scripted_policy(scripted_http, fake_dns), keyring
+        db,
+        node_registry,
+        expressions,
+        policy,
+        keyring,
+        email=email,
+        quotas=settings.quotas(),
     )
     try:
         yield harness
     finally:
         await harness.aclose()
+        await provider_client.aclose()
 
 
 @pytest.fixture

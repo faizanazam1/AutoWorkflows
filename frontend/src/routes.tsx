@@ -7,6 +7,7 @@ import { PlaceholderPage } from "./pages/PlaceholderPage";
 import { ResetPasswordPage } from "./pages/ResetPasswordPage";
 import { SignupPage } from "./pages/SignupPage";
 import { VerifyEmailPage } from "./pages/VerifyEmailPage";
+import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 
 export const routes: RouteObject[] = [
@@ -24,6 +25,7 @@ export const routes: RouteObject[] = [
             element: <Shell />,
             children: [
               { path: "/workflows", element: <WorkflowsPage /> },
+              { path: "/workflows/:id/edit", element: <WorkflowEditorPage /> },
               { path: "/runs", element: <PlaceholderPage title="Runs" /> },
               {
                 path: "/credentials",

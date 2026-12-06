@@ -6,11 +6,15 @@ connection it is given; the caller decides the database role.
 
 from autoworkflows.runs.admission import admit_queued, lock_workflow
 from autoworkflows.runs.creation import ConcurrencyLimitReached, RunCreationError, create_run
+from autoworkflows.runs.replay import ReplayRefused, ReplayRequest, load_source_run
 
 __all__ = [
     "ConcurrencyLimitReached",
+    "ReplayRefused",
+    "ReplayRequest",
     "RunCreationError",
     "admit_queued",
     "create_run",
+    "load_source_run",
     "lock_workflow",
 ]

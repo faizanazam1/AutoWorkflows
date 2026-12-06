@@ -17,6 +17,7 @@ from autoworkflows.api.routes.credentials import router as credentials_router
 from autoworkflows.api.routes.dead_letter import router as dead_letter_router
 from autoworkflows.api.routes.health import router as health_router
 from autoworkflows.api.routes.hooks import router as hooks_router
+from autoworkflows.api.routes.node_types import router as node_types_router
 from autoworkflows.api.routes.run_events import router as run_events_router
 from autoworkflows.api.routes.runs import router as runs_router
 from autoworkflows.api.routes.triggers import router as triggers_router
@@ -95,6 +96,7 @@ def create_app(
     app.include_router(workspace_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
     app.include_router(workflows_router, prefix="/api/v1")
+    app.include_router(node_types_router, prefix="/api/v1")
     app.include_router(workflow_versions_router, prefix="/api/v1")
     app.include_router(api_keys_router, prefix="/api/v1")
     app.include_router(credentials_router, prefix="/api/v1")

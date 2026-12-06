@@ -9,22 +9,30 @@ the first time, with 200 instead of 201, and writes nothing.
 """
 
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError, quota_problem
+from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.schema import runs, step_attempts, step_runs
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import RegistryCatalog
-from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
+from autoworkflows.runs import (
+    ConcurrencyLimitReached,
+    ReplayRefused,
+    ReplayRequest,
+    RunCreationError,
+    create_run,
+    load_source_run,
+)
 from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["runs"])
@@ -39,6 +47,10 @@ _RUN_COLUMNS = (
     runs.c.failure_reason,
     runs.c.trigger_kind,
     runs.c.trigger_payload,
+    runs.c.lineage_id,
+    runs.c.replay_of_run_id,
+    runs.c.rerun_of_run_id,
+    runs.c.replay_points,
     runs.c.created_at,
     runs.c.started_at,
     runs.c.deadline_at,
@@ -52,12 +64,14 @@ _STEP_COLUMNS = (
     step_runs.c.node_type,
     step_runs.c.status,
     step_runs.c.attempt,
+    step_runs.c.deferrals,
     step_runs.c.input,
     step_runs.c.output,
     step_runs.c.error,
     step_runs.c.emitted_port,
     step_runs.c.handled,
     step_runs.c.edge_states,
+    step_runs.c.reused_from_step_id,
     step_runs.c.started_at,
     step_runs.c.finished_at,
 )
@@ -66,6 +80,13 @@ _STEP_COLUMNS = (
 class RunStart(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: IdempotencyKey | None = None
+
+
+class ReplayBody(BaseModel):
+    """Where a Replay starts. Omitted, the Replay starts from every failed, cancelled or
+    upstream-failed Step of the Run."""
+
+    from_node_key: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 def _creation_problem(exc: RunCreationError) -> ProblemError:
@@ -150,6 +171,119 @@ async def start_run(
             return existing
         status = (await conn.execute(select(runs.c.status).where(runs.c.id == run_id))).scalar_one()
     return {"id": run_id, "status": status}
+
+
+def _replay_problem(exc: ReplayRefused) -> ProblemError:
+    if exc.code == "not_found":
+        return ProblemError(404, "not_found", "Run not found")
+    if exc.code == "unknown_node":
+        return ProblemError(
+            422,
+            "unknown_node",
+            "The replay starts from a node that is not in the workflow version",
+            errors=exc.errors,
+        )
+    if exc.code == "run_not_finished":
+        return ProblemError(409, "run_not_finished", "The run has not finished", exc.message)
+    if exc.code == "run_not_replayable":
+        return ProblemError(409, "run_not_replayable", "The run cannot be replayed", exc.message)
+    return ProblemError(409, "nothing_to_replay", "Nothing to replay", exc.message)
+
+
+async def _start_from_run(
+    *,
+    run_id: uuid.UUID,
+    action: Literal["replay", "rerun"],
+    replay_points: tuple[str, ...] | None,
+    ctx: EditorContextDep,
+    request: Request,
+    engine: AsyncEngine,
+) -> dict[str, Any]:
+    """Make a Replay or a Re-run of a finished Run, and audit it. One transaction."""
+    catalog = RegistryCatalog(request.app.state.node_registry)
+    quotas = request.app.state.settings.quotas()
+    async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        try:
+            source = await load_source_run(conn, run_id, replay=action == "replay")
+            new_id = await create_run(
+                conn,
+                workspace_id=ctx.workspace_id,
+                workflow_id=source.workflow_id,
+                trigger_kind=action,
+                trigger_payload=source.trigger_payload,
+                catalog=catalog,
+                quotas=quotas,
+                replay=ReplayRequest(source=source, points=replay_points)
+                if action == "replay"
+                else None,
+                rerun_of_run_id=source.id if action == "rerun" else None,
+            )
+        except ReplayRefused as exc:
+            raise _replay_problem(exc) from exc
+        except RunCreationError as exc:
+            raise _creation_problem(exc) from exc
+        except QuotaExceeded as exc:
+            raise quota_problem(exc) from exc
+        except ConcurrencyLimitReached as exc:
+            raise _concurrency_problem(exc) from exc
+        await write_audit(
+            conn,
+            workspace_id=ctx.workspace_id,
+            actor_user_id=ctx.user_id,
+            actor_api_key_id=ctx.api_key_id,
+            action=f"run.{'replayed' if action == 'replay' else 'rerun'}",
+            target_type="run",
+            target_id=str(new_id),
+            diff={"source_run_id": str(run_id), "run_id": str(new_id)},
+        )
+        row = (
+            (await conn.execute(select(*_RUN_COLUMNS).where(runs.c.id == new_id))).mappings().one()
+        )
+    return dict(row)
+
+
+@router.post("/runs/{run_id}/replay", status_code=201)
+async def replay_run(
+    run_id: uuid.UUID,
+    request: Request,
+    ctx: EditorContextDep,
+    engine: EngineDep,
+    body: ReplayBody | None = None,
+) -> dict[str, Any]:
+    """Replay a failed or cancelled Run (spec "Cancellation, Replay and Re-run"). The new Run
+    is on the same Workflow Version and Lineage. Steps not downstream of the replay point are
+    copied from the original Run and do not run again. Returns the new Run, 201. A queued Run
+    (over the concurrency cap) comes back `queued`."""
+    points = None
+    if body is not None and body.from_node_key is not None:
+        points = (body.from_node_key,)
+    return await _start_from_run(
+        run_id=run_id,
+        action="replay",
+        replay_points=points,
+        ctx=ctx,
+        request=request,
+        engine=engine,
+    )
+
+
+@router.post("/runs/{run_id}/rerun", status_code=201)
+async def rerun_run(
+    run_id: uuid.UUID,
+    request: Request,
+    ctx: EditorContextDep,
+    engine: EngineDep,
+) -> dict[str, Any]:
+    """Re-run a finished Run: a fresh Run with the original payload on the Workflow's current
+    active Version, in a new Lineage. It reuses nothing. Returns the new Run, 201."""
+    return await _start_from_run(
+        run_id=run_id,
+        action="rerun",
+        replay_points=None,
+        ctx=ctx,
+        request=request,
+        engine=engine,
+    )
 
 
 @router.get("/runs/{run_id}")

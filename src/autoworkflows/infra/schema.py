@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Float,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -48,6 +49,15 @@ workspaces = Table(
         server_default=APP_NOW,
     ),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    # The Workspace's error workflow (ticket 29). The composite FK keeps it in this Workspace;
+    # ON DELETE SET NULL names only the column, so the Workspace id is never nulled.
+    Column("error_workflow_id", UUID(as_uuid=True), nullable=True),
+    ForeignKeyConstraint(
+        ["id", "error_workflow_id"],
+        ["workflows.workspace_id", "workflows.id"],
+        name="workspaces_error_workflow_fkey",
+        ondelete="SET NULL (error_workflow_id)",
+    ),
 )
 
 # Global table, not a tenant table: users span Workspaces. A guest has no email and no password
@@ -369,6 +379,9 @@ runs = Table(
     Column("lineage_id", UUID(as_uuid=True), nullable=False),
     Column("replay_of_run_id", UUID(as_uuid=True), nullable=True),
     Column("rerun_of_run_id", UUID(as_uuid=True), nullable=True),
+    # The Node keys a Replay starts from (migration 0021). Stored so a queued Replay plans its
+    # Steps the same way when Admission starts it.
+    Column("replay_points", JSONB, nullable=True),
     Column("parent_run_id", UUID(as_uuid=True), nullable=True),
     Column("parent_step_id", UUID(as_uuid=True), nullable=True),
     Column("item_index", Integer, nullable=True),
@@ -655,6 +668,63 @@ usage_counters = Table(
     CheckConstraint("count >= 0", name="usage_counters_count_check"),
     UniqueConstraint("workspace_id", "metric", "window_start", name="usage_counters_window_key"),
     UniqueConstraint("workspace_id", "id", name="usage_counters_workspace_id_id_key"),
+)
+
+# Tenant table (migration 0018, ticket 38). One token bucket per Workspace and bucket key (a Node
+# type's rate_limit_key, or webhook:<trigger id>). The refill is computed from updated_at, the
+# time of the last grant, in SQL (infra/rate_limits.py). A denied take writes nothing.
+rate_limit_buckets = Table(
+    "rate_limit_buckets",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("bucket_key", Text, nullable=False),
+    Column("tokens", Float, nullable=False),
+    Column(
+        "updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=text("app_now()")
+    ),
+    CheckConstraint("tokens >= 0", name="rate_limit_buckets_tokens_check"),
+    UniqueConstraint("workspace_id", "bucket_key", name="rate_limit_buckets_key"),
+    UniqueConstraint("workspace_id", "id", name="rate_limit_buckets_workspace_id_id_key"),
+)
+
+# Tenant table (migration 0019). The record of a non-idempotent action (an email send), keyed on the
+# Lineage key. `pending` is written before the action and `done` (with its result) after it.
+side_effects = Table(
+    "side_effects",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("key", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("result", JSONB, nullable=True),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    CheckConstraint("status IN ('pending', 'done')", name="side_effects_status_check"),
+    UniqueConstraint("workspace_id", "key", name="side_effects_workspace_id_key_key"),
+    UniqueConstraint("workspace_id", "id", name="side_effects_workspace_id_id_key"),
+)
+
+# Global table (migration 0019): the platform-wide email budget per UTC day. Not a tenant table.
+platform_usage_counters = Table(
+    "platform_usage_counters",
+    metadata,
+    Column("metric", Text, nullable=False),
+    Column("window_start", TIMESTAMP(timezone=True), nullable=False),
+    Column("count", Integer, nullable=False, server_default=text("0")),
+    CheckConstraint("count >= 0", name="platform_usage_counters_count_check"),
+    PrimaryKeyConstraint("metric", "window_start", name="platform_usage_counters_pkey"),
 )
 
 # Tenant table. The secret is AES-256-GCM (infra/crypto.py). key_version names the keyring key

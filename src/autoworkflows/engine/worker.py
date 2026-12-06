@@ -14,6 +14,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from autoworkflows.domain.quotas import Quotas
+from autoworkflows.engine.email import EmailService
+from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S
 from autoworkflows.engine.outbound import OutboundHttp
 from autoworkflows.engine.queue import ClaimedStep, claim_step, next_due_seconds
 from autoworkflows.engine.runtime import run_claimed_step
@@ -21,7 +24,8 @@ from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import STRICT_POLICY, GuardedHttpClient, SsrfPolicy
 from autoworkflows.infra.tracing import RunTracing
-from autoworkflows.nodes.registry import NodeRegistry
+from autoworkflows.nodes.registry import NodeRegistry, RegistryCatalog
+from autoworkflows.runs.error_workflow import ErrorWorkflowContext
 
 logger = logging.getLogger("autoworkflows.engine.worker")
 
@@ -65,9 +69,15 @@ class Worker:
         *,
         http_policy: SsrfPolicy = STRICT_POLICY,
         tracer_provider: TracerProvider | None = None,
+        email: EmailService | None = None,
+        heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+        quotas: Quotas,
+        public_base_url: str,
     ) -> None:
         """`tracer_provider` (built by infra.tracing.new_tracer_provider) turns on Run spans. None
-        (the default) emits none."""
+        (the default) emits none. `email` is the Workflow email service (None: Email Nodes fail).
+        `quotas` and `public_base_url` are for the Error workflow Run a failed Root Run starts
+        (ticket 29)."""
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
         self._engine = engine_engine
@@ -81,6 +91,11 @@ class Worker:
         # default); only test fixtures pass another policy.
         self._http = OutboundHttp(GuardedHttpClient(http_policy))
         self._tracing = RunTracing(tracer_provider) if tracer_provider is not None else None
+        self._email = email
+        self._heartbeat_interval_s = heartbeat_interval_s
+        self._error_workflow = ErrorWorkflowContext(
+            catalog=RegistryCatalog(registry), quotas=quotas, public_base_url=public_base_url
+        )
         # Set once run_forever is LISTENing, so a caller can avoid a missed NOTIFY.
         self.listening = asyncio.Event()
 
@@ -159,6 +174,9 @@ class Worker:
             self._http,
             claimed,
             self._tracing,
+            email=self._email,
+            heartbeat_interval_s=self._heartbeat_interval_s,
+            error_workflow=self._error_workflow,
         )
 
     async def _process(self, claimed: ClaimedStep) -> None:

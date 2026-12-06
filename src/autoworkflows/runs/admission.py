@@ -27,6 +27,7 @@ from autoworkflows.domain.graph import Graph
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions, workflows
 from autoworkflows.runs.events import NewEvent, append_events, run_status_event, step_status_event
+from autoworkflows.runs.replay import ReplayInsert, build_replay
 
 _CLOCK_SQL = text(
     "WITH t AS (SELECT app_now() AS now) "
@@ -86,36 +87,99 @@ async def insert_steps(
     workspace_id: uuid.UUID,
     graph: Graph,
     now: datetime,
+    replay: ReplayInsert | None = None,
 ) -> list[NewEvent]:
     """Insert one Step per Node. Root Steps (no incoming Edges) are queued and due now; the rest
-    wait for their upstream Steps. Returns the `queued` events of the Root Steps, in order."""
+    wait for their upstream Steps. Returns the events of the Steps that are not pending yet, in
+    graph order: the `queued` Root Steps for a new Run.
+
+    With `replay`, the Steps follow its plan (ticket 28): copied Steps are inserted terminal with
+    the original output and Edge states, and the rest are queued, pending, or resolved as skipped
+    or upstream_failed. The plan is made from the original Run, so it is the same whenever it is
+    written, including by Admission."""
     incoming = {node.key: 0 for node in graph.nodes}
     for edge in graph.edges:
         incoming[edge.to] += 1
     rows: list[dict[str, Any]] = []
     for node in graph.nodes:
         is_root = incoming[node.key] == 0
-        rows.append(
-            {
-                "id": new_id(),
-                "workspace_id": workspace_id,
-                "run_id": run_id,
-                "node_key": node.key,
-                "node_type": node.type,
-                "type_version": node.type_version,
-                "status": "queued" if is_root else "pending",
-                "pending_deps": incoming[node.key],
-                "available_at": now if is_root else None,
-                "created_at": now,
-                "updated_at": now,
-            }
-        )
+        # Every row has the same keys: the insert below is one executemany.
+        row: dict[str, Any] = {
+            "id": new_id(),
+            "workspace_id": workspace_id,
+            "run_id": run_id,
+            "node_key": node.key,
+            "node_type": node.type,
+            "type_version": node.type_version,
+            "status": "queued" if is_root else "pending",
+            "pending_deps": incoming[node.key],
+            "edge_states": {},
+            "attempt": 0,
+            "available_at": now if is_root else None,
+            "finished_at": None,
+            "output": None,
+            "emitted_port": None,
+            "handled": None,
+            "error": None,
+            "reused_from_step_id": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        if replay is not None:
+            _apply_replay(row, replay, node.key, now)
+        rows.append(row)
     await conn.execute(insert(step_runs), rows)
     return [
-        step_status_event(step_id=row["id"], node_key=row["node_key"], status="queued")
+        step_status_event(
+            step_id=row["id"],
+            node_key=row["node_key"],
+            status=row["status"],
+            handled=True if row["status"] == "failed" and row.get("handled") else None,
+        )
         for row in rows
-        if row["status"] == "queued"
+        if row["status"] != "pending"
     ]
+
+
+def _apply_replay(row: dict[str, Any], replay: ReplayInsert, node_key: str, now: datetime) -> None:
+    """Make `row` the Step the Replay plan gives it (see insert_steps)."""
+    step = replay.plan.nodes[node_key]
+    if step.kind == "reused":
+        source = replay.source[node_key]
+        row.update(
+            status=source.status,
+            pending_deps=0,
+            edge_states=step.edge_states,
+            output=source.output,
+            emitted_port=source.emitted_port,
+            handled=source.handled,
+            error=source.error,
+            attempt=0,
+            available_at=None,
+            finished_at=now,
+            reused_from_step_id=source.executed_step_id,
+        )
+    elif step.kind == "pending":
+        row.update(
+            status="pending",
+            pending_deps=step.pending_deps,
+            edge_states=step.edge_states,
+            available_at=None,
+        )
+    else:
+        row.update(
+            status=step.kind,
+            pending_deps=0,
+            edge_states=step.edge_states,
+            available_at=now if step.kind == "queued" else None,
+            finished_at=None if step.kind == "queued" else now,
+        )
+
+
+def pending_count(graph: Graph, replay: ReplayInsert | None) -> int:
+    """Steps that are not terminal once inserted: every Node for a new Run, and for a Replay the
+    Steps the plan leaves queued or pending."""
+    return len(graph.nodes) if replay is None else replay.plan.pending_steps
 
 
 async def admit_queued(
@@ -136,7 +200,12 @@ async def admit_queued(
     while max_concurrent_runs is None or running < max_concurrent_runs:
         head = (
             await conn.execute(
-                select(runs.c.id, runs.c.workflow_version_id)
+                select(
+                    runs.c.id,
+                    runs.c.workflow_version_id,
+                    runs.c.replay_of_run_id,
+                    runs.c.replay_points,
+                )
                 .where(runs.c.workflow_id == workflow_id, runs.c.status == "queued")
                 .order_by(runs.c.id)
                 .limit(1)
@@ -145,14 +214,17 @@ async def admit_queued(
         ).one_or_none()
         if head is None:
             break
-        await _admit(
+        takes_slot = await _admit(
             conn,
             workspace_id=workspace_id,
             run_id=head.id,
             version_id=head.workflow_version_id,
             run_timeout_s=run_timeout_s,
+            replay_of_run_id=head.replay_of_run_id,
+            replay_points=head.replay_points,
         )
-        running += 1
+        if takes_slot:
+            running += 1
     return running
 
 
@@ -163,7 +235,12 @@ async def _admit(
     run_id: uuid.UUID,
     version_id: uuid.UUID,
     run_timeout_s: int,
-) -> None:
+    replay_of_run_id: uuid.UUID | None,
+    replay_points: list[str] | None,
+) -> bool:
+    """Start a queued Run: insert its Steps (a Replay's follow its plan), set it running and start
+    its deadline. Returns whether it took a slot. A Replay whose plan leaves nothing to run
+    finishes at once and takes none."""
     clock = await run_clock(conn, run_timeout_s)
     graph_json = (
         await conn.execute(
@@ -172,18 +249,34 @@ async def _admit(
     ).scalar_one()
     # The version is immutable and was validated when the Run was created.
     graph = Graph.model_validate(graph_json)
+    replay: ReplayInsert | None = None
+    if replay_of_run_id is not None:
+        replay = await build_replay(
+            conn, graph=graph, source_run_id=replay_of_run_id, points=replay_points
+        )
     step_events = await insert_steps(
-        conn, run_id=run_id, workspace_id=workspace_id, graph=graph, now=clock.now
+        conn, run_id=run_id, workspace_id=workspace_id, graph=graph, now=clock.now, replay=replay
     )
+    pending = pending_count(graph, replay)
     await conn.execute(
         update(runs)
         .where(runs.c.id == run_id)
         .values(
-            status="running",
+            status="running" if pending > 0 else "succeeded",
             started_at=clock.now,
             deadline_at=clock.deadline,
-            pending_steps=len(graph.nodes),
+            pending_steps=pending,
+            finished_at=None if pending > 0 else clock.now,
         )
     )
-    await append_events(conn, run_id, workspace_id, [run_status_event("running"), *step_events])
+    if pending > 0:
+        await append_events(conn, run_id, workspace_id, [run_status_event("running"), *step_events])
+    else:
+        await append_events(
+            conn,
+            run_id,
+            workspace_id,
+            [run_status_event("running"), *step_events, run_status_event("succeeded")],
+        )
     await conn.execute(text("SELECT pg_notify('step_ready', '')"))
+    return pending > 0

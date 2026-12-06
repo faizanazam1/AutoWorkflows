@@ -25,6 +25,7 @@ from autoworkflows.runs.admission import (
     admit_queued,
     insert_steps,
     lock_workflow,
+    pending_count,
     run_clock,
 )
 from autoworkflows.runs.events import append_events, run_status_event
@@ -36,6 +37,7 @@ from autoworkflows.runs.quotas import (
     daily_count,
     next_daily_reset,
 )
+from autoworkflows.runs.replay import ReplayInsert, ReplayRequest, build_replay
 
 RunCreationCode = Literal["not_found", "workflow_archived", "not_published", "graph_invalid"]
 
@@ -80,8 +82,15 @@ async def create_run(
     quotas: Quotas,
     idempotency_key: str | None = None,
     version_id: uuid.UUID | None = None,
+    replay: ReplayRequest | None = None,
+    rerun_of_run_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Create a Run of a Workflow Version and its Steps, or a queued Run. Returns the Run id.
+
+    `replay` makes a Replay (ticket 28): the Run is on the source Run's Version, keeps its Lineage
+    and copies the Steps that are not downstream of the replay point. Its payload is the caller's,
+    which the route takes from the source Run. `rerun_of_run_id` marks a Re-run, which is on the
+    current active Version (or `version_id`) and starts a new Lineage.
 
     The Workflow row is locked FOR UPDATE, so an archive cannot land between the check and the
     insert, and two creates cannot both take the last slot. Manual Runs do not check `enabled`:
@@ -101,6 +110,8 @@ async def create_run(
     if wf.archived_at is not None:
         raise RunCreationError("workflow_archived", "The workflow is archived")
     chosen = version_id if version_id is not None else wf.active_version_id
+    if replay is not None:
+        chosen = replay.source.workflow_version_id
     if chosen is None:
         raise RunCreationError("not_published", "Publish the workflow before running it")
 
@@ -144,6 +155,19 @@ async def create_run(
                 retry_after_s=reset.retry_after_s,
             )
 
+    # The Replay plan, from the source Run's Steps. Its replay points are stored on the Run, so
+    # Admission can plan it again if the Run is queued.
+    replay_insert: ReplayInsert | None = None
+    stored_points: list[str] | None = None
+    if replay is not None:
+        replay_insert = await build_replay(
+            conn,
+            graph=graph,
+            source_run_id=replay.source.id,
+            points=replay.points,
+        )
+        stored_points = list(replay_insert.plan.points)
+
     # Admission. Queued Runs of this Workflow that are ahead of this one take free slots first.
     running = await admit_queued(
         conn,
@@ -169,7 +193,12 @@ async def create_run(
         "trigger_kind": trigger_kind,
         "trigger_payload": trigger_payload,
         "idempotency_key": idempotency_key,
-        "lineage_id": run_id,
+        # A Replay keeps its source's Lineage (its Steps' idempotency keys stay the same); any
+        # other Run starts its own.
+        "lineage_id": replay.source.lineage_id if replay is not None else run_id,
+        "replay_of_run_id": replay.source.id if replay is not None else None,
+        "rerun_of_run_id": rerun_of_run_id,
+        "replay_points": stored_points,
         "created_at": clock.now,
     }
     if at_limit:
@@ -180,19 +209,31 @@ async def create_run(
         await append_events(conn, run_id, workspace_id, [run_status_event("queued")])
         return run_id
 
+    pending = pending_count(graph, replay_insert)
+    done = pending == 0
     await conn.execute(
         insert(runs).values(
             **common,
-            status="running",
-            pending_steps=len(graph.nodes),
+            status="succeeded" if done else "running",
+            pending_steps=pending,
             deadline_at=clock.deadline,
             started_at=clock.now,
+            finished_at=clock.now if done else None,
         )
     )
     step_events = await insert_steps(
-        conn, run_id=run_id, workspace_id=workspace_id, graph=graph, now=clock.now
+        conn,
+        run_id=run_id,
+        workspace_id=workspace_id,
+        graph=graph,
+        now=clock.now,
+        replay=replay_insert,
     )
-    # The timeline starts with the Run, then each queued Root Step, in the same transaction.
-    await append_events(conn, run_id, workspace_id, [run_status_event("running"), *step_events])
+    # The timeline starts with the Run, then each Step that is not pending, in the same
+    # transaction. A Replay whose plan leaves nothing to run finishes here.
+    events = [run_status_event("running"), *step_events]
+    if done:
+        events.append(run_status_event("succeeded"))
+    await append_events(conn, run_id, workspace_id, events)
     await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return run_id

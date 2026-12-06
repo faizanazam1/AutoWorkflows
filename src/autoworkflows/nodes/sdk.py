@@ -186,6 +186,83 @@ class _NoCredentials:
 _NO_CREDENTIALS: CredentialsPort = _NoCredentials()
 
 
+@dataclass(frozen=True)
+class SideEffectRecord:
+    """What is recorded under a key. `done` is True once the action completed, and `result` is
+    what it recorded then. A Step whose record is done returns `result` and does not act again."""
+
+    done: bool
+    result: Any = None
+
+
+class SideEffectPort(Protocol):
+    """Records non-idempotent actions under the Lineage key (spec "Idempotency and side effects").
+
+    `begin` returns the current record, creating a pending one when there is none. `finish`
+    marks the key done with its result. The engine stores both under the Step's Workspace."""
+
+    async def begin(self, key: str, kind: str) -> SideEffectRecord: ...
+
+    async def finish(self, key: str, result: Any) -> None: ...
+
+
+class EmailRefused(Exception):
+    """The Workspace may not send this email: no verified address, a guest Workspace, or a quota.
+    The Step fails fatally with `code`."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class EmailFailed(Exception):
+    """The provider did not accept the email. Retryable failures follow the retry rules."""
+
+    def __init__(
+        self,
+        error_class: str,
+        message: str,
+        *,
+        retryable: bool,
+        retry_after_s: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_class = error_class
+        self.message = message
+        self.retryable = retryable
+        self.retry_after_s = retry_after_s
+
+
+@dataclass(frozen=True)
+class EmailReceipt:
+    message_id: str | None
+
+
+class EmailPort(Protocol):
+    """Sends one email to the Workspace's verified address (spec "Email"). The engine checks the
+    address and the budgets, then sends. Raises EmailRefused or EmailFailed."""
+
+    async def send(self, subject: str, text: str) -> EmailReceipt: ...
+
+
+class _NoSideEffects:
+    async def begin(self, key: str, kind: str) -> SideEffectRecord:
+        raise RuntimeError("this StepContext was built without a side-effect port")
+
+    async def finish(self, key: str, result: Any) -> None:
+        raise RuntimeError("this StepContext was built without a side-effect port")
+
+
+class _NoEmail:
+    async def send(self, subject: str, text: str) -> EmailReceipt:
+        raise RuntimeError("this StepContext was built without an email port")
+
+
+_NO_SIDE_EFFECTS: SideEffectPort = _NoSideEffects()
+_NO_EMAIL: EmailPort = _NoEmail()
+
+
 _NO_HTTP: HttpClientPort = _NoHttp()
 
 
@@ -218,6 +295,8 @@ class StepContext:
     http: HttpClientPort = _NO_HTTP
     evaluate_with: Callable[[str, Any], Awaitable[Any]] = _no_evaluate_with
     credentials: CredentialsPort = _NO_CREDENTIALS
+    side_effect: SideEffectPort = _NO_SIDE_EFFECTS
+    email: EmailPort = _NO_EMAIL
 
 
 class NodeType(ABC):
@@ -242,6 +321,17 @@ class NodeType(ABC):
     # so its references are checked against that root alone. Keys must also be in expression_fields.
     local_expression_roots: ClassVar[Mapping[str, str]] = {}
     default_retry: ClassVar[RetryPolicy] = RetryPolicy()
+    # The outbound token bucket a Step draws on before its Attempt begins (spec "Outbound
+    # integrations and protection"): `rate_limit` is (capacity, per_seconds), and
+    # `rate_limit_key(config)` names the bucket within the Workspace, or None for no bucket. An
+    # empty bucket defers the Step (engine-design.md "Attempt begin"); it spends no Attempt.
+    rate_limit: ClassVar[tuple[int, float] | None] = None
+
+    @classmethod
+    def rate_limit_key(cls, config: BaseModel) -> str | None:
+        """The bucket key for this resolved, validated config, or None when it draws on none."""
+        del config
+        return None
 
     @abstractmethod
     async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:

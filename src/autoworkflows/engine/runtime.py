@@ -18,7 +18,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -29,13 +29,22 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from autoworkflows.domain.expression_data import build_expression_data
 from autoworkflows.domain.graph import Graph, RetrySpec
 from autoworkflows.engine.credentials import EngineCredentials
+from autoworkflows.engine.email import (
+    EmailService,
+    EngineEmail,
+    EngineSideEffects,
+    UnconfiguredEmail,
+)
+from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S, hold_lease
 from autoworkflows.engine.logs import LogBuffer, flush_periodically
-from autoworkflows.engine.queue import ClaimedStep, begin_attempt
+from autoworkflows.engine.queue import ClaimedStep, begin_attempt, defer_step
 from autoworkflows.engine.redaction import Redactor
 from autoworkflows.engine.trace_export import export_attempt, export_run
 from autoworkflows.engine.transitions import complete_step
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
+from autoworkflows.infra.failpoints import failpoint
+from autoworkflows.infra.rate_limits import take_token
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions
 from autoworkflows.infra.templates import TemplateError, resolve_config
 from autoworkflows.infra.tracing import RunTracing
@@ -44,6 +53,7 @@ from autoworkflows.nodes.sdk import (
     Complete,
     CredentialsPort,
     CredentialUnreadable,
+    EmailPort,
     ExpressionFailed,
     Fail,
     HttpClientPort,
@@ -52,12 +62,18 @@ from autoworkflows.nodes.sdk import (
     NodeResult,
     NodeType,
     RetryPolicy,
+    SideEffectPort,
     StepContext,
 )
+from autoworkflows.runs.error_workflow import ErrorWorkflowContext
 
 logger = logging.getLogger("autoworkflows.engine")
 
 MAX_OUTPUT_BYTES = 256 * 1024
+
+
+# A Node's execution timeout when its graph spec does not set one (spec: default 30 s, max 5 min).
+DEFAULT_TIMEOUT_S = 30
 
 
 @dataclass(frozen=True)
@@ -70,6 +86,8 @@ class StepInputs:
     data: dict[str, Any]
     # The Node's own retry override from the graph, or None for the Node type's default.
     retry: RetrySpec | None = None
+    # Seconds the executor may run before the Attempt times out (retryable).
+    timeout_s: int = DEFAULT_TIMEOUT_S
 
 
 def retry_policy(spec: RetrySpec | None, node_cls: type[NodeType] | None) -> RetryPolicy:
@@ -126,7 +144,11 @@ async def load_step_inputs(conn: AsyncConnection, claimed: ClaimedStep) -> StepI
         run.trigger_payload, outputs, [key for key, _status, _output, _handled in rows]
     )
     return StepInputs(
-        raw_config=node.config, lineage_id=run.lineage_id, data=data, retry=node.retry
+        raw_config=node.config,
+        lineage_id=run.lineage_id,
+        data=data,
+        retry=node.retry,
+        timeout_s=node.timeout_s if node.timeout_s is not None else DEFAULT_TIMEOUT_S,
     )
 
 
@@ -139,29 +161,62 @@ async def run_claimed_step(
     http: HttpClientPort,
     claimed: ClaimedStep,
     tracing: RunTracing | None = None,
+    *,
+    heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+    email: EmailService | None = None,
+    error_workflow: ErrorWorkflowContext,
 ) -> None:
     """Run one Step from its claim to its completion. Fenced-out Steps are dropped silently.
 
     `api_engine` (role aw_api) and `keyring` are for credentials: the executor reads them under
     RLS and decrypts them (engine/credentials.py). `tracing` (None: no spans) is called after
-    the completion transaction commits (engine/trace_export.py).
+    the completion transaction commits (engine/trace_export.py). While the executor runs, the
+    lease is renewed every `heartbeat_interval_s`; if it is lost, the result is dropped.
+
+    A claim that recovered an expired lease first closes the lapsed Attempt (see
+    engine/queue.py begin_attempt). With no Attempts left, the Step fails as `lease_expired`
+    without running the executor.
     """
+    failpoint("after_claim")
     async with engine.begin() as conn:
         inputs = await load_step_inputs(conn, claimed)
 
     node_cls = registry.get(claimed.node_type, claimed.type_version)
+    retry = retry_policy(inputs.retry, node_cls)
     stored_input, outcome = await _prepare(node_cls, claimed, inputs, expressions)
 
+    # Outbound rate limit (ticket 38): an empty bucket defers the Step before its Attempt begins,
+    # so it costs no Attempt and no retry budget. A Step that failed before execute makes no
+    # outbound request, so it does not draw on a bucket.
+    if isinstance(outcome, _Ready):
+        wait_s = await _take_outbound_token(engine, claimed, outcome)
+        if wait_s is not None:
+            async with engine.begin() as conn:
+                deferred = await defer_step(conn, claimed, wait_s)
+            if not deferred:
+                logger.info("step %s lost its lease before it could be deferred", claimed.id)
+            return
+
     async with engine.begin() as conn:
-        attempt = await begin_attempt(conn, claimed, input=stored_input)
-    if attempt is None:
+        begun = await begin_attempt(
+            conn, claimed, input=stored_input, max_attempts=retry.max_attempts
+        )
+    if begun is None:
         logger.info("step %s lost its lease before the attempt began", claimed.id)
         return
+    failpoint("after_begin_attempt")
+    if tracing is not None and begun.recovered_attempt is not None:
+        await export_attempt(engine, tracing, replace(claimed, attempt=begun.recovered_attempt))
 
-    claimed = replace(claimed, attempt=attempt)
+    claimed = replace(claimed, attempt=begun.attempt)
     redactor = Redactor()
-    if isinstance(outcome, Fail):
-        result: NodeResult = outcome
+    result: NodeResult | None
+    if begun.exhausted:
+        result = Fail(
+            "lease_expired", "the worker's lease expired and the Step has no Attempts left"
+        )
+    elif isinstance(outcome, Fail):
+        result = outcome
     else:
         # The Attempt's log lines are flushed while the executor runs, and once more before the
         # completion transaction, so they are in the timeline before the Step's status change.
@@ -170,20 +225,46 @@ async def run_claimed_step(
             workspace_id=claimed.workspace_id,
             step_id=claimed.id,
             node_key=claimed.node_key,
-            attempt=attempt,
+            attempt=begun.attempt,
             redactor=redactor,
         )
         credentials = EngineCredentials(api_engine, keyring, redactor, claimed.workspace_id)
+        side_effects = EngineSideEffects(api_engine, claimed.workspace_id)
+        mail: EmailPort = (
+            UnconfiguredEmail()
+            if email is None
+            else EngineEmail(email, api_engine, claimed.workspace_id)
+        )
         stop_flushing = asyncio.Event()
         flusher = asyncio.create_task(flush_periodically(engine, logs, stop_flushing))
         try:
-            result = await _execute(
-                outcome, claimed, inputs, expressions, http, logs.add, credentials, redactor
+            result = await _with_lease(
+                engine,
+                claimed,
+                heartbeat_interval_s,
+                _execute(
+                    outcome,
+                    claimed,
+                    inputs,
+                    expressions,
+                    http,
+                    logs.add,
+                    credentials,
+                    redactor,
+                    side_effects,
+                    mail,
+                ),
             )
         finally:
             stop_flushing.set()
             await flusher
             await logs.seal(engine)
+        if result is None:
+            # The lease was recovered by another worker while this executor ran. Its result is
+            # dropped; the recovering worker owns the Step now.
+            logger.warning("step %s: result dropped after its lease was lost", claimed.id)
+            return
+        failpoint("after_executor_before_commit")
     if redactor.has_secrets:
         scrubbed_input = redactor.scrub(stored_input)
         if scrubbed_input != stored_input:
@@ -193,12 +274,51 @@ async def run_claimed_step(
             conn,
             claimed,
             _scrub_result(redactor, result),
-            retry_policy(inputs.retry, node_cls),
+            retry,
+            error_workflow=error_workflow,
         )
     if tracing is not None and completion != "fenced":
         await export_attempt(engine, tracing, claimed)
         if completion == "finalized":
             await export_run(engine, tracing, claimed.run_id)
+
+
+async def _with_lease(
+    engine: AsyncEngine,
+    claimed: ClaimedStep,
+    interval_s: float,
+    work: Coroutine[Any, Any, NodeResult],
+) -> NodeResult | None:
+    """Run `work` while its lease is renewed. Returns None when the lease was lost before the
+    work finished: the work is cancelled, and its result must not be completed."""
+    execution = asyncio.create_task(work)
+    renewal = asyncio.create_task(hold_lease(engine, claimed, interval_s))
+    try:
+        await asyncio.wait({execution, renewal}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        renewal.cancel()
+        if not execution.done():
+            execution.cancel()
+        await asyncio.gather(execution, renewal, return_exceptions=True)
+    if execution.cancelled():
+        return None
+    return execution.result()
+
+
+async def _take_outbound_token(
+    engine: AsyncEngine, claimed: ClaimedStep, ready: _Ready
+) -> float | None:
+    """Take one token from the Step's outbound bucket, if its Node type has one. Returns None
+    when the Step may run now, otherwise the seconds until a token is available."""
+    key = ready.node_cls.rate_limit_key(ready.config)
+    limit = ready.node_cls.rate_limit
+    if key is None or limit is None:
+        return None
+    capacity, per_seconds = limit
+    async with engine.begin() as conn:
+        return await take_token(
+            conn, claimed.workspace_id, key, capacity=capacity, per_seconds=per_seconds
+        )
 
 
 async def _store_scrubbed_input(
@@ -305,6 +425,8 @@ async def _execute(
     log: LogSink,
     credentials: CredentialsPort,
     redactor: Redactor,
+    side_effects: SideEffectPort,
+    mail: EmailPort,
 ) -> NodeResult:
     ctx = StepContext(
         run_id=claimed.run_id,
@@ -320,9 +442,32 @@ async def _execute(
         evaluate_with=_evaluator_with(expressions),
         log=log,
         credentials=credentials,
+        side_effect=side_effects,
+        email=mail,
     )
     try:
-        result = await ready.node_cls().execute(ctx, ready.config)
+        async with asyncio.timeout(inputs.timeout_s):
+            result = await _call_node(ready, ctx, claimed, redactor)
+    except TimeoutError:
+        # Only the timeout itself raises this: _call_node turns every error of the executor into
+        # a Fail. A timed-out Attempt is retryable (spec "Retries and error classification").
+        return Fail("timeout", f"the Node did not finish within {inputs.timeout_s} s", True)
+
+    result = _scrub_result(redactor, result)
+    if isinstance(result, Complete) and result.port not in ready.node_cls.ports:
+        return Fail("invalid_port", f"node emitted port {result.port!r}, which it does not declare")
+    if isinstance(result, Complete):
+        return _check_output_size(result)
+    return result
+
+
+async def _call_node(
+    ready: _Ready, ctx: StepContext, claimed: ClaimedStep, redactor: Redactor
+) -> NodeResult:
+    """Run the executor. Every error it raises becomes a Fail here, so the only TimeoutError that
+    can leave this function is the one the caller's asyncio.timeout raises."""
+    try:
+        return await ready.node_cls().execute(ctx, ready.config)
     except ExpressionFailed as exc:
         return Fail(exc.code, exc.message, retryable=False)
     except MissingCredential:
@@ -336,13 +481,6 @@ async def _execute(
         message = redactor.scrub_text(str(exc))
         logger.error("step %s raised %s: %s", claimed.id, type(exc).__name__, message)
         return Fail("unexpected_error", message, retryable=True)
-
-    result = _scrub_result(redactor, result)
-    if isinstance(result, Complete) and result.port not in ready.node_cls.ports:
-        return Fail("invalid_port", f"node emitted port {result.port!r}, which it does not declare")
-    if isinstance(result, Complete):
-        return _check_output_size(result)
-    return result
 
 
 def _check_output_size(result: Complete) -> NodeResult:

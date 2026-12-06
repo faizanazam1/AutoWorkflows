@@ -262,7 +262,9 @@ async def test_a_template_cannot_reach_a_credential(
             ),
         },
     )
-    assert via_root.status_code == 422, via_root.text
+    # Saved with the issue, so the author can fix it; publishing refuses it.
+    assert via_root.status_code == 201, via_root.text
+    assert [i["code"] for i in via_root.json()["draft_issues"]] == ["template_unknown_root"]
 
     via_id = await owner.post(
         WORKFLOWS,
@@ -280,7 +282,8 @@ async def test_a_template_cannot_reach_a_credential(
             ),
         },
     )
-    assert via_id.status_code == 422, via_id.text
+    assert via_id.status_code == 201, via_id.text
+    assert via_id.json()["draft_issues"], via_id.text
 
 
 # ---- redaction, end to end -----------------------------------------------------------------

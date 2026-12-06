@@ -77,7 +77,10 @@ async def test_create_without_draft_stores_the_default_empty_draft(
         "run_timeout_s",
         "created_at",
         "updated_at",
+        "draft_issues",
     }
+    # The empty default Draft has no nodes, so it is saved with one issue.
+    assert [i["code"] for i in created["draft_issues"]] == ["node_count"]
 
 
 async def test_valid_draft_is_saved_and_returned_unchanged_with_from_alias(
@@ -98,7 +101,7 @@ async def test_valid_draft_is_saved_and_returned_unchanged_with_from_alias(
     assert fetched["draft"]["edges"][0]["from"] == "start"
 
 
-async def test_invalid_draft_on_create_is_422_with_all_errors_and_nothing_saved(
+async def test_invalid_draft_saves_with_all_its_issues_and_reloads_with_them(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
@@ -113,10 +116,10 @@ async def test_invalid_draft_on_create_is_422_with_all_errors_and_nothing_saved(
 
     response = await client.post(API, json={"name": "Broken", "draft": draft})
 
-    assert response.status_code == 422
-    assert response.headers["content-type"].startswith("application/problem+json")
-    body = response.json()
-    assert body["code"] == "graph_invalid"
+    assert response.status_code == 201, response.text
+    created = response.json()
+    assert created["draft"] == draft
+    codes = {e["code"] for e in created["draft_issues"]}
     assert {
         "invalid_key",
         "duplicate_key",
@@ -124,8 +127,8 @@ async def test_invalid_draft_on_create_is_422_with_all_errors_and_nothing_saved(
         "unknown_node",
         "invalid_port",
         "self_loop",
-    } <= set(_error_codes(body))
-    by_code = {e["code"]: e for e in body["errors"]}
+    } <= codes
+    by_code = {e["code"]: e for e in created["draft_issues"]}
     assert by_code["invalid_key"]["node_key"] == "Bad-Key"
     assert by_code["invalid_key"]["path"] == "/nodes/0/key"
     assert by_code["unknown_node"]["edge_id"] == "e1"
@@ -133,24 +136,26 @@ async def test_invalid_draft_on_create_is_422_with_all_errors_and_nothing_saved(
     assert by_code["invalid_port"]["edge_id"] == "e2"
     assert by_code["unknown_node_type"]["node_key"] == "c"
 
+    fetched = (await client.get(f"{API}/{created['id']}")).json()
+    assert fetched["draft_issues"] == created["draft_issues"]
     listed = (await client.get(API)).json()
-    assert listed["items"] == []
+    assert [w["id"] for w in listed["items"]] == [created["id"]]
 
 
-async def test_invalid_config_points_at_the_config_field(
+async def test_invalid_config_saves_and_points_at_the_config_field(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
     client = await as_workspace(ws.id, "editor")
     draft = _draft([_node("a", config={"outcome": "maybe"})])
 
-    response = await client.post(API, json={"name": "Config", "draft": draft})
+    created = await _create(client, name="Config", draft=draft)
 
-    assert response.status_code == 422
-    errors = response.json()["errors"]
-    assert errors[0]["code"] == "invalid_config"
-    assert errors[0]["path"] == "/nodes/0/config/outcome"
-    assert errors[0]["node_key"] == "a"
+    assert created["draft"] == draft
+    issues = created["draft_issues"]
+    assert issues[0]["code"] == "invalid_config"
+    assert issues[0]["path"] == "/nodes/0/config/outcome"
+    assert issues[0]["node_key"] == "a"
 
 
 async def test_non_object_draft_is_graph_invalid_with_shape_error(
@@ -166,7 +171,7 @@ async def test_non_object_draft_is_graph_invalid_with_shape_error(
     assert _error_codes(response.json()) == ["invalid_shape"]
 
 
-async def test_oversized_draft_is_graph_too_large(
+async def test_oversized_draft_is_refused_on_create_and_on_patch(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
@@ -179,6 +184,14 @@ async def test_oversized_draft_is_graph_too_large(
     assert response.status_code == 422
     assert response.json()["code"] == "graph_invalid"
     assert "graph_too_large" in _error_codes(response.json())
+    assert (await client.get(API)).json()["items"] == []
+
+    kept = await _create(client, name="Small", draft=_draft([_node("ok")]))
+    patched = await client.patch(f"{API}/{kept['id']}", json={"draft": draft})
+    assert patched.status_code == 422
+    assert "graph_too_large" in _error_codes(patched.json())
+    fetched = (await client.get(f"{API}/{kept['id']}")).json()
+    assert fetched["draft"] == _draft([_node("ok")])
 
 
 async def test_name_is_required_and_bounded(
@@ -353,7 +366,7 @@ async def test_patch_valid_draft_is_saved_and_returned_unchanged(
     assert fetched["draft"] == draft
 
 
-async def test_patch_invalid_draft_is_422_and_nothing_changes(
+async def test_patch_invalid_draft_saves_and_reloads_with_its_cycle(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
@@ -366,15 +379,27 @@ async def test_patch_invalid_draft_is_422_and_nothing_changes(
 
     response = await client.patch(f"{API}/{created['id']}", json={"name": "Changed", "draft": bad})
 
-    assert response.status_code == 422
+    assert response.status_code == 200, response.text
     body = response.json()
-    assert body["code"] == "graph_invalid"
-    cycle_nodes = sorted(e["node_key"] for e in body["errors"] if e["code"] == "cycle")
+    cycle_nodes = sorted(e["node_key"] for e in body["draft_issues"] if e["code"] == "cycle")
     assert cycle_nodes == ["a", "b"]
 
     fetched = (await client.get(f"{API}/{created['id']}")).json()
-    assert fetched["name"] == "Keep me"
-    assert fetched["draft"] == _draft([_node("ok")])
+    assert fetched["name"] == "Changed"
+    assert fetched["draft"] == bad
+    assert fetched["draft_issues"] == body["draft_issues"]
+
+
+async def test_a_valid_draft_has_no_issues(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    created = await _create(client, draft=_draft([_node("a")]))
+
+    assert created["draft_issues"] == []
+    patched = await client.patch(f"{API}/{created['id']}", json={"draft": _draft([_node("b")])})
+    assert patched.json()["draft_issues"] == []
 
 
 async def test_patch_rejects_explicit_nulls_on_required_fields(
@@ -427,9 +452,8 @@ async def test_template_referencing_a_sibling_is_rejected_at_the_field(
 
     response = await client.post(API, json={"name": "Sibling", "draft": draft})
 
-    assert response.status_code == 422
-    assert response.json()["code"] == "graph_invalid"
-    [error] = response.json()["errors"]
+    assert response.status_code == 201, response.text
+    [error] = response.json()["draft_issues"]
     assert error["code"] == "template_non_ancestor"
     assert error["path"] == "/nodes/1/config/params/msg"
     assert error["node_key"] == "b"
@@ -456,9 +480,9 @@ async def test_template_syntax_error_is_rejected_at_the_field(
 
     response = await client.post(API, json={"name": "Unclosed", "draft": draft})
 
-    assert response.status_code == 422
-    assert _error_codes(response.json()) == ["template_syntax"]
-    assert response.json()["errors"][0]["path"] == "/nodes/1/config/params/msg"
+    assert response.status_code == 201, response.text
+    assert [e["code"] for e in response.json()["draft_issues"]] == ["template_syntax"]
+    assert response.json()["draft_issues"][0]["path"] == "/nodes/1/config/params/msg"
 
 
 async def test_expression_field_syntax_error_is_rejected_at_the_field(
@@ -470,9 +494,9 @@ async def test_expression_field_syntax_error_is_rejected_at_the_field(
 
     response = await client.post(API, json={"name": "Expr", "draft": draft})
 
-    assert response.status_code == 422
-    assert _error_codes(response.json()) == ["expression_syntax"]
-    assert response.json()["errors"][0]["path"] == "/nodes/0/config/expression"
+    assert response.status_code == 201, response.text
+    assert [e["code"] for e in response.json()["draft_issues"]] == ["expression_syntax"]
+    assert response.json()["draft_issues"][0]["path"] == "/nodes/0/config/expression"
 
 
 async def test_regex_re2_cannot_compile_is_unsupported_feature(
@@ -485,5 +509,5 @@ async def test_regex_re2_cannot_compile_is_unsupported_feature(
 
     response = await client.post(API, json={"name": "Regex", "draft": draft})
 
-    assert response.status_code == 422
-    assert _error_codes(response.json()) == ["unsupported_feature"]
+    assert response.status_code == 201, response.text
+    assert [e["code"] for e in response.json()["draft_issues"]] == ["unsupported_feature"]

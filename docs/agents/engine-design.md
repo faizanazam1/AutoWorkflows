@@ -57,13 +57,31 @@ SET status = 'running', lease_id = :lease_id, claimed_by = :worker_id,
 FROM c WHERE s.id = c.id
 RETURNING s.*;
 ```
-Claiming does not take the Run lock (ADR-0002). Ticket 24 extends the WHERE with expired leases; ticket 48 with due `waiting` Steps; ticket 41 replaces the pick with fair LATERAL scheduling.
+Claiming does not take the Run lock (ADR-0002). Ticket 24 extended the WHERE with running Steps whose lease has expired (`lease_expires_at <= app_now()`, so the claim also recovers crashed workers); ticket 48 adds due `waiting` Steps; ticket 41 replaces the pick with fair LATERAL scheduling. The lease length is `LEASE_S` (30 s) in `engine/queue.py`.
 
 ## Lock order
 Any transaction touching a Run and its Steps locks the Run row first (completion, cancellation, timeouts, begin_attempt). Then, for Admission, the Workflow row, then queued Runs of that Workflow (each FOR UPDATE, after the Workflow lock). Order: Run → Workflow → queued Run. Run creation and a cap change lock the Workflow row only, so they never wait on a Run lock. A queued Run is never a finishing Run, so nothing locks it and then waits for a Workflow. The claim locks only the Step row (SKIP LOCKED) and never takes the Run lock. Across Runs: child → parent only (ADR-0002). Run events (`runs/events.py`) bump `runs.event_seq`, which takes the Run lock, so only write them where the Run is already locked or nothing else is held.
 
+**Run → Workflow (any).** A finalizing Root Run that failed (ticket 29, `runs/error_workflow.py`, called from `complete_step`) takes, in order: its Run lock, its own Workflow lock (admission), then the Workspace's error Workflow lock, to start an error Run there. An error Run never fires another error Run, so nothing holding the error Workflow lock waits for another Workflow lock. The order therefore has no cycle even when a Workflow is the error Workflow of another. A refusal by a quota or the concurrency limit is caught in a savepoint and logged on the failed Run.
+
 ## Attempt begin
-After the claim (and, from ticket 38, after the outbound rate-limit check), a short fenced transaction: `UPDATE step_runs SET attempt = attempt + 1, started_at = COALESCE(started_at, app_now()) WHERE id = :id AND lease_id = :lease_id RETURNING attempt` and insert the `step_attempts` row. The same transaction locks the Run row first and writes the Step's `running` Run event with the Attempt number. Templates are resolved before it so the resolved `input` is stored in it; then the executor is invoked.
+After the claim (and, from ticket 38, after the outbound rate-limit check), a short fenced transaction (`engine/queue.py` `begin_attempt`): lock the Run row, read the Step's counter under its lease (fenced: no row means the lease is gone), then close any dangling `step_attempts` row for that counter as `lease_expired` (an Attempt that began and never completed). If `attempt >= max_attempts` of the Step's retry policy, nothing more begins: the caller completes the Step as `Fail("lease_expired")` (so an Error edge can take it, or it is unhandled). Otherwise `UPDATE step_runs SET attempt = attempt + 1, ... WHERE id = :id AND lease_id = :lease_id`, insert the `step_attempts` row, and write the Step's `running` Run event with the Attempt number. Templates are resolved before it so the resolved `input` is stored in it; then the executor is invoked.
+
+**Recovery decisions (ticket 24).**
+- The claim takes no Run lock. Recovery happens in `begin_attempt`, which already locks the Run first, so the order is Run → Step, as everywhere else.
+- A claim that crashed after the claim but before any Attempt began (failpoint `after_claim`) has no dangling row and spends no retry budget. The recovered Step runs as its first Attempt.
+- A lapsed lease that did begin an Attempt counts as one: its row closes as `lease_expired`, and the budget decides between re-running now and failing.
+- Attempt outcomes: `timeout` and `lease_expired` are written as the outcome of the Attempt they end, even when a retry follows (`_attempt_outcome` in `engine/transitions.py`). Otherwise the outcome is `retry_scheduled`, `failed` or `succeeded`.
+- A dangling Attempt whose Step was deferred by the rate limit stays open until the next `begin_attempt` closes it. Deferral does not touch attempt rows.
+- The recovering worker exports the closed Attempt as a span (`outcome=lease_expired`) after its commit, so the trace shows it (tracing-spike "Limits").
+
+## Outbound rate limits and Deferral (ticket 38)
+- A Node type may declare `rate_limit: (capacity, per_seconds)` and `rate_limit_key(config) -> str | None` (`nodes/sdk.py`). The key names a token bucket within the Workspace. The HTTP Node's key is `http:{host}` with 30 tokens per 60 s, the spec's outbound HTTP number. Node types without a `rate_limit` draw on no bucket.
+- Buckets are `rate_limit_buckets` rows (tenant, migration 0018). `infra/rate_limits.take_token` is one upsert: `ON CONFLICT … DO UPDATE … WHERE` refills `least(capacity, tokens + rate × elapsed)` from `app_now()` and `updated_at`, and debits one token only when at least one is there. A denied take writes nothing, so the refill stays a closed form of the last grant. A denied take then reads the seconds until one whole token is available.
+- The worker checks the bucket after the claim and after `_prepare`, and before `begin_attempt`. A Step that fails before execute (unknown type, bad config) makes no outbound request and draws nothing.
+- An empty bucket defers the Step (`queue.defer_step`). Under the Run lock, fenced on `lease_id`, the Step goes back to `queued` with `available_at = app_now() + wait`, `lease_id` cleared and `deferrals = deferrals + 1`. Its `attempt` counter, its `step_attempts` rows and its retry budget are unchanged. The Run gets a `step_status` event with `status: queued, deferred: true`. `pending_steps` does not change, and no `step_ready` is sent (the worker sleeps until `available_at`). A Step claimed after its lease expired keeps its lapsed Attempt row open until its next `begin_attempt` closes it as `lease_expired`, as it would have.
+- Webhook intake has its own bucket per Trigger, `webhook:{trigger_id}` with 60 tokens per 60 s. It is checked after the Trigger is found and before the body is read or HMAC is verified. An empty bucket answers 429 `rate_limited` with `Retry-After` in whole seconds (at least 1). A refused delivery takes no token and creates no Run and no idempotency record.
+- Steps list (`GET /runs/{id}/steps`) shows `deferrals`.
 
 ## Completion transaction (fenced, ADR-0002)
 1. `SELECT … FROM runs WHERE id = :run_id FOR UPDATE` — every Step transition takes the Run lock first.
@@ -85,3 +103,25 @@ For the finished source Step:
 
 ## Node SDK
 `nodes.sdk`: `Complete(output, port="main")`, `Fail(error_class, message, retryable)`, `Suspend(wake_at_s=None, resume_token=None, spawn_children=None, state=None)`; `StepContext` (protocol): `run_id`, `step_id`, `workspace_id`, `node_key`, `attempt`, `idempotency_key` (`f"{lineage_id}:{node_key}"`), `resume` (None or `{reason, payload}`), `log` (→ Run events from ticket 14), `http` (SSRF-guarded client from ticket 16), `credentials` (ticket 32), `side_effect(key)` (ticket 39). Executors never touch the database or the clock. The engine resolves Templates in config before `execute(ctx, config)` and passes a validated `Config` instance.
+
+## Leases, heartbeat and timeouts (ticket 24)
+
+**Heartbeat.** While an executor runs, a per-Step task (`engine/heartbeat.py`) renews the lease: `lease_expires_at = app_now() + 30 s`, every 10 s, first one interval after the Attempt starts. A renewal is `UPDATE step_runs ... WHERE id = :id AND lease_id = :lease AND status = 'running'`. It touches only the Step row and **does not take the Run lock**, so a renewal never waits for a completion's Run lock. A renewal and a completion of the same Step can still queue on that Step's row lock, for the length of one short UPDATE. The zero-row renewal means the lease was recovered: the executor is cancelled and its result is dropped (`engine/runtime.py` `_with_lease`). A renewal that fails for another reason is logged and retried at the next interval.
+
+**Lock order, updated.** Run → Workflow → queued Run, as before. The claim and the heartbeat lock only the Step row (the claim with SKIP LOCKED). Neither takes the Run lock.
+
+**Execution timeout.** `NodeSpec.timeout_s` (graph field, 1 to 300 s, default 30 s when unset) bounds the executor with `asyncio.timeout`. A timeout becomes `Fail("timeout", retryable=True)`, and its Attempt closes as `timeout`. The timeout is in real time (the event loop's clock), not database time: a test that needs it waits one real second.
+
+**Fencing.** A late completion from a lapsed lease changes nothing: `complete_step` updates the Step on `lease_id` and zero rows means fenced. Retry scheduling is fenced the same way.
+
+**Failpoints (`infra/failpoints.py`).** `failpoint(name)` is inert unless `FAILPOINTS` arms the name: `name=kill` or `name=kill@N` (the Nth hit). `kill` sends SIGKILL to the process. Names: `after_claim`, `after_begin_attempt`, `after_executor_before_commit`, `mid_completion_tx` (inside the completion transaction, before commit), `before_heartbeat`.
+
+**Guarantees and their tests.**
+- A worker killed at any failpoint: each Step commits exactly once and every Run finalizes. `tests/faults/test_crash_recovery.py` (seam B, real SIGKILLed subprocesses, parametrised over the failpoints).
+- Recovery with no attempts left fails the Step as `lease_expired`, and an Error edge takes it. `tests/engine/test_leases.py`.
+- A late completion from a recovered lease is fenced out. `tests/engine/test_leases.py::test_a_completion_from_a_lapsed_lease_is_fenced_out`.
+- A heartbeat keeps a slow executor's lease alive. `tests/engine/test_leases.py::test_a_heartbeat_renews_the_lease_so_a_slow_executor_is_not_recovered`.
+- Timeouts are retryable and close their Attempt as `timeout`. `tests/engine/test_leases.py`.
+- Four workers, 20 parallel branches merging into one Node: the merge has one Attempt per Run. `tests/faults/test_concurrency.py` (25 Runs per batch, not 200, to stay within the test time budget; 200 Runs took about 160 s here).
+- A lapsed Attempt is exported as a `lease_expired` span. `tests/engine/test_tracing.py`.
+

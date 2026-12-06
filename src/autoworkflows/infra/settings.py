@@ -4,11 +4,11 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
-from autoworkflows.domain.quotas import Quotas
+from autoworkflows.domain.quotas import EmailBudget, Quotas
 
 
 def _quota(default: int) -> Any:
@@ -63,6 +63,17 @@ class Settings(BaseSettings):
     aw_quota_loop_items: int = _quota(100)
     aw_quota_min_schedule_interval_s: int = _quota(300)
     aw_quota_max_run_timeout_s: int = _quota(604800)
+    # Platform-wide email budget per UTC day (spec "Email"): 250 for Workflow emails, and 50 kept
+    # for account email (sign-up, verification, password reset). Both are counted in the database.
+    aw_platform_emails_workflow_per_day: int = _quota(250)
+    aw_platform_emails_account_per_day: int = _quota(50)
+    # Brevo's HTTPS API is the production email backend. Without a key, email goes to the log.
+    brevo_api_key: SecretStr | None = None
+    brevo_base_url: str = "https://api.brevo.com"
+    # The platform sender. It must be a sender verified with Brevo.
+    email_from_address: str = "noreply@example.com"
+    email_from_name: str = "AutoWorkflows"
+    email_reply_to: str | None = None
 
     def quotas(self) -> Quotas:
         return Quotas(
@@ -77,6 +88,12 @@ class Settings(BaseSettings):
             loop_items=self.aw_quota_loop_items,
             min_schedule_interval_s=self.aw_quota_min_schedule_interval_s,
             max_run_timeout_s=self.aw_quota_max_run_timeout_s,
+        )
+
+    def email_budget(self) -> EmailBudget:
+        return EmailBudget(
+            workflow_per_day=self.aw_platform_emails_workflow_per_day,
+            account_per_day=self.aw_platform_emails_account_per_day,
         )
 
     @property

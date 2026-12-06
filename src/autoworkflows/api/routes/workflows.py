@@ -1,9 +1,17 @@
 """Workflow CRUD and Draft validation (spec: "Versions, Admission and Workflow settings").
 
-A Workflow's Draft is graph JSON. Every submitted Draft is validated against the Node registry
-before it is stored, and all errors come back together in one 422 `graph_invalid` problem.
-The one exception is the default empty Draft used when POST omits `draft`: it is stored
-without validation because an empty graph violates rule 1 and would make creation impossible.
+A Workflow's Draft is graph JSON, and it is autosaved while the author is still editing, so a
+save stores any draft that is a JSON object, even one that fails validation (spec story 15: the
+author never loses work). Its validation errors are returned with the Workflow as `draft_issues`,
+the full list from validate_graph, or [] when the draft is valid. GET, POST and PATCH return it.
+The list endpoint does not: it would validate every Draft on the page, so it leaves the field out.
+
+Two limits still refuse a save with 422 `graph_invalid`, because they protect storage: a Draft
+over the size limit (rule 9, `graph_too_large`) and a Draft over the Workspace's node quota
+(`node_quota`). A Draft that is not a JSON object is refused too.
+
+Publishing refuses any validation error (`_validate_draft`, used by workflow_versions.py), and so
+does Run creation. A Workflow with an invalid Draft can be saved and reloaded, but not published.
 """
 
 import json
@@ -92,7 +100,12 @@ def _quotas(request: Request) -> Quotas:
     return settings.quotas()
 
 
-def _validate_draft(request: Request, draft: Any) -> None:
+# Codes that refuse a save outright. Every other validation error is saved with the draft.
+STORAGE_LIMIT_CODES = frozenset({"graph_too_large", "node_quota"})
+
+
+def _analyze_draft(request: Request, draft: Any) -> list[dict[str, str]]:
+    """Every validation error of a draft, in the problem `errors` format. [] when valid."""
     registry: NodeRegistry = request.app.state.node_registry
     expressions: Expressions = request.app.state.expressions
     _, errors = validate_graph(
@@ -102,12 +115,48 @@ def _validate_draft(request: Request, draft: Any) -> None:
         analyzer=JsonataReferences(expressions),
         node_quota=_quotas(request).nodes_per_workflow,
     )
-    if errors:
+    return [error.to_dict() for error in errors]
+
+
+def _store_draft(request: Request, draft: Any) -> list[dict[str, str]]:
+    """Checks a draft about to be saved and returns its issues, which the save returns too.
+
+    Refused with 422 when it is not a JSON object or breaks a storage limit. Other problems do
+    not refuse the save; they are returned as issues.
+    """
+    if not isinstance(draft, dict):
         raise ProblemError(
             422,
             "graph_invalid",
             "The workflow draft is invalid",
-            errors=[error.to_dict() for error in errors],
+            errors=[
+                {
+                    "path": "",
+                    "code": "invalid_shape",
+                    "message": "The draft must be a JSON object",
+                }
+            ],
+        )
+    issues = _analyze_draft(request, draft)
+    if any(issue["code"] in STORAGE_LIMIT_CODES for issue in issues):
+        raise ProblemError(
+            422,
+            "graph_invalid",
+            "The workflow draft is invalid",
+            errors=issues,
+        )
+    return issues
+
+
+def _validate_draft(request: Request, draft: Any) -> None:
+    """Strict check for publishing and Run creation: any validation error refuses it."""
+    issues = _analyze_draft(request, draft)
+    if issues:
+        raise ProblemError(
+            422,
+            "graph_invalid",
+            "The workflow draft is invalid",
+            errors=issues,
         )
 
 
@@ -154,6 +203,7 @@ async def list_workflows(
 @router.get("/workflows/{workflow_id}")
 async def get_workflow(
     workflow_id: uuid.UUID,
+    request: Request,
     ctx: RequestContextDep,
     engine: EngineDep,
 ) -> dict[str, Any]:
@@ -162,7 +212,7 @@ async def get_workflow(
         row = (await conn.execute(query)).mappings().one_or_none()
     if row is None:
         raise ProblemError(404, "not_found", "Workflow not found")
-    return dict(row)
+    return {**dict(row), "draft_issues": _analyze_draft(request, row["draft"])}
 
 
 @router.post("/workflows", status_code=201)
@@ -172,11 +222,8 @@ async def create_workflow(
     ctx: EditorContextDep,
     engine: EngineDep,
 ) -> dict[str, Any]:
-    if "draft" in body.model_fields_set:
-        _validate_draft(request, body.draft)
-        draft = body.draft
-    else:
-        draft = _default_draft()
+    draft = body.draft if "draft" in body.model_fields_set else _default_draft()
+    draft_issues = _store_draft(request, draft)
 
     limit = _quotas(request).workflows
     stmt = (
@@ -202,7 +249,7 @@ async def create_workflow(
         if live >= limit:
             raise quota_problem(QuotaExceeded("workflows", limit))
         row = (await conn.execute(stmt)).mappings().one()
-    return dict(row)
+    return {**dict(row), "draft_issues": draft_issues}
 
 
 @router.patch("/workflows/{workflow_id}")
@@ -214,8 +261,9 @@ async def update_workflow(
     engine: EngineDep,
 ) -> dict[str, Any]:
     _reject_explicit_nulls(body)
+    draft_issues: list[dict[str, str]] | None = None
     if "draft" in body.model_fields_set:
-        _validate_draft(request, body.draft)
+        draft_issues = _store_draft(request, body.draft)
 
     # Only the fields the client sent are written, so an explicit null for
     # max_concurrent_runs clears the cap and an omitted field is left alone.
@@ -258,4 +306,6 @@ async def update_workflow(
             )
     if row is None:
         raise ProblemError(404, "not_found", "Workflow not found")
-    return dict(row)
+    if draft_issues is None:
+        draft_issues = _analyze_draft(request, row["draft"])
+    return {**dict(row), "draft_issues": draft_issues}
