@@ -1,10 +1,12 @@
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from autoworkflows.api.app import create_app
 from autoworkflows.infra.settings import Settings
+from tests.harness.database import TestDatabase
 
 
 @pytest.fixture
@@ -16,9 +18,9 @@ def dist(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.fixture
-async def client(settings: Settings, engine, dist: Path):
-    app = create_app(settings.model_copy(update={"spa_dist_dir": dist}), engine)
+@pytest_asyncio.fixture(loop_scope="function")
+async def client(settings: Settings, db: TestDatabase, dist: Path):
+    app = create_app(settings.model_copy(update={"spa_dist_dir": dist}), db.api_engine)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
 
@@ -53,8 +55,8 @@ async def test_hooks_path_is_not_swallowed_by_spa(client: AsyncClient) -> None:
     assert response.status_code == 404
 
 
-async def test_placeholder_when_dist_missing(settings: Settings, engine) -> None:
-    app = create_app(settings, engine)  # settings point at a non-existent dist dir
+async def test_placeholder_when_dist_missing(settings: Settings, db: TestDatabase) -> None:
+    app = create_app(settings, db.api_engine)  # settings point at a non-existent dist dir
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         response = await c.get("/")
         fallback = await c.get("/client/route")

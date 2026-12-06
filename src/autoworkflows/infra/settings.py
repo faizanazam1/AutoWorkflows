@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 class Settings(BaseSettings):
@@ -12,11 +13,32 @@ class Settings(BaseSettings):
 
     # all: API plus worker/scheduler loops in one process. api or worker: only that half.
     aw_role: Literal["all", "api", "worker"] = "all"
-    # Async SQLAlchemy URL, e.g. postgresql+asyncpg://user:pass@host:5432/db
+    # Owner URL (the migration user), async SQLAlchemy form, e.g. postgresql+asyncpg://user:pass@host:5432/db.
+    # Alembic uses it directly. The app connects through the aw_api / aw_engine roles derived below.
     database_url: str
+    aw_api_db_password: str = "aw_api_dev"
+    aw_engine_db_password: str = "aw_engine_dev"
     spa_dist_dir: Path = Path("frontend/dist")
     log_level: str = "INFO"
     port: int = 8000
+
+    @property
+    def api_database_url(self) -> str:
+        """URL for the request path: role aw_api, RLS enforced."""
+        return _with_role(self.database_url, "aw_api", self.aw_api_db_password)
+
+    @property
+    def engine_database_url(self) -> str:
+        """URL for the engine's queue and scheduler: role aw_engine, BYPASSRLS."""
+        return _with_role(self.database_url, "aw_engine", self.aw_engine_db_password)
+
+
+def _with_role(url: str, username: str, password: str) -> str:
+    return (
+        make_url(url)
+        .set(username=username, password=password)
+        .render_as_string(hide_password=False)
+    )
 
 
 @lru_cache

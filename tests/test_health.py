@@ -5,10 +5,8 @@ from autoworkflows.infra.db import build_engine
 from autoworkflows.infra.settings import Settings
 
 
-async def test_health_reports_database_ok(settings: Settings, engine) -> None:
-    app = create_app(settings, engine)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.get("/api/v1/health")
+async def test_health_reports_database_ok(app_client: AsyncClient) -> None:
+    response = await app_client.get("/api/v1/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "app": "ok", "database": "ok"}
 

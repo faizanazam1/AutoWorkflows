@@ -4,6 +4,8 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from tests.harness.database import TestDatabase
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -16,9 +18,9 @@ def _config(url: str | None = None) -> Config:
 
 def test_baseline_is_the_only_head() -> None:
     script = ScriptDirectory.from_config(_config())
-    assert script.get_heads() == ["0001_baseline"]
+    assert script.get_heads() == ["0002_roles_and_clock"]
 
 
-def test_upgrade_head_runs_cleanly(postgres_url: str) -> None:
-    # The session fixture already migrated; running again must be a clean no-op.
-    command.upgrade(_config(postgres_url), "head")
+def test_upgrade_head_runs_cleanly(db: TestDatabase) -> None:
+    # The clone is already migrated from the template; running again must be a clean no-op.
+    command.upgrade(_config(db.owner_url), "head")

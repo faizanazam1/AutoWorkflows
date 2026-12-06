@@ -20,7 +20,9 @@ async def start_background_loops() -> None:
 
 
 settings = get_settings()
-engine = build_engine(settings.database_url)
+# Request path: role aw_api, RLS enforced. The engine loops will use settings.engine_database_url
+# (role aw_engine, BYPASSRLS) for the queue and scheduler module only.
+engine = build_engine(settings.api_database_url)
 
 
 @asynccontextmanager

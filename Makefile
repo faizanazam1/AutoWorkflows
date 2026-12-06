@@ -7,6 +7,7 @@ lint:
 	uv run ruff check .
 	uv run ruff format --check .
 	uv run lint-imports
+	uv run python scripts/lint_no_now.py
 
 typecheck:
 	uv run pyright
