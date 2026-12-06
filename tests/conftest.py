@@ -16,6 +16,7 @@ from testcontainers.community.postgres import PostgresContainer
 from autoworkflows.api.app import create_app
 from autoworkflows.infra.clock import FakeClock
 from autoworkflows.infra.settings import Settings
+from autoworkflows.nodes.registry import NodeRegistry
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import (
     TEMPLATE_DB,
@@ -27,6 +28,8 @@ from tests.harness.database import (
     make_test_database,
     mark_template,
 )
+from tests.harness.email import RecordingEmailSender
+from tests.harness.nodes import ScriptedNode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -76,10 +79,15 @@ def settings(db: TestDatabase, tmp_path: Path) -> Settings:
     )
 
 
+@pytest.fixture
+def email_outbox() -> RecordingEmailSender:
+    """Every email the app sends in this test, in order. Tests assert on `.sent`."""
+    return RecordingEmailSender()
+
+
 @pytest_asyncio.fixture(loop_scope="function")
-async def app_client(settings: Settings, db: TestDatabase) -> AsyncIterator[AsyncClient]:
+async def app_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     """Unauthenticated client. Sends X-Requested-With by default (CSRF header, spec "Sessions")."""
-    app = create_app(settings, db.api_engine)
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",
@@ -89,9 +97,28 @@ async def app_client(settings: Settings, db: TestDatabase) -> AsyncIterator[Asyn
 
 
 @pytest.fixture
-def app(settings: Settings, db: TestDatabase) -> FastAPI:
+def node_registry() -> NodeRegistry:
+    """A fresh Node registry holding the test-only Node types. Empty production registry is
+    never used in tests."""
+    registry = NodeRegistry()
+    registry.register(ScriptedNode)
+    return registry
+
+
+@pytest.fixture
+def app(
+    settings: Settings,
+    db: TestDatabase,
+    email_outbox: RecordingEmailSender,
+    node_registry: NodeRegistry,
+) -> FastAPI:
     """The FastAPI app under test, for tests that need dependency overrides."""
-    return create_app(settings, db.api_engine)
+    return create_app(
+        settings,
+        db.api_engine,
+        email_sender=email_outbox,
+        node_registry=node_registry,
+    )
 
 
 @pytest_asyncio.fixture(loop_scope="function")

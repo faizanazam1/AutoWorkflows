@@ -10,6 +10,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import insert
 
 from autoworkflows.api.context import RequestContext, Role, get_request_context
+from autoworkflows.api.problems import ProblemError
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import memberships, users, workspaces
 from tests.harness.database import TestDatabase
@@ -55,11 +56,11 @@ class AsWorkspace:
         self._contexts: dict[str, RequestContext] = {}
         self._clients: list[AsyncClient] = []
 
-
         async def _override(request: Request) -> RequestContext:
             key = request.headers.get(self._HEADER)
             if key is None or key not in self._contexts:
-                return await get_request_context()
+                # Requests without a helper client are unauthenticated, as in production.
+                raise ProblemError(401, "unauthenticated", "Authentication required")
             return self._contexts[key]
 
         app.dependency_overrides[get_request_context] = _override

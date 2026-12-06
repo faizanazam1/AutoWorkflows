@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     aw_api_db_password: str = "aw_api_dev"
     aw_engine_db_password: str = "aw_engine_dev"
     spa_dist_dir: Path = Path("frontend/dist")
+    # Base of links in outbound email, e.g. the verification link.
+    public_base_url: str = "http://localhost:8000"
     log_level: str = "INFO"
     port: int = 8000
     # The RSS watchdog logs a WARNING when resident memory exceeds this many MB.

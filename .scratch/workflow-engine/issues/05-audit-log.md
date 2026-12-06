@@ -4,9 +4,13 @@
 
 **Blocked by:** 04 (Workspaces with RLS and tenant guards)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] An audit entry records workspace, actor (user or API key), action, target type and id, a diff summary, and the time
-- [ ] Changing Workspace settings writes an audit entry in the same transaction; if the change rolls back, so does the entry
-- [ ] `GET` on the audit log returns entries for the current Workspace only, with cursor pagination
-- [ ] The audit table passes the tenant guard tests
+- [x] An audit entry records workspace, actor (user or API key), action, target type and id, a diff summary, and the time
+- [x] Changing Workspace settings writes an audit entry in the same transaction; if the change rolls back, so does the entry
+- [x] `GET` on the audit log returns entries for the current Workspace only, with cursor pagination
+- [x] The audit table passes the tenant guard tests
+
+## Comments
+
+- Implemented. Workspace settings PATCH writes the audit row before the UPDATE so rollback is observable (DB name-length CHECK → 422 `name_too_long`, no audit row).
