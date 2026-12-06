@@ -8,6 +8,7 @@ from autoworkflows.nodes.delay import DelayNode
 from autoworkflows.nodes.discord import DiscordNode
 from autoworkflows.nodes.email import EmailNode
 from autoworkflows.nodes.http import HttpNode
+from autoworkflows.nodes.loop import LoopNode
 from autoworkflows.nodes.sdk import NodeType
 from autoworkflows.nodes.subworkflow import SubworkflowNode
 from autoworkflows.nodes.transform import TransformNode
@@ -23,4 +24,5 @@ BUILTIN_NODE_TYPES: Final[tuple[type[NodeType], ...]] = (
     WaitNode,
     SubworkflowNode,
     ApprovalNode,
+    LoopNode,
 )

@@ -429,11 +429,12 @@ async def test_unknown_config_fields_are_refused(
     assert response.json()["code"] == "invalid_trigger_config"
 
 
-async def test_poll_kind_is_not_available_yet(
+async def test_poll_kind_needs_a_valid_poll_config(
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
 ) -> None:
-    # Cron is available (ticket 36, tests/triggers/test_cron_triggers.py).
+    # Poll is available (ticket 54, tests/triggers/test_polling_triggers.py): an empty config is
+    # refused as a poll config, not as an unknown kind.
     ws = await workspace_factory.create()
     editor = await as_workspace(ws.id, "editor")
     workflow_id = await publish_workflow(editor, _echo_graph())
@@ -441,7 +442,7 @@ async def test_poll_kind_is_not_available_yet(
     response = await editor.post(f"{WORKFLOWS}/{workflow_id}/triggers", json={"kind": "poll"})
 
     assert response.status_code == 422
-    assert response.json()["code"] == "unsupported_trigger_kind"
+    assert response.json()["code"] == "invalid_trigger_config"
 
 
 async def test_delete_stops_the_url_from_working(

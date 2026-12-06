@@ -21,6 +21,7 @@ from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError, quota_problem
+from autoworkflows.infra import metrics
 from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.schema import runs, step_attempts, step_runs, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
@@ -340,6 +341,8 @@ async def cancel_run(
         row = (
             (await conn.execute(select(*_RUN_COLUMNS).where(runs.c.id == run_id))).mappings().one()
         )
+    if ended.ended:
+        metrics.run_finished("cancelled")
     return dict(row)
 
 

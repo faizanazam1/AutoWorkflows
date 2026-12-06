@@ -50,6 +50,25 @@ workspaces = Table(
         server_default=APP_NOW,
     ),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    # Fair scheduling (ticket 41, engine-design.md "Fair scheduling"). running_steps counts this
+    # Workspace's `running` Steps (and the pending_slot_release ones). The claim takes a slot and
+    # every exit from running gives one back; the scheduler recounts it every minute. The API role
+    # cannot change these (migration 0033).
+    Column(
+        "running_steps",
+        Integer,
+        CheckConstraint("running_steps >= 0", name="workspaces_running_steps_check"),
+        nullable=False,
+        server_default=text("0"),
+    ),
+    Column(
+        "max_running_steps",
+        Integer,
+        CheckConstraint("max_running_steps >= 1", name="workspaces_max_running_steps_check"),
+        nullable=False,
+        server_default=text("3"),
+    ),
+    Column("last_claimed_at", TIMESTAMP(timezone=True), nullable=True),
     # The Workspace's error workflow (ticket 29). The composite FK keeps it in this Workspace;
     # ON DELETE SET NULL names only the column, so the Workspace id is never nulled.
     Column("error_workflow_id", UUID(as_uuid=True), nullable=True),
@@ -525,6 +544,9 @@ step_runs = Table(
     Column("state", JSONB, nullable=True),
     # The resume the next Attempt receives (ticket 48, migration 0024). Null until a timer wake.
     Column("resume", JSONB, nullable=True),
+    # Set when a Run is ended while this Step was running. Its Workspace slot is released by the
+    # scheduler (engine/fairness.py), which clears the flag in the same step (ticket 41).
+    Column("pending_slot_release", Boolean, nullable=False, server_default=text("false")),
     # A Wait's resume token (ticket 49, migration 0027): the sha256 hex of the token, UNIQUE, the
     # lookup key of POST /hooks/resume/{token}; the time it resumed the Step; and the resume URL,
     # sealed with the keyring while the Step waits (cleared when it leaves waiting).
@@ -548,6 +570,19 @@ step_runs = Table(
     ),
     Index(
         "step_runs_lease_expires_at_idx",
+        "lease_expires_at",
+        postgresql_where=text("status = 'running'"),
+    ),
+    # The fair claim probes one Workspace's due Steps and lapsed leases (engine/queue.py).
+    Index(
+        "step_runs_workspace_available_at_idx",
+        "workspace_id",
+        "available_at",
+        postgresql_where=text("status IN ('queued', 'waiting')"),
+    ),
+    Index(
+        "step_runs_workspace_lease_expires_at_idx",
+        "workspace_id",
         "lease_expires_at",
         postgresql_where=text("status = 'running'"),
     ),
@@ -738,13 +773,33 @@ triggers = Table(
     Column("next_fire_at", TIMESTAMP(timezone=True), nullable=True),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    # Polling state (migration 0035). baseline_done is false until the first successful poll
+    # after the Trigger is enabled or its request changes. consecutive_failures counts failed polls
+    # since the last success. disabled_reason is set when the Trigger is disabled (NULL otherwise).
+    Column("baseline_done", Boolean, nullable=False, server_default=text("false")),
+    # Counts each Baseline reset. A poll Job's dedupe key includes it, so a reset back to an
+    # instant that already has a poll Job still enqueues its poll.
+    Column("poll_generation", BigInteger, nullable=False, server_default=text("0")),
+    Column(
+        "consecutive_failures",
+        Integer,
+        CheckConstraint("consecutive_failures >= 0", name="triggers_consecutive_failures_check"),
+        nullable=False,
+        server_default=text("0"),
+    ),
+    Column("disabled_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("disabled_reason", Text, nullable=True),
     CheckConstraint(
         "(kind = 'webhook') = (webhook_token IS NOT NULL)",
         name="triggers_webhook_token_check",
     ),
     CheckConstraint(
-        "kind = 'cron' OR next_fire_at IS NULL",
+        "kind IN ('cron', 'poll') OR next_fire_at IS NULL",
         name="triggers_next_fire_at_check",
+    ),
+    CheckConstraint(
+        "disabled_at IS NULL OR (kind = 'poll' AND next_fire_at IS NULL)",
+        name="triggers_disabled_check",
     ),
     UniqueConstraint("workspace_id", "id", name="triggers_workspace_id_id_key"),
     ForeignKeyConstraint(
@@ -754,6 +809,40 @@ triggers = Table(
         ondelete="CASCADE",
     ),
     Index("triggers_cron_due_idx", "next_fire_at", postgresql_where=text("kind = 'cron'")),
+    Index("triggers_poll_due_idx", "next_fire_at", postgresql_where=text("kind = 'poll'")),
+)
+
+# Tenant table (migration 0035, ticket 54). The seen-set of a polling Trigger: one row per item
+# key that has started a Run (or was recorded by the Baseline). The primary key makes
+# INSERT ... ON CONFLICT DO NOTHING the membership test. key_hash is sha256 of the canonical key.
+# Rows older than 30 days, or beyond the newest 10,000 of a Trigger, are pruned by the prune Job.
+poll_seen_keys = Table(
+    "poll_seen_keys",
+    metadata,
+    Column("id", UUID(as_uuid=True), nullable=False, server_default=text("gen_random_uuid()")),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("trigger_id", UUID(as_uuid=True), nullable=False),
+    Column(
+        "key_hash",
+        Text,
+        CheckConstraint("char_length(key_hash) = 64", name="poll_seen_keys_key_hash_check"),
+        nullable=False,
+    ),
+    Column("first_seen_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    PrimaryKeyConstraint("trigger_id", "key_hash", name="poll_seen_keys_pkey"),
+    UniqueConstraint("workspace_id", "id", name="poll_seen_keys_workspace_id_id_key"),
+    ForeignKeyConstraint(
+        ["workspace_id", "trigger_id"],
+        ["triggers.workspace_id", "triggers.id"],
+        name="poll_seen_keys_trigger_fkey",
+        ondelete="CASCADE",
+    ),
+    Index("poll_seen_keys_trigger_first_seen_idx", "trigger_id", text("first_seen_at DESC")),
 )
 
 

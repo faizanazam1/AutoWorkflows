@@ -25,11 +25,13 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from autoworkflows.engine import fairness
+from autoworkflows.infra import metrics
 from autoworkflows.infra.schema import APP_NOW, runs
 from autoworkflows.runs.end import end_run
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext, fire_error_workflow
 from autoworkflows.runs.events import append_events
-from autoworkflows.triggers import cron
+from autoworkflows.triggers import cron, poll
 
 logger = logging.getLogger("autoworkflows.engine.scheduler")
 
@@ -59,6 +61,10 @@ async def scheduler_tick(
         if not await _end_next_overdue(engine, error_workflow=error_workflow):
             break
         ended += 1
+    # Running slots (ticket 41, engine/fairness.py): released for Steps cancelled while running,
+    # and recounted once a minute.
+    await fairness.release_pending_slots(engine)
+    await fairness.recount_slots(engine)
     # Cron fires need the same Run-creation dependencies as the error Workflow's Run.
     await cron.cron_tick(
         engine,
@@ -68,6 +74,8 @@ async def scheduler_tick(
             space=error_workflow.space,
         ),
     )
+    # Polling Triggers enqueue their poll Jobs (ticket 54). The Jobs make the requests.
+    await poll.poll_tick(engine)
     return ended
 
 
@@ -93,4 +101,5 @@ async def _end_next_overdue(engine: AsyncEngine, *, error_workflow: ErrorWorkflo
         )
         if refusal is not None:
             await append_events(conn, row.id, row.workspace_id, [refusal])
+    metrics.run_finished("failed")
     return True

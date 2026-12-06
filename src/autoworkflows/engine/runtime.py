@@ -40,12 +40,14 @@ from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S, hold_lease
 from autoworkflows.engine.logs import LogBuffer, flush_periodically
 from autoworkflows.engine.queue import ClaimedStep, begin_attempt, defer_step
 from autoworkflows.engine.redaction import Redactor
-from autoworkflows.engine.trace_export import export_attempt, export_run
+from autoworkflows.engine.trace_export import observe_attempt, observe_run
 from autoworkflows.engine.transitions import complete_step
 from autoworkflows.engine.waits import SealedUrl, WaitToken, new_wait_token, open_resume_url
+from autoworkflows.infra import metrics
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.failpoints import failpoint
+from autoworkflows.infra.logging_setup import set_attempt
 from autoworkflows.infra.rate_limits import take_token
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions
 from autoworkflows.infra.templates import TemplateError, resolve_config
@@ -233,7 +235,9 @@ async def run_claimed_step(
         if wait_s is not None:
             async with engine.begin() as conn:
                 deferred = await defer_step(conn, claimed, wait_s)
-            if not deferred:
+            if deferred:
+                metrics.deferred()
+            else:
                 logger.info("step %s lost its lease before it could be deferred", claimed.id)
             return
 
@@ -245,10 +249,17 @@ async def run_claimed_step(
         logger.info("step %s lost its lease before the attempt began", claimed.id)
         return
     failpoint("after_begin_attempt")
-    if tracing is not None and begun.recovered_attempt is not None:
-        await export_attempt(engine, tracing, replace(claimed, attempt=begun.recovered_attempt))
+    if begun.recovered_attempt is not None:
+        metrics.lease_expired()
+        # An exhausted recovery's lapsed Attempt is the one the completion below observes, so it
+        # is observed here only when a new Attempt follows it.
+        if not begun.exhausted:
+            await observe_attempt(
+                engine, tracing, replace(claimed, attempt=begun.recovered_attempt)
+            )
 
     claimed = replace(claimed, attempt=begun.attempt)
+    set_attempt(begun.attempt)
     redactor = Redactor()
     result: NodeResult | None
     if begun.exhausted:
@@ -323,10 +334,10 @@ async def run_claimed_step(
             expressions=expressions,
             wait_token=wait_token,
         )
-    if tracing is not None and completion != "fenced":
-        await export_attempt(engine, tracing, claimed)
+    if completion != "fenced":
+        await observe_attempt(engine, tracing, claimed)
         if completion == "finalized":
-            await export_run(engine, tracing, claimed.run_id)
+            await observe_run(engine, tracing, claimed.run_id)
 
 
 async def _with_lease(

@@ -52,3 +52,38 @@ jobs:
         working-directory: frontend
       - run: npm run check:api
         working-directory: frontend
+
+  smoke:
+    # The composed app (docker compose: Postgres and the API serving the built SPA), and the
+    # Playwright smoke test against it. Independent of the jobs above.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build --wait
+      - name: Wait for the API
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/api/v1/health; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs app
+          exit 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run e2e
+        working-directory: frontend
+        env:
+          SMOKE_BASE_URL: http://localhost:8000
+      - name: App logs
+        if: failure()
+        run: docker compose logs app
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v

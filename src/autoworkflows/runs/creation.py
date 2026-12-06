@@ -70,6 +70,9 @@ class ChildLink:
     item_index: int
     depth: int
     deadline_cap: datetime | None
+    # The Child's Lineage, derived from its parent's (runs/children.py child_lineage), so a Replay
+    # of the parent gives it the same Idempotency-Keys as before.
+    lineage_id: uuid.UUID
 
 
 class StorageFull(Exception):
@@ -232,9 +235,13 @@ async def create_run(
         "trigger_kind": trigger_kind,
         "trigger_payload": trigger_payload,
         "idempotency_key": idempotency_key,
-        # A Replay keeps its source's Lineage (its Steps' idempotency keys stay the same); any
-        # other Run starts its own.
-        "lineage_id": replay.source.lineage_id if replay is not None else run_id,
+        # A Replay keeps its source's Lineage (its Steps' idempotency keys stay the same); a Child
+        # Run takes the Lineage its parent derived for it; any other Run starts its own.
+        "lineage_id": (
+            replay.source.lineage_id
+            if replay is not None
+            else (child.lineage_id if child is not None else run_id)
+        ),
         "replay_of_run_id": replay.source.id if replay is not None else None,
         "rerun_of_run_id": rerun_of_run_id,
         "replay_points": stored_points,

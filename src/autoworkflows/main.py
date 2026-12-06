@@ -14,18 +14,26 @@ from fastapi import FastAPI
 from autoworkflows.api.app import create_app
 from autoworkflows.engine.email import EmailService
 from autoworkflows.engine.worker import Worker
+from autoworkflows.infra import metrics
 from autoworkflows.infra.crypto import Keyring, verify_canary
 from autoworkflows.infra.db import build_engine
 from autoworkflows.infra.email import build_email_sender
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import GuardedHttpClient
 from autoworkflows.infra.ids import new_id
+from autoworkflows.infra.logging_setup import configure_logging
 from autoworkflows.infra.memory import rss_watchdog
 from autoworkflows.infra.settings import get_settings
 from autoworkflows.infra.shutdown import stop_on_signals
+from autoworkflows.infra.telemetry import Telemetry, build_telemetry
 from autoworkflows.nodes.registry import default_registry
 
 settings = get_settings()
+# JSON logs on stdout (spec "Observability"). Pytest's caplog handler is not touched by this.
+configure_logging(settings.log_level)
+# OTLP exporters only when an OTEL_* endpoint is set (infra/telemetry.py). Otherwise both are None.
+telemetry: Telemetry = build_telemetry()
+metrics.install(telemetry.meter_provider)
 # Request path: role aw_api, RLS enforced. The worker below uses settings.engine_database_url
 # (role aw_engine, BYPASSRLS), and only the engine package uses that role. Executors that read
 # credentials use the aw_api engine too (ADR-0005).
@@ -64,6 +72,7 @@ async def _run_worker(stop: asyncio.Event) -> None:
             quotas=settings.quotas(),
             public_base_url=settings.public_base_url,
             settings=settings,
+            tracer_provider=telemetry.tracer_provider,
         )
         try:
             await worker.run_forever(stop)
@@ -126,6 +135,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await watchdog
         await email_client.aclose()
         await engine.dispose()
+        telemetry.shutdown()
 
 
 if settings.aw_role in ("all", "api"):

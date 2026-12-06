@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router";
 import { toApiError, type ValidationIssue } from "../api/client";
 import {
   isRunFinished,
@@ -105,6 +106,8 @@ export function TestRunPanel({
           {notice.text}
         </p>
       )}
+
+      {runId && <Link to={`/runs/${runId}`}>Open run</Link>}
 
       {data && (
         <div className="test-run__result">

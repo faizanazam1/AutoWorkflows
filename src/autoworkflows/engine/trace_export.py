@@ -1,9 +1,11 @@
-"""Exports Attempt and Root Run spans after their transactions commit (ticket 18).
+"""Records an Attempt or a finished Run after its transaction commits: its metrics (ticket 56) and,
+when a tracer is configured, its spans (ticket 18).
 
-Called by runtime.run_claimed_step only after complete_step has committed, so a span never
-describes a change that was rolled back. The timing comes from the database (app_now()), so the
-spans use the same clock as the rest of the engine. A failure here is logged and dropped: the
-Step is already complete, and tracing must not turn that into a worker error.
+Called by runtime.run_claimed_step only after the completion transaction has committed, so an
+observation never describes a change that was rolled back. The timing comes from the database
+(app_now()), so spans and durations use the same clock as the rest of the engine. A failure here
+is logged and dropped: the Step is already complete, and observability must not turn that into a
+worker error.
 """
 
 import logging
@@ -13,14 +15,18 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.engine.queue import ClaimedStep
+from autoworkflows.infra import metrics
 from autoworkflows.infra.schema import runs, step_attempts
 from autoworkflows.infra.tracing import AttemptRecord, RunRecord, RunTracing
 
 logger = logging.getLogger("autoworkflows.engine.trace")
 
 
-async def export_attempt(engine: AsyncEngine, tracing: RunTracing, claimed: ClaimedStep) -> None:
-    """Emit the span of the Attempt this claim just completed."""
+async def observe_attempt(
+    engine: AsyncEngine, tracing: RunTracing | None, claimed: ClaimedStep
+) -> None:
+    """Record the Attempt this claim completed (its `attempt` number): its metrics, and its span
+    when `tracing` is set. A recovered Attempt is observed with its own number."""
     try:
         async with engine.connect() as conn:
             row = (
@@ -38,6 +44,14 @@ async def export_attempt(engine: AsyncEngine, tracing: RunTracing, claimed: Clai
             ).one()
         if row.finished_at is None or row.outcome is None:
             return
+        metrics.attempt_finished(
+            node_type=claimed.node_type,
+            outcome=row.outcome,
+            error_class=row.error_class,
+            duration_s=(row.finished_at - row.started_at).total_seconds(),
+        )
+        if tracing is None:
+            return
         tracing.attempt(
             AttemptRecord(
                 run_id=claimed.run_id,
@@ -52,11 +66,12 @@ async def export_attempt(engine: AsyncEngine, tracing: RunTracing, claimed: Clai
             )
         )
     except Exception:
-        logger.exception("could not export the attempt span of step %s", claimed.id)
+        logger.exception("could not record the attempt %s of step %s", claimed.attempt, claimed.id)
 
 
-async def export_run(engine: AsyncEngine, tracing: RunTracing, run_id: uuid.UUID) -> None:
-    """Emit the Root Run span. Call only for the transaction that finalized the Run."""
+async def observe_run(engine: AsyncEngine, tracing: RunTracing | None, run_id: uuid.UUID) -> None:
+    """Record a finished Run: `runs_finished_total`, and its Root Run span when `tracing` is set.
+    Call only for the transaction that finalized the Run."""
     try:
         async with engine.connect() as conn:
             row = (
@@ -71,6 +86,9 @@ async def export_run(engine: AsyncEngine, tracing: RunTracing, run_id: uuid.UUID
             ).one()
         if row.finished_at is None:
             return
+        metrics.run_finished(row.status)
+        if tracing is None:
+            return
         tracing.root(
             RunRecord(
                 run_id=run_id,
@@ -81,4 +99,4 @@ async def export_run(engine: AsyncEngine, tracing: RunTracing, run_id: uuid.UUID
             )
         )
     except Exception:
-        logger.exception("could not export the root span of run %s", run_id)
+        logger.exception("could not record run %s", run_id)

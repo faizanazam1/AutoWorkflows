@@ -29,11 +29,61 @@ services:
       SPA_DIST_DIR: frontend/dist
       LOG_LEVEL: INFO
       PORT: "8000"
+      # Empty unless the observability profile is used (docs/deploy.md "Observability"). An empty
+      # value means no OTLP exporter, so the app runs the same without the profile.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_SERVICE_NAME: autoworkflows
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"
     ports:
       - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
+
+  # Opt-in local observability stack (ticket 56): `docker compose --profile observability up`,
+  # with OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 set in the environment for the app.
+  # Grafana: http://localhost:3000 (admin / admin, local only). Jaeger: http://localhost:16686.
+  # Prometheus: http://localhost:9090. Every port is bound to 127.0.0.1.
+  otel-collector:
+    profiles: ["observability"]
+    image: otel/opentelemetry-collector-contrib:0.102.1
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./deploy/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:4318:4318"
+
+  prometheus:
+    profiles: ["observability"]
+    image: prom/prometheus:v2.53.0
+    volumes:
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - otel-collector
+
+  jaeger:
+    profiles: ["observability"]
+    image: jaegertracing/all-in-one:1.57.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  grafana:
+    profiles: ["observability"]
+    image: grafana/grafana:11.1.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+      - jaeger
 
 volumes:
   pgdata:

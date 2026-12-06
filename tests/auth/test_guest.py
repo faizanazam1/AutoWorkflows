@@ -136,7 +136,10 @@ async def test_claim_keeps_the_workspace_and_its_data(
 
     listed = await https_client.get(WORKFLOWS)
     assert listed.status_code == 200
-    assert [item["name"] for item in listed.json()["items"]] == ["Kept flow"]
+    # The guest's own Workflow and the sample Workflows all survive the claim.
+    names = {item["name"] for item in listed.json()["items"]}
+    assert "Kept flow" in names
+    assert "Hello, world" in names
 
     # The claimed account can verify its email, and later logs into the same Workspace.
     verified = await https_client.post(VERIFY, json={"token": _verification_token(email_outbox)})

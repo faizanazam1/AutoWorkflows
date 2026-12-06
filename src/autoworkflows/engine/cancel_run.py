@@ -10,6 +10,7 @@ already terminal. A child that is already terminal is left alone, so a repeated 
 import uuid
 
 from autoworkflows.engine.jobs import JobContext
+from autoworkflows.infra import metrics
 from autoworkflows.runs.children import CANCEL_RUN_KIND
 from autoworkflows.runs.end import end_run
 
@@ -19,4 +20,6 @@ KIND = CANCEL_RUN_KIND
 async def cancel_child_run(ctx: JobContext) -> None:
     run_id = uuid.UUID(ctx.payload["run_id"])
     async with ctx.engine.begin() as conn:
-        await end_run(conn, run_id=run_id, status="cancelled")
+        ended = await end_run(conn, run_id=run_id, status="cancelled")
+    if ended is not None and ended.ended:
+        metrics.run_finished("cancelled")

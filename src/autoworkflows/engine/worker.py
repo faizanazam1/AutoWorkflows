@@ -8,6 +8,7 @@ polling every 5 s, or sooner when a waiting Step comes due.
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
@@ -17,7 +18,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.domain.quotas import Quotas
-from autoworkflows.engine import cancel_run, reencrypt, scheduler
+from autoworkflows.engine import cancel_run, loop_refill, poll_trigger, reencrypt, scheduler
 from autoworkflows.engine.email import EmailService
 from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S
 from autoworkflows.engine.jobs import (
@@ -30,12 +31,14 @@ from autoworkflows.engine.jobs import (
     renew_job_lease,
 )
 from autoworkflows.engine.outbound import OutboundHttp
-from autoworkflows.engine.queue import ClaimedStep, claim_step, next_due_seconds
+from autoworkflows.engine.queue import ClaimedStep, claim_step, next_due_seconds, queue_depth
 from autoworkflows.engine.retention import prune
 from autoworkflows.engine.runtime import run_claimed_step
+from autoworkflows.infra import metrics
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import STRICT_POLICY, GuardedHttpClient, SsrfPolicy
+from autoworkflows.infra.logging_setup import step_context
 from autoworkflows.infra.settings import Settings
 from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.infra.tracing import RunTracing
@@ -48,6 +51,8 @@ STEP_READY_CHANNEL = "step_ready"
 FALLBACK_POLL_S = 5.0
 # How often every worker runs the scheduler loop (ADR-0004): timeouts, and enqueueing Jobs.
 SCHEDULER_INTERVAL_S = 1.0
+# How often the scheduler loop reads the Steps per status for the queue_depth gauge (ticket 56).
+QUEUE_DEPTH_INTERVAL_S = 30.0
 # Floor for a sleep computed from a due time, so a due-now Step cannot spin the loop.
 MIN_SLEEP_S = 0.01
 
@@ -56,6 +61,8 @@ _JOB_HANDLERS: dict[str, Callable[[JobContext], Awaitable[None]]] = {
     "prune": prune,
     reencrypt.KIND: reencrypt.reencrypt_credentials,
     cancel_run.KIND: cancel_run.cancel_child_run,
+    poll_trigger.KIND: poll_trigger.poll_trigger,
+    loop_refill.KIND: loop_refill.refill_loop,
 }
 # Only used when a caller builds a Worker without settings (tests of the Worker alone).
 _UNUSED_DATABASE_URL = "postgresql+asyncpg://unused/unused"
@@ -203,10 +210,14 @@ class Worker:
     async def _scheduler_loop(self, stop: asyncio.Event) -> None:
         """Every SCHEDULER_INTERVAL_S: end overdue Runs, and make sure this hour's prune Job
         exists. A failed tick is logged and the loop carries on."""
+        next_depth_at = 0.0
         while not stop.is_set():
             try:
                 await self.scheduler_tick()
                 await self.enqueue_scheduled_jobs()
+                if time.monotonic() >= next_depth_at:
+                    next_depth_at = time.monotonic() + QUEUE_DEPTH_INTERVAL_S
+                    await self.observe_queue_depth()
             except Exception:
                 logger.exception("worker %s scheduler tick failed", self._worker_id)
             with contextlib.suppress(TimeoutError):
@@ -270,9 +281,19 @@ class Worker:
         """A Step if one is claimable, otherwise a Job. Steps are drained first."""
         async with self._engine.begin() as conn:
             step = await claim_step(conn, self._worker_id)
-            if step is not None:
-                return step
-            return await claim_job(conn, self._worker_id)
+            if step is None:
+                return await claim_job(conn, self._worker_id)
+        # Recorded after the claim commits, so a rolled-back claim is not counted.
+        if step.available_at is not None and step.claimed_at is not None:
+            lag_s = (step.claimed_at - step.available_at).total_seconds()
+            metrics.step_claimed(lag_s)
+        return step
+
+    async def observe_queue_depth(self) -> None:
+        """Read the Steps per status and publish them to the queue_depth gauge (one cheap GROUP
+        BY). The scheduler loop calls it every QUEUE_DEPTH_INTERVAL_S, not every tick."""
+        async with self._engine.connect() as conn:
+            metrics.set_queue_depth(await queue_depth(conn))
 
     async def _execute(self, claimed: ClaimedStep | ClaimedJob) -> None:
         if isinstance(claimed, ClaimedJob):
@@ -297,6 +318,11 @@ class Worker:
                         batch_size=self._settings.prune_batch_size,
                         renew=lambda: self._renew_job(job),
                         keyring=self._keyring,
+                        api_engine=self._api_engine,
+                        http=self._http,
+                        expressions=self._expressions,
+                        catalog=self._error_workflow.catalog,
+                        quotas=self._error_workflow.quotas,
                     )
                 )
         except LostLease:
@@ -314,20 +340,23 @@ class Worker:
                 raise LostLease()
 
     async def _run(self, claimed: ClaimedStep) -> None:
-        await run_claimed_step(
-            self._engine,
-            self._api_engine,
-            self._keyring,
-            self._registry,
-            self._expressions,
-            self._http,
-            claimed,
-            self._tracing,
-            email=self._email,
-            heartbeat_interval_s=self._heartbeat_interval_s,
-            error_workflow=self._error_workflow,
-            public_base_url=self._public_base_url,
-        )
+        # Every log line emitted while the Step runs carries its run_id, step_id and trace_id
+        # (the Attempt number is added by the runtime once the Attempt begins).
+        with step_context(claimed.run_id, claimed.id):
+            await run_claimed_step(
+                self._engine,
+                self._api_engine,
+                self._keyring,
+                self._registry,
+                self._expressions,
+                self._http,
+                claimed,
+                self._tracing,
+                email=self._email,
+                heartbeat_interval_s=self._heartbeat_interval_s,
+                error_workflow=self._error_workflow,
+                public_base_url=self._public_base_url,
+            )
 
     async def _process(self, claimed: ClaimedStep | ClaimedJob) -> None:
         try:

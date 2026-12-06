@@ -21,6 +21,7 @@ from autoworkflows.domain.retries import (
 from autoworkflows.nodes.sdk import (
     Complete,
     Credential,
+    CredentialsPort,
     CredentialUnreadable,
     ExpressionFailed,
     Fail,
@@ -68,8 +69,9 @@ def _reject_constant(name: str) -> None:
     raise ValueError(f"{name} is not valid JSON")
 
 
-def _parse_body(headers: Mapping[str, str], raw: bytes) -> Any:
-    """Parsed JSON when the response says it is JSON and parses, otherwise text."""
+def parse_body(headers: Mapping[str, str], raw: bytes) -> Any:
+    """Parsed JSON when the response says it is JSON and parses, otherwise text. Shared with the
+    polling Trigger's Job (ticket 54), so both read a response the same way."""
     media = headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media == "application/json" or media.endswith("+json"):
         try:
@@ -103,7 +105,7 @@ class HttpNode(NodeType):
         url = config.url
         headers = dict(config.headers)
         if config.credential_id is not None:
-            bound = await _bind_credential(ctx, config.credential_id, url, headers)
+            bound = await bind_credential(ctx.credentials, config.credential_id, url, headers)
             if isinstance(bound, Fail):
                 return bound
             url, headers = bound
@@ -147,7 +149,7 @@ class HttpNode(NodeType):
         output: Any = {
             "status": response.status,
             "headers": dict(response.headers),
-            "body": _parse_body(response.headers, response.body),
+            "body": parse_body(response.headers, response.body),
         }
         if config.select is not None:
             try:
@@ -157,13 +159,13 @@ class HttpNode(NodeType):
         return Complete(output=output)
 
 
-async def _bind_credential(
-    ctx: StepContext, credential_id: uuid.UUID, url: str, headers: dict[str, str]
+async def bind_credential(
+    credentials: CredentialsPort, credential_id: uuid.UUID, url: str, headers: dict[str, str]
 ) -> Fail | tuple[str, dict[str, str]]:
     """Fetch the credential and apply it to the request. Returns the new URL and headers, or the
-    fatal Fail that ends the Step."""
+    fatal Fail that ends the Step. Shared with the polling Trigger's Job (ticket 54)."""
     try:
-        credential = await ctx.credentials.get(credential_id)
+        credential = await credentials.get(credential_id)
     except MissingCredential:
         return Fail("missing_credential", "the credential does not exist in this workspace")
     except CredentialUnreadable:

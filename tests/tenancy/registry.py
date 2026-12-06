@@ -19,6 +19,7 @@ from autoworkflows.infra.schema import (
     audit_log,
     credentials,
     memberships,
+    poll_seen_keys,
     rate_limit_buckets,
     run_events,
     runs,
@@ -325,6 +326,36 @@ async def _approval_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
     )
 
 
+async def _poll_seen_key_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    workflow_id, trigger_id = new_id(), new_id()
+    await conn.execute(
+        insert(workflows).values(
+            id=workflow_id,
+            workspace_id=workspace_id,
+            name="Polled test workflow",
+            draft={"schema_version": 1, "nodes": [], "edges": []},
+        )
+    )
+    await conn.execute(
+        insert(triggers).values(
+            id=trigger_id,
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+            kind="poll",
+            config={},
+        )
+    )
+    await conn.execute(
+        insert(poll_seen_keys).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            trigger_id=trigger_id,
+            key_hash=hashlib.sha256(secrets.token_bytes(32)).hexdigest(),
+        )
+    )
+
+
 TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "rate_limit_buckets": _rate_limit_bucket_row,
     "side_effects": _side_effect_row,
@@ -341,4 +372,5 @@ TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "run_events": _run_event_row,
     "usage_counters": _usage_counter_row,
     "approvals": _approval_row,
+    "poll_seen_keys": _poll_seen_key_row,
 }

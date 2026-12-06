@@ -4,9 +4,14 @@
 
 **Blocked by:** 44 (Generated config forms and the Template widget), 45 (Run history and the live timeline), 46 (Test Runs), 08 (Guest Workspace and claiming it), 31 (Jobs queue, retention and space guard), 39 (Email Node via Brevo)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] Every new Guest Workspace gets a set of sample Workflows that run without any setup (no credentials or email needed)
-- [ ] A Playwright smoke test against the composed app: create a Guest Workspace, open a sample, start a Test Run, see it succeed live
+- [x] Every new Guest Workspace gets a set of sample Workflows that run without any setup (no credentials or email needed)
+- [x] A Playwright smoke test against the composed app: create a Guest Workspace, open a sample, start a Test Run, see it succeed live
 - [ ] The smoke test runs in CI
 - [ ] The deployed demo passes the smoke flow by hand, and the link is added to the README
+
+## Comments
+
+- Lead: four samples seeded into every Guest Workspace (Hello, Order router, Slow and steady, Parent and child), validated and published like a real publish. The Playwright smoke test passed locally against uvicorn and the compose database. The Docker image could not be built in this sandbox (proxy CA), so the CI `smoke` job is checked on its first CI run.
+- Held for the human: the deployed-demo check and the README link need the Railway deployment (ticket 02).

@@ -78,6 +78,41 @@ If `ALTER SYSTEM` is refused, stop and check the Railway Postgres image and your
 
 If health returns 503 with `"database":"error"`, check `DATABASE_URL` first. The most common mistakes are the unchanged `postgresql://` scheme and the public host used where the internal host belongs.
 
+## Observability
+
+The engine sends its metrics and Run traces over OTLP/HTTP. Exporters are configured only through the standard `OTEL_*` environment variables. Nothing is exported unless an endpoint is set. The engine has no AW-specific setting for this.
+
+- Traces are sent when `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set and not empty.
+- Metrics are sent when `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` is set and not empty.
+- Logs are always JSON on stdout. Each line carries `run_id`, `step_id`, `attempt` and `trace_id` when the line belongs to a Step.
+
+No metric or span carries a Workspace or Workflow label. The metric names and labels are listed in `src/autoworkflows/infra/metrics.py`.
+
+### Production: Grafana Cloud Free
+
+Set these on the app service, next to the variables above. Copy the endpoint and instance id from the Grafana Cloud OTLP connection page. The token needs the metrics and traces write scopes.
+
+| Variable | Value |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Your stack's OTLP gateway, for example `https://otlp-gateway-<region>.grafana.net/otlp` |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` |
+| `OTEL_EXPORTER_OTLP_HEADERS` | `Authorization=Basic%20<base64 of "<instance id>:<token>">` |
+| `OTEL_SERVICE_NAME` | `autoworkflows` (optional) |
+
+The `%20` is a URL-encoded space, which the OpenTelemetry SDK expects in this variable. Keep the token in the platform's variable store, as for the other secrets.
+
+### Local: the `observability` profile
+
+The compose file has an opt-in profile with an OpenTelemetry collector, Prometheus, Grafana (with a provisioned Prometheus and Jaeger datasource and the engine dashboard) and Jaeger. The app sends to the collector only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set in the environment:
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 docker compose --profile observability up --build
+```
+
+Then open Grafana at http://localhost:3000 (`admin` / `admin`, local only), Jaeger at http://localhost:16686, and Prometheus at http://localhost:9090. Every port is bound to 127.0.0.1. The configuration is in `deploy/observability/`. Without the profile, leave the variable unset: the app's endpoint is empty and it exports nothing.
+
+Metrics reach Prometheus after the first export interval, which is 15 s in compose. The dashboard shows queue depth, queue lag, Attempt duration, Attempt errors, lease expiries, deferrals and Run outcomes.
+
 ## Measuring memory
 
 Measure on the free host, with the app idle and then under load, and record the results in `docs/design.md`, section 9 (Measured limits).

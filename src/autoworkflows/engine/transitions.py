@@ -34,6 +34,7 @@ from autoworkflows.engine.waits import WaitToken
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.failpoints import failpoint
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
+from autoworkflows.infra.workspace_slots import release_running_slots
 from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, RetryPolicy, Suspend
 from autoworkflows.runs.admission import admit_queued, lock_workflow
 from autoworkflows.runs.approvals import APPROVAL_TIMEOUT, open_approval, time_out_approval
@@ -307,6 +308,9 @@ async def complete_step(
         )
         if refusal is not None:
             await append_events(conn, claimed.run_id, claimed.workspace_id, [refusal])
+    # 9. The Step left `running`: give its Workspace slot back. Last, so no lock is taken after it
+    # (engine-design.md "Fair scheduling").
+    await release_running_slots(conn, claimed.workspace_id)
     if any_queued or woke_parent:
         await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return "finalized" if finalized else "completed"
@@ -415,6 +419,7 @@ async def _wait_for_children(
             )
         ],
     )
+    await release_running_slots(conn, claimed.workspace_id)
     return "completed"
 
 
@@ -553,6 +558,7 @@ async def _suspend(
             )
         ],
     )
+    await release_running_slots(conn, claimed.workspace_id)
     return "completed"
 
 
@@ -627,6 +633,7 @@ async def _schedule_retry(
             )
         ],
     )
+    await release_running_slots(conn, claimed.workspace_id)
     return "completed"
 
 

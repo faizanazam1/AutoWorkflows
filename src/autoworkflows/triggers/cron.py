@@ -178,14 +178,14 @@ async def _fire_or_skip(conn: AsyncConnection, row: Any, now: datetime, ctx: Cro
             row["id"],
             MISFIRE_GRACE,
         )
-    elif await _workflow_available(conn, row["workflow_id"]):
+    elif await workflow_runnable(conn, row["workflow_id"]):
         await _start_run(conn, row, config, fire_at, ctx)
     else:
         logger.info("cron trigger %s: workflow is not running; fire %s skipped", row["id"], fire_at)
     await _advance(conn, row["id"], next_at)
 
 
-async def _workflow_available(conn: AsyncConnection, workflow_id: Any) -> bool:
+async def workflow_runnable(conn: AsyncConnection, workflow_id: Any) -> bool:
     # FOR NO KEY UPDATE, like the webhook intake: a concurrent disable waits for the Run to commit.
     row = (
         await conn.execute(

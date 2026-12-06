@@ -119,11 +119,13 @@ describe("TestRunPanel", () => {
 
     render(
       <QueryClientProvider client={createQueryClient()}>
-        <TestRunPanel
-          workflowId="wf1"
-          flush={flush}
-          onProblems={() => undefined}
-        />
+        <MemoryRouter>
+          <TestRunPanel
+            workflowId="wf1"
+            flush={flush}
+            onProblems={() => undefined}
+          />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 
@@ -147,6 +149,11 @@ describe("TestRunPanel", () => {
     expect(steps.textContent).toContain("a");
     expect(steps.textContent).toContain("succeeded");
     expect(steps.textContent).not.toContain("running");
+
+    // The run's own page has the live timeline.
+    expect(
+      screen.getByRole("link", { name: "Open run" }).getAttribute("href"),
+    ).toBe("/runs/r1");
   });
 
   it("shows the Draft's problems when the server refuses the test run", async () => {
@@ -168,11 +175,13 @@ describe("TestRunPanel", () => {
 
     render(
       <QueryClientProvider client={createQueryClient()}>
-        <TestRunPanel
-          workflowId="wf1"
-          flush={async () => undefined}
-          onProblems={onProblems}
-        />
+        <MemoryRouter>
+          <TestRunPanel
+            workflowId="wf1"
+            flush={async () => undefined}
+            onProblems={onProblems}
+          />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 
@@ -189,11 +198,13 @@ describe("TestRunPanel", () => {
 
     render(
       <QueryClientProvider client={createQueryClient()}>
-        <TestRunPanel
-          workflowId="wf1"
-          flush={async () => undefined}
-          onProblems={() => undefined}
-        />
+        <MemoryRouter>
+          <TestRunPanel
+            workflowId="wf1"
+            flush={async () => undefined}
+            onProblems={() => undefined}
+          />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
 

@@ -1,6 +1,8 @@
 """Loop Node (ticket 52).
 
-Placeholder in the migration chain, filled in by its ticket. A no-op until then.
+The Loop Node needs no schema change: its progress is the Child Runs (`parent_step_id`,
+`item_index`) and the Step's `state` (the items, the input and the settings). This revision keeps
+its slot in the chain.
 
 Revision ID: 0034_loop_node
 Revises: 0033_fair_scheduling

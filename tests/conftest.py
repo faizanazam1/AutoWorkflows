@@ -29,6 +29,7 @@ from autoworkflows.nodes.delay import DelayNode
 from autoworkflows.nodes.discord import DiscordNode
 from autoworkflows.nodes.email import EmailNode
 from autoworkflows.nodes.http import HttpNode
+from autoworkflows.nodes.loop import LoopNode
 from autoworkflows.nodes.registry import NodeRegistry
 from autoworkflows.nodes.subworkflow import SubworkflowNode
 from autoworkflows.nodes.transform import TransformNode
@@ -134,6 +135,7 @@ def node_registry() -> NodeRegistry:
     registry.register(WaitNode)
     registry.register(ApprovalNode)
     registry.register(SubworkflowNode)
+    registry.register(LoopNode)
     registry.register(RateLimitedNode)
     registry.register(HookNode)
     return registry

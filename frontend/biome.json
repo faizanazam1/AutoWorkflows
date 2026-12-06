@@ -6,7 +6,9 @@
       "!**/dist",
       "!**/node_modules",
       "!**/openapi.json",
-      "!**/src/api/schema.d.ts"
+      "!**/src/api/schema.d.ts",
+      "!**/test-results",
+      "!**/playwright-report"
     ]
   },
   "formatter": {

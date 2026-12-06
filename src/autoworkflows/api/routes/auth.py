@@ -317,7 +317,14 @@ async def create_guest(request: Request, response: Response) -> AccountOut:
                 id=new_id(), workspace_id=ws_id, user_id=user_id, role="owner"
             )
         )
-        await seed_guest_workspace(conn, ws_id)
+        await seed_guest_workspace(
+            conn,
+            ws_id,
+            user_id,
+            registry=request.app.state.node_registry,
+            expressions=request.app.state.expressions,
+            quotas=request.app.state.settings.quotas(),
+        )
         session_raw = await issue_session(conn, user_id, ws_id)
     set_session_cookie(response, session_raw)
     return await _account(engine, user_id, ws_id)

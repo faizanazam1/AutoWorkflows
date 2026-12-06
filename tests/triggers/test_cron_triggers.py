@@ -169,16 +169,17 @@ async def test_unknown_config_fields_are_refused(
     assert response.status_code == 422, response.text
 
 
-async def test_poll_triggers_are_still_unavailable(
+async def test_poll_triggers_are_available_and_validate_their_own_config(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
+    # A poll Trigger is accepted (ticket 54); an empty config is refused as a poll config.
     editor = await _editor(workspace_factory, as_workspace)
     workflow_id = await publish_workflow(editor, _echo_graph())
     response = await editor.post(
         f"{WORKFLOWS}/{workflow_id}/triggers", json={"kind": "poll", "config": {}}
     )
     assert response.status_code == 422, response.text
-    assert response.json()["code"] == "unsupported_trigger_kind"
+    assert response.json()["code"] == "invalid_trigger_config"
 
 
 async def test_a_refused_edit_changes_nothing(

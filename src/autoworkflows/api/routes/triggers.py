@@ -30,9 +30,16 @@ from autoworkflows.triggers.cron import (
     first_fire_after,
     parse_cron_config,
 )
+from autoworkflows.triggers.poll import (
+    PollConfig,
+    PollConfigError,
+    check_expressions,
+    parse_poll_config,
+)
 from autoworkflows.triggers.webhook import WebhookConfig, new_webhook_token
 
 router = APIRouter(tags=["triggers"])
+_REQUEST_CREDENTIAL_KINDS = frozenset({"bearer", "header", "basic", "query"})
 
 _COLUMNS = (
     triggers.c.id,
@@ -43,6 +50,9 @@ _COLUMNS = (
     triggers.c.next_fire_at,
     triggers.c.created_at,
     triggers.c.updated_at,
+    triggers.c.consecutive_failures,
+    triggers.c.disabled_at,
+    triggers.c.disabled_reason,
 )
 
 
@@ -72,6 +82,9 @@ def _trigger_body(request: Request, row: Any, *, show_url: bool = True) -> dict[
         "config": row["config"],
         "url": _webhook_url(request, token) if show_url and token is not None else None,
         "next_fire_at": row["next_fire_at"],
+        # A polling Trigger's failure count, and why it is disabled (null while it is enabled).
+        "consecutive_failures": row["consecutive_failures"],
+        "disabled_reason": row["disabled_reason"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -109,6 +122,52 @@ def _validate_cron_config(config: dict[str, Any]) -> tuple[dict[str, Any], CronC
         ) from exc
     stored = {"expression": parsed.expression, "timezone": parsed.timezone}
     return stored, parsed, zone
+
+
+def _validate_poll_config(request: Request, config: dict[str, Any]) -> PollConfig:
+    """A poll config, parsed and with its Expressions checked. A refusal is 422, with the domain
+    code (poll_invalid, poll_interval_too_short, expression_invalid) in errors[].code."""
+    try:
+        parsed = parse_poll_config(config)
+        check_expressions(parsed, request.app.state.expressions)
+    except PollConfigError as exc:
+        raise ProblemError(
+            422,
+            "invalid_trigger_config",
+            "The trigger config is invalid",
+            errors=[{"path": exc.path, "code": exc.code, "message": exc.message}],
+        ) from exc
+    return parsed
+
+
+async def _check_request_credential(
+    conn: AsyncConnection, workspace_id: uuid.UUID, config: PollConfig
+) -> None:
+    """A poll request may name a credential of this Workspace that binds to a request."""
+    credential_id = config.request.credential_id
+    if credential_id is None:
+        return
+    kind = (
+        await conn.execute(
+            select(credentials.c.kind).where(
+                credentials.c.id == credential_id,
+                credentials.c.workspace_id == workspace_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if kind is None:
+        code, message = "credential_not_found", "No credential with this id is in the workspace"
+    elif kind not in _REQUEST_CREDENTIAL_KINDS:
+        code = "credential_kind_invalid"
+        message = "The request credential must be a bearer, header, basic or query kind"
+    else:
+        return
+    raise ProblemError(
+        422,
+        "invalid_trigger_config",
+        "The trigger config is invalid",
+        errors=[{"path": "config/request/credential_id", "code": code, "message": message}],
+    )
 
 
 async def _check_signing_credential(
@@ -166,14 +225,15 @@ async def create_trigger(
     ctx: EditorContextDep,
     engine: EngineDep,
 ) -> dict[str, Any]:
-    if body.kind == "poll":
-        raise ProblemError(
-            422, "unsupported_trigger_kind", f"Trigger kind '{body.kind}' is not available yet"
-        )
     cron_parts: tuple[CronConfig, ZoneInfo] | None = None
+    poll_config: PollConfig | None = None
     if body.kind == "cron":
         config, parsed, zone = _validate_cron_config(body.config)
         cron_parts = (parsed, zone)
+        token = None
+    elif body.kind == "poll":
+        poll_config = _validate_poll_config(request, body.config)
+        config = poll_config.to_json()
         token = None
     else:
         config = _validate_config(body.config)
@@ -198,6 +258,10 @@ async def create_trigger(
         if cron_parts is not None:
             parsed, zone = cron_parts
             next_fire_at = first_fire_after(parsed, zone, await _app_now(conn))
+        elif poll_config is not None:
+            # The first poll is due now: it is the Baseline (ticket 54).
+            await _check_request_credential(conn, ctx.workspace_id, poll_config)
+            next_fire_at = await _app_now(conn)
         else:
             await _check_signing_credential(conn, ctx.workspace_id, config)
         trigger_id = new_id()
@@ -272,20 +336,43 @@ async def update_trigger(
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         row = await _lock_trigger(conn, trigger_id)
         next_fire_at = None
+        # A poll Trigger starts a new Baseline when what it fetches changes, and saving a disabled
+        # one re-enables it (ticket 54). Both poll again from now, recording before any Run starts.
+        rebaseline = False
         if row["kind"] == "cron":
             # Editing the expression or the timezone recomputes the next fire from now.
             config, parsed, zone = _validate_cron_config(body.config)
             if config != row["config"]:
                 next_fire_at = first_fire_after(parsed, zone, await _app_now(conn))
+        elif row["kind"] == "poll":
+            poll_config = _validate_poll_config(request, body.config)
+            await _check_request_credential(conn, ctx.workspace_id, poll_config)
+            config = poll_config.to_json()
+            previous = parse_poll_config(row["config"])
+            rebaseline = (
+                row["disabled_at"] is not None
+                or previous.fetch_identity() != poll_config.fetch_identity()
+            )
+            if rebaseline:
+                next_fire_at = await _app_now(conn)
         else:
             config = _validate_config(body.config)
             await _check_signing_credential(conn, ctx.workspace_id, config)
         changes = diff_summary({"config": row["config"]}, {"config": config})
-        if changes:
+        if changes or rebaseline:
             values: dict[str, Any] = {"config": config, "updated_at": APP_NOW}
             if row["kind"] == "cron":
                 # A changed config is a cron config that differs, so next_fire_at was computed.
                 values["next_fire_at"] = next_fire_at
+            if rebaseline:
+                values.update(
+                    next_fire_at=next_fire_at,
+                    baseline_done=False,
+                    poll_generation=triggers.c.poll_generation + 1,
+                    consecutive_failures=0,
+                    disabled_at=None,
+                    disabled_reason=None,
+                )
             row = (
                 (
                     await conn.execute(
@@ -306,7 +393,8 @@ async def update_trigger(
                 action="trigger.updated",
                 target_type="trigger",
                 target_id=str(trigger_id),
-                diff=changes,
+                # Empty only when a disabled poll Trigger is saved unchanged: it was re-enabled.
+                diff=changes or {"enabled": {"from": False, "to": True}},
             )
     return _trigger_body(request, row)
 

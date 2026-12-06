@@ -15,13 +15,16 @@ Every batch renews the Job's lease, so a long prune is not recovered while it wo
 """
 
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import delete, exists, func, select, text
-from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.sql.elements import ColumnElement, TextClause
 
 from autoworkflows.engine.jobs import JobContext
+from autoworkflows.infra import metrics
 from autoworkflows.infra.schema import (
     memberships,
     runs,
@@ -62,10 +65,74 @@ async def prune(ctx: JobContext) -> None:
     async with ctx.engine.begin() as conn:
         state = await ctx.space.refresh(conn)
     await _delete_finished_roots(ctx, state.retention_days)
+    await prune_poll_seen_keys(
+        ctx.engine,
+        max_age=SEEN_MAX_AGE,
+        keep_per_trigger=SEEN_KEEP_PER_TRIGGER,
+        batch_size=ctx.batch_size,
+        renew=ctx.renew,
+    )
 
     ready = await _guests_ready_to_delete(ctx)
     await _cancel_idle_guest_runs(ctx)
     await _delete_guests(ctx, ready)
+
+
+# Polling seen-set keys (ticket 54): kept for 30 days or the newest 10,000 per Trigger.
+SEEN_MAX_AGE = timedelta(days=30)
+SEEN_KEEP_PER_TRIGGER = 10_000
+
+_DELETE_OLD_SEEN_SQL = text(
+    """
+    DELETE FROM poll_seen_keys WHERE (trigger_id, key_hash) IN (
+      SELECT trigger_id, key_hash FROM poll_seen_keys
+      WHERE first_seen_at < app_now() - make_interval(secs => :secs)
+      LIMIT :batch_size
+    )
+    """
+)
+
+_DELETE_BEYOND_CAP_SQL = text(
+    """
+    DELETE FROM poll_seen_keys WHERE (trigger_id, key_hash) IN (
+      SELECT trigger_id, key_hash FROM (
+        SELECT trigger_id, key_hash,
+               row_number() OVER (PARTITION BY trigger_id
+                                  ORDER BY first_seen_at DESC, key_hash) AS rank
+        FROM poll_seen_keys
+      ) ranked
+      WHERE rank > :keep
+      LIMIT :batch_size
+    )
+    """
+)
+
+
+async def prune_poll_seen_keys(
+    engine: AsyncEngine,
+    *,
+    max_age: timedelta,
+    keep_per_trigger: int,
+    batch_size: int,
+    renew: Callable[[], Awaitable[None]] | None = None,
+) -> int:
+    """Delete seen-set keys older than `max_age`, then those beyond the newest `keep_per_trigger`
+    of their Trigger. Batches of `batch_size`, each in its own transaction. Returns how many."""
+    removed = 0
+    passes: tuple[tuple[TextClause, dict[str, Any]], ...] = (
+        (_DELETE_OLD_SEEN_SQL, {"secs": max_age.total_seconds()}),
+        (_DELETE_BEYOND_CAP_SQL, {"keep": keep_per_trigger}),
+    )
+    for statement, params in passes:
+        while True:
+            async with engine.begin() as conn:
+                result = await conn.execute(statement, {**params, "batch_size": batch_size})
+            removed += result.rowcount
+            if result.rowcount < batch_size:
+                break
+            if renew is not None:
+                await renew()
+    return removed
 
 
 async def _delete_finished_roots(ctx: JobContext, days: int) -> None:
@@ -107,7 +174,9 @@ async def _cancel_idle_guest_runs(ctx: JobContext) -> None:
     for run_id in pending:
         async with ctx.engine.begin() as conn:
             # The shared helper (ticket 26): Run lock first, Steps fenced, queued Runs admitted.
-            await end_run(conn, run_id=run_id, status="cancelled")
+            ended = await end_run(conn, run_id=run_id, status="cancelled")
+        if ended is not None and ended.ended:
+            metrics.run_finished("cancelled")
         await ctx.renew()
 
 

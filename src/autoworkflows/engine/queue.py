@@ -12,6 +12,7 @@ the Run lock, otherwise claim (Step → Run) and cancel (Run → Step) could dea
 
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Float, cast, func, insert, literal_column, select, text, update
@@ -19,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs
+from autoworkflows.infra.workspace_slots import release_running_slots
 from autoworkflows.runs.events import NewEvent, append_events, step_status_event
 from autoworkflows.runs.quotas import STEPS_METRIC, bump_daily
 
@@ -26,28 +28,64 @@ from autoworkflows.runs.quotas import STEPS_METRIC, bump_daily
 # (engine/heartbeat.py). Recovery is the claim after that.
 LEASE_S = 30
 
-# A due `waiting` Step (its wake time passed) is claimed as a timer resume: its resume is set here,
-# and the executor is called with it. A Step recovered from a lapsed lease keeps the resume it had.
+# One claim: the next Workspace in round-robin order (least recently claimed first) that has a
+# Step it may run, and that Step. The shape is spiked in docs/agents/spike-lateral-skip-locked.md:
+# the Workspaces are sorted in a MATERIALIZED CTE and the LATERAL is evaluated lazily in that
+# order, so the LIMIT stops it at the first Workspace with a claimable Step. A plain ORDER BY above
+# the LATERAL would lock one Step in every Workspace.
+#
+# A Workspace is eligible for a new Step while running_steps < max_running_steps. A lapsed
+# `running` Step is always eligible: it already holds a slot, so its recovery takes none, and a
+# capped Workspace could otherwise never recover it. The pick's Step row is locked with SKIP
+# LOCKED, so no two claims return the same Step. The Workspace row is then updated with the cap
+# re-checked, so the check and the increment are one atomic step (waiting, if needed, for the
+# other claim's Workspace update). A due `waiting` Step is claimed as a timer resume: its resume is
+# set here, and the executor is called with it. A Step recovered from a lapsed lease keeps the
+# resume it had.
 _CLAIM_SQL = text(
     """
-    WITH c AS (
-      SELECT id, status FROM step_runs
-      WHERE (status = 'queued' AND available_at <= app_now())
-         OR (status = 'running' AND lease_expires_at <= app_now())
-         OR (status = 'waiting' AND available_at <= app_now())
-      ORDER BY available_at, id
+    WITH ws AS MATERIALIZED (
+      SELECT id, running_steps, max_running_steps, last_claimed_at
+      FROM workspaces
+      ORDER BY last_claimed_at NULLS FIRST, id
+    ),
+    pick AS MATERIALIZED (
+      SELECT w.id AS workspace_id, p.id AS step_id, p.prev_status
+      FROM ws w
+      CROSS JOIN LATERAL (
+        SELECT s.id, s.status AS prev_status
+        FROM step_runs s
+        WHERE s.workspace_id = w.id
+          AND ((s.status IN ('queued', 'waiting') AND s.available_at <= app_now()
+                AND w.running_steps < w.max_running_steps)
+            OR (s.status = 'running' AND s.lease_expires_at <= app_now()))
+        ORDER BY s.available_at, s.id
+        LIMIT 1
+        FOR UPDATE OF s SKIP LOCKED
+      ) p
       LIMIT 1
-      FOR UPDATE SKIP LOCKED
+    ),
+    won AS (
+      UPDATE workspaces x
+      SET last_claimed_at = app_now(),
+          running_steps = x.running_steps
+            + CASE WHEN pick.prev_status = 'running' THEN 0 ELSE 1 END
+      FROM pick
+      WHERE x.id = pick.workspace_id
+        AND (pick.prev_status = 'running' OR x.running_steps < x.max_running_steps)
+      RETURNING pick.step_id
     )
     UPDATE step_runs s
     SET status = 'running', lease_id = :lease_id, claimed_by = :worker_id,
         lease_expires_at = app_now() + make_interval(secs => :lease_s), updated_at = app_now(),
-        resume = CASE WHEN c.status = 'waiting'
+        resume = CASE WHEN pick.prev_status = 'waiting'
                       THEN jsonb_build_object('reason', 'timer', 'payload', CAST(NULL AS jsonb))
                       ELSE s.resume END
-    FROM c WHERE s.id = c.id
+    FROM pick
+    JOIN won ON won.step_id = pick.step_id
+    WHERE s.id = pick.step_id
     RETURNING s.id, s.run_id, s.workspace_id, s.node_key, s.node_type, s.type_version,
-              s.lease_id
+              s.lease_id, s.available_at, app_now() AS claimed_at
     """
 )
 
@@ -97,6 +135,9 @@ class ClaimedStep:
     type_version: int
     lease_id: uuid.UUID
     attempt: int = 0
+    # When the Step became due, and the database time of its claim (for the queue lag metric).
+    available_at: datetime | None = None
+    claimed_at: datetime | None = None
 
 
 async def claim_step(conn: AsyncConnection, worker_id: str) -> ClaimedStep | None:
@@ -123,6 +164,8 @@ async def claim_step(conn: AsyncConnection, worker_id: str) -> ClaimedStep | Non
         node_type=row["node_type"],
         type_version=row["type_version"],
         lease_id=row["lease_id"],
+        available_at=row["available_at"],
+        claimed_at=row["claimed_at"],
     )
 
 
@@ -247,6 +290,21 @@ async def next_due_seconds(conn: AsyncConnection) -> float | None:
     return None if value is None else float(value)
 
 
+_QUEUE_DEPTH_SQL = text(
+    """
+    SELECT status, count(*) FROM step_runs
+    WHERE status IN ('queued', 'waiting', 'running')
+    GROUP BY status
+    """
+)
+
+
+async def queue_depth(conn: AsyncConnection) -> dict[str, int]:
+    """Steps per queued, waiting or running status. A status with no Steps is absent."""
+    rows = (await conn.execute(_QUEUE_DEPTH_SQL)).all()
+    return {str(status): int(count) for status, count in rows}
+
+
 async def defer_step(conn: AsyncConnection, claimed: ClaimedStep, wait_s: float) -> bool:
     """Defer a claimed Step whose outbound bucket was empty (engine-design.md "Attempt begin").
 
@@ -293,4 +351,5 @@ async def defer_step(conn: AsyncConnection, claimed: ClaimedStep, wait_s: float)
             )
         ],
     )
+    await release_running_slots(conn, claimed.workspace_id)
     return True
