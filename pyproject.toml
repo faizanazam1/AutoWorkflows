@@ -60,8 +60,12 @@ include = ["src", "tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "session"
 testpaths = ["tests"]
+# Load tests (tests/load, `make load`) are measurements, not gates: deselected unless -m load is
+# given on the command line, which overrides this (addopts come first).
+addopts = ["-m", "not load"]
 markers = [
     "faults: seam B process-level fault tests (real worker subprocesses killed at failpoints)",
+    "load: load and noisy-tenant measurements on the real clock (tests/load, deselected by default)",
 ]
 
 [tool.importlinter]

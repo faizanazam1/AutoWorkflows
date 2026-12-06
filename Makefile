@@ -1,9 +1,14 @@
-.PHONY: test test-python test-frontend lint typecheck fmt migrate up
+.PHONY: test test-python test-frontend load lint typecheck fmt migrate up
 
 test: test-python test-frontend
 
 test-python:
 	uv run pytest
+
+# Queue throughput, webhook intake and the noisy-tenant lag (tests/load). Real clock, several
+# worker processes, Docker for Postgres. Not part of `make test` or CI. Results: docs/design.md 9.
+load:
+	uv run pytest -m load tests/load -s -q
 
 test-frontend:
 	cd frontend && npm test
