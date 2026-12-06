@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     spa_dist_dir: Path = Path("frontend/dist")
     log_level: str = "INFO"
     port: int = 8000
+    # The RSS watchdog logs a WARNING when resident memory exceeds this many MB.
+    rss_warn_mb: int = 250
+    rss_check_interval_s: float = 30.0
 
     @property
     def api_database_url(self) -> str:
