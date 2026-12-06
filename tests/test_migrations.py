@@ -18,7 +18,7 @@ def _config(url: str | None = None) -> Config:
 
 def test_baseline_is_the_only_head() -> None:
     script = ScriptDirectory.from_config(_config())
-    assert script.get_heads() == ["0002_roles_and_clock"]
+    assert script.get_heads() == ["0003_workspaces_memberships"]
 
 
 def test_upgrade_head_runs_cleanly(db: TestDatabase) -> None:

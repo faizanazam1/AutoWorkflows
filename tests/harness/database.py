@@ -107,6 +107,11 @@ class TestDatabase:
     def engine_engine(self) -> AsyncEngine:
         return self._engine("engine", self.engine_url)
 
+    @property
+    def owner_engine(self) -> AsyncEngine:
+        """The migration owner (superuser in tests). Bypasses RLS: used for fixtures and setup."""
+        return self._engine("owner", self.owner_url)
+
     def advance_time(self, delta: timedelta) -> None:
         self.clock.advance(delta)
 

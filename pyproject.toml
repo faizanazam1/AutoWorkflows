@@ -13,6 +13,7 @@ dependencies = [
     "pydantic>=2",
     "pydantic-settings",
     "httpx",
+    "uuid6>=2025.0.1",
 ]
 
 [project.scripts]
