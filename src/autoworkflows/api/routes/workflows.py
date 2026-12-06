@@ -261,7 +261,10 @@ async def create_workflow(
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         # Lock the Workspace row so two creates cannot both see a free slot.
         await conn.execute(
-            select(workspaces.c.id).where(workspaces.c.id == ctx.workspace_id).with_for_update()
+            select(workspaces.c.id)
+            .where(workspaces.c.id == ctx.workspace_id)
+            # NO KEY UPDATE: serializes creates without blocking claims or foreign-key checks.
+            .with_for_update(key_share=True)
         )
         live = (
             await conn.execute(

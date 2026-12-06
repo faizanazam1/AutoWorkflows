@@ -82,7 +82,10 @@ async def _lock_workflow(
     row = (
         (
             await conn.execute(
-                select(workflows).where(workflows.c.id == workflow_id).with_for_update()
+                select(workflows)
+                .where(workflows.c.id == workflow_id)
+                # NO KEY UPDATE, the mode admission uses (runs/admission.py lock_workflow).
+                .with_for_update(key_share=True)
             )
         )
         .mappings()

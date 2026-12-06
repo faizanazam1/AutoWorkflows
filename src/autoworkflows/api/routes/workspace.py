@@ -97,7 +97,10 @@ async def patch_workspace(
         async with tenant_transaction(engine, ctx.workspace_id) as conn:
             row = (
                 await conn.execute(
-                    select(*_COLUMNS).where(workspaces.c.id == ctx.workspace_id).with_for_update()
+                    select(*_COLUMNS)
+                    .where(workspaces.c.id == ctx.workspace_id)
+                    # NO KEY UPDATE, as every other Workspace lock (engine/fairness.py).
+                    .with_for_update(key_share=True)
                 )
             ).one_or_none()
             if row is None:
