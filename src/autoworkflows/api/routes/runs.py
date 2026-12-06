@@ -20,11 +20,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
-from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.problems import ProblemError, quota_problem
 from autoworkflows.infra.schema import runs, step_runs
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import RegistryCatalog
 from autoworkflows.runs import RunCreationError, create_run
+from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["runs"])
 
@@ -54,6 +55,7 @@ _STEP_COLUMNS = (
     step_runs.c.output,
     step_runs.c.error,
     step_runs.c.emitted_port,
+    step_runs.c.handled,
     step_runs.c.edge_states,
     step_runs.c.started_at,
     step_runs.c.finished_at,
@@ -107,6 +109,7 @@ async def start_run(
     engine: EngineDep,
 ) -> dict[str, Any]:
     catalog = RegistryCatalog(request.app.state.node_registry)
+    quotas = request.app.state.settings.quotas()
     key = body.idempotency_key
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         if key is not None:
@@ -124,10 +127,13 @@ async def start_run(
                     trigger_kind="manual",
                     trigger_payload=body.payload,
                     catalog=catalog,
+                    quotas=quotas,
                     idempotency_key=key,
                 )
         except RunCreationError as exc:
             raise _creation_problem(exc) from exc
+        except QuotaExceeded as exc:
+            raise quota_problem(exc) from exc
         except IntegrityError:
             # Only the idempotency key can collide with a fresh id, so a violation is a repeat.
             existing = await _run_by_key(conn, workflow_id, key) if key is not None else None

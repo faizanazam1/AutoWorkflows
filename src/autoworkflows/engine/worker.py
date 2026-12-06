@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from autoworkflows.engine.outbound import OutboundHttp
 from autoworkflows.engine.queue import ClaimedStep, claim_step, next_due_seconds
 from autoworkflows.engine.runtime import run_claimed_step
+from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import STRICT_POLICY, GuardedHttpClient, SsrfPolicy
 from autoworkflows.nodes.registry import NodeRegistry
@@ -47,11 +48,16 @@ async def _open_listener(url: URL) -> Any:
 
 
 class Worker:
+    """`engine_engine` (role aw_engine) runs the queue. `api_engine` (role aw_api) is what
+    executors use to read tenant data such as credentials, under RLS. `keyring` decrypts them."""
+
     def __init__(
         self,
         engine_engine: AsyncEngine,
+        api_engine: AsyncEngine,
         registry: NodeRegistry,
         expressions: Expressions,
+        keyring: Keyring,
         worker_id: str,
         concurrency: int = 4,
         *,
@@ -60,6 +66,8 @@ class Worker:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
         self._engine = engine_engine
+        self._api_engine = api_engine
+        self._keyring = keyring
         self._registry = registry
         self._expressions = expressions
         self._worker_id = worker_id
@@ -83,7 +91,7 @@ class Worker:
         claimed = await self._claim()
         if claimed is None:
             return False
-        await run_claimed_step(self._engine, self._registry, self._expressions, self._http, claimed)
+        await self._run(claimed)
         return True
 
     async def run_forever(self, stop: asyncio.Event) -> None:
@@ -135,11 +143,20 @@ class Worker:
         async with self._engine.begin() as conn:
             return await claim_step(conn, self._worker_id)
 
+    async def _run(self, claimed: ClaimedStep) -> None:
+        await run_claimed_step(
+            self._engine,
+            self._api_engine,
+            self._keyring,
+            self._registry,
+            self._expressions,
+            self._http,
+            claimed,
+        )
+
     async def _process(self, claimed: ClaimedStep) -> None:
         try:
-            await run_claimed_step(
-                self._engine, self._registry, self._expressions, self._http, claimed
-            )
+            await self._run(claimed)
         except Exception:
             # The Step keeps its lease and is recovered by lease expiry (ticket 24).
             logger.exception("worker %s failed while running step %s", self._worker_id, claimed.id)

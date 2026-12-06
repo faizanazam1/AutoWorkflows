@@ -16,6 +16,7 @@ from sqlalchemy import (
     Integer,
     MetaData,
     PrimaryKeyConstraint,
+    SmallInteger,
     Table,
     Text,
     UniqueConstraint,
@@ -631,4 +632,78 @@ triggers = Table(
         name="triggers_workflow_fkey",
         ondelete="CASCADE",
     ),
+)
+
+
+# Tenant table (migration 0015). One row per Workspace, metric and window; the counter for a
+# daily quota is bumped with an upsert. The daily window starts at UTC midnight.
+usage_counters = Table(
+    "usage_counters",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("metric", Text, nullable=False),
+    Column("window_start", TIMESTAMP(timezone=True), nullable=False),
+    Column("count", Integer, nullable=False, server_default=text("0")),
+    CheckConstraint("count >= 0", name="usage_counters_count_check"),
+    UniqueConstraint("workspace_id", "metric", "window_start", name="usage_counters_window_key"),
+    UniqueConstraint("workspace_id", "id", name="usage_counters_workspace_id_id_key"),
+)
+
+# Tenant table. The secret is AES-256-GCM (infra/crypto.py). key_version names the keyring key
+# that encrypted it, and the AAD is workspace_id || id. Plaintext never leaves the server.
+credentials = Table(
+    "credentials",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "name",
+        Text,
+        CheckConstraint("char_length(name) BETWEEN 1 AND 100", name="credentials_name_check"),
+        nullable=False,
+    ),
+    Column(
+        "kind",
+        Text,
+        CheckConstraint(
+            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook')",
+            name="credentials_kind_check",
+        ),
+        nullable=False,
+    ),
+    Column("key_version", Text, nullable=False),
+    Column("nonce", BYTEA, nullable=False),
+    Column("ciphertext", BYTEA, nullable=False),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    UniqueConstraint("workspace_id", "id", name="credentials_workspace_id_id_key"),
+    UniqueConstraint("workspace_id", "name", name="credentials_workspace_id_name_key"),
+)
+
+# Global table with one row: the encryption canary (infra/crypto.py verify_canary). Holds no
+# tenant data, so it is allowlisted in tests/tenancy/registry.py.
+crypto_canary = Table(
+    "crypto_canary",
+    metadata,
+    Column(
+        "id",
+        SmallInteger,
+        CheckConstraint("id = 1", name="crypto_canary_id_check"),
+        primary_key=True,
+    ),
+    Column("key_version", Text, nullable=False),
+    Column("nonce", BYTEA, nullable=False),
+    Column("ciphertext", BYTEA, nullable=False),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
 )

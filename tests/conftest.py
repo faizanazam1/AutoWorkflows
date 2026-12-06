@@ -1,6 +1,7 @@
 """Shared fixtures for seam A: one Postgres 17 container, a migrated template, a clone per test."""
 
 import asyncio
+import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -15,8 +16,10 @@ from testcontainers.community.postgres import PostgresContainer
 
 from autoworkflows.api.app import create_app
 from autoworkflows.infra.clock import FakeClock
+from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
-from autoworkflows.infra.settings import Settings
+from autoworkflows.infra.settings import DEV_SECRET_KEYS, Settings
+from autoworkflows.nodes.condition import ConditionNode
 from autoworkflows.nodes.http import HttpNode
 from autoworkflows.nodes.registry import NodeRegistry
 from autoworkflows.nodes.transform import TransformNode
@@ -35,6 +38,9 @@ from tests.harness.email import RecordingEmailSender
 from tests.harness.engine import EngineHarness
 from tests.harness.http_server import FakeResolver, ScriptedHttpServer, scripted_policy
 from tests.harness.nodes import EchoNode, LoggerNode, ScriptedNode
+
+# Settings has no SECRET_KEYS default (production must set it); every test uses the dev keyring.
+os.environ.setdefault("SECRET_KEYS", DEV_SECRET_KEYS)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -111,7 +117,14 @@ def node_registry() -> NodeRegistry:
     registry.register(LoggerNode)
     registry.register(TransformNode)
     registry.register(HttpNode)
+    registry.register(ConditionNode)
     return registry
+
+
+@pytest.fixture
+def keyring() -> Keyring:
+    """The development keyring the app and the engine use by default (settings.secret_keys)."""
+    return Keyring.parse(DEV_SECRET_KEYS)
 
 
 @pytest.fixture
@@ -148,11 +161,12 @@ async def engine_harness(
     expressions: Expressions,
     scripted_http: ScriptedHttpServer,
     fake_dns: FakeResolver,
+    keyring: Keyring,
 ) -> AsyncIterator[EngineHarness]:
     """Drains the queue in-process with the same claim, execute and complete code as the worker.
     Its workers use the test SSRF policy, so the scripted server is reachable and nothing else."""
     harness = EngineHarness(
-        db, node_registry, expressions, scripted_policy(scripted_http, fake_dns)
+        db, node_registry, expressions, scripted_policy(scripted_http, fake_dns), keyring
     )
     try:
         yield harness

@@ -7,6 +7,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from autoworkflows.runs.quotas import QuotaExceeded
+
 PROBLEM_CONTENT_TYPE = "application/problem+json"
 
 _DEFAULT_CODES = {
@@ -64,6 +66,18 @@ def problem_response(
         body["detail"] = detail
     body.update(extra)
     return JSONResponse(body, status_code=status, media_type=PROBLEM_CONTENT_TYPE, headers=headers)
+
+
+def quota_problem(exc: QuotaExceeded) -> ProblemError:
+    """429 `quota_exceeded`: names the quota, its limit and when it resets (ticket 37)."""
+    return ProblemError(
+        429,
+        "quota_exceeded",
+        exc.title(),
+        exc.detail(),
+        headers=exc.headers() or None,
+        **exc.body(),
+    )
 
 
 def install_problem_handlers(app: FastAPI) -> None:

@@ -11,6 +11,8 @@ from autoworkflows.api.problems import install_problem_handlers
 from autoworkflows.api.routes.api_keys import router as api_keys_router
 from autoworkflows.api.routes.audit import router as audit_router
 from autoworkflows.api.routes.auth import router as auth_router
+from autoworkflows.api.routes.credentials import router as credentials_router
+from autoworkflows.api.routes.dead_letter import router as dead_letter_router
 from autoworkflows.api.routes.health import router as health_router
 from autoworkflows.api.routes.hooks import router as hooks_router
 from autoworkflows.api.routes.run_events import router as run_events_router
@@ -21,6 +23,7 @@ from autoworkflows.api.routes.workflows import router as workflows_router
 from autoworkflows.api.routes.workspace import router as workspace_router
 from autoworkflows.api.run_stream import RunStreamHub
 from autoworkflows.api.spa import install_spa
+from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.email import ConsoleEmailSender, EmailSender
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.settings import Settings
@@ -36,6 +39,7 @@ def create_app(
     email_sender: EmailSender | None = None,
     node_registry: NodeRegistry | None = None,
     expressions: Expressions | None = None,
+    keyring: Keyring | None = None,
 ) -> FastAPI:
     # An Expressions pool passed in is the caller's to close. One created here is closed on
     # shutdown.
@@ -61,6 +65,9 @@ def create_app(
     app.state.email_sender = email_sender or ConsoleEmailSender()
     app.state.node_registry = node_registry if node_registry is not None else default_registry
     app.state.expressions = pool
+    # The keyring encrypts credentials. Parsed from settings when the caller passes none, so a
+    # malformed SECRET_KEYS fails here, at startup.
+    app.state.keyring = keyring if keyring is not None else Keyring.parse(settings.secret_keys)
     # Opens its LISTEN connection on the first live stream, so no startup step is needed.
     app.state.run_stream_hub = RunStreamHub(engine.url)
     install_problem_handlers(app)
@@ -72,7 +79,9 @@ def create_app(
     app.include_router(workflows_router, prefix="/api/v1")
     app.include_router(workflow_versions_router, prefix="/api/v1")
     app.include_router(api_keys_router, prefix="/api/v1")
+    app.include_router(credentials_router, prefix="/api/v1")
     app.include_router(runs_router, prefix="/api/v1")
+    app.include_router(dead_letter_router, prefix="/api/v1")
     app.include_router(run_events_router, prefix="/api/v1")
     app.include_router(triggers_router, prefix="/api/v1")
     # Webhook intake. Outside /api, so the CSRF header rule does not apply to it.

@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from autoworkflows.api.app import create_app
 from autoworkflows.engine.worker import Worker
+from autoworkflows.infra.crypto import Keyring, verify_canary
 from autoworkflows.infra.db import build_engine
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.ids import new_id
@@ -22,8 +23,11 @@ from autoworkflows.nodes.registry import default_registry
 
 settings = get_settings()
 # Request path: role aw_api, RLS enforced. The worker below uses settings.engine_database_url
-# (role aw_engine, BYPASSRLS), and only the engine package uses that role.
+# (role aw_engine, BYPASSRLS), and only the engine package uses that role. Executors that read
+# credentials use the aw_api engine too (ADR-0005).
 engine = build_engine(settings.api_database_url)
+# Parsed at import: a malformed SECRET_KEYS stops the process before it serves.
+keyring = Keyring.parse(settings.secret_keys)
 memory_log = logging.getLogger("autoworkflows.memory")
 logger = logging.getLogger("autoworkflows")
 
@@ -35,8 +39,10 @@ async def _run_worker(stop: asyncio.Event) -> None:
         # http_policy is left at its default, STRICT_POLICY: no configuration reaches it.
         worker = Worker(
             worker_engine,
+            engine,
             default_registry,
             expressions,
+            keyring,
             worker_id=f"worker-{new_id()}",
         )
         try:
@@ -69,6 +75,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     stop = asyncio.Event()
     loops: list[asyncio.Task[None]] = []
     try:
+        # Refuse to serve when the keys cannot decrypt the canary (spec user story 96). The error
+        # propagates out of the lifespan, so the server does not start.
+        await verify_canary(engine, keyring)
         if settings.aw_role in ("all", "worker"):
             loops = await start_background_loops(stop)
         yield
@@ -84,7 +93,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 if settings.aw_role in ("all", "api"):
-    app = create_app(settings, engine, lifespan=lifespan)
+    app = create_app(settings, engine, lifespan=lifespan, keyring=keyring)
 else:
     # worker role: no HTTP routes, only the lifespan (background loops).
     app = FastAPI(title="AutoWorkflows worker", lifespan=lifespan)

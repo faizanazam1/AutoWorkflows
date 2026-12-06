@@ -5,6 +5,7 @@ code the production worker runs. A test drives it and then reads the results thr
 """
 
 from autoworkflows.engine.worker import Worker
+from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import SsrfPolicy
 from autoworkflows.nodes.registry import NodeRegistry
@@ -23,11 +24,13 @@ class EngineHarness:
         registry: NodeRegistry,
         expressions: Expressions,
         http_policy: SsrfPolicy,
+        keyring: Keyring,
     ) -> None:
         self._db = db
         self._registry = registry
         self._expressions = expressions
         self._http_policy = http_policy
+        self._keyring = keyring
         self._workers: list[Worker] = []
         self._worker = self.new_worker("harness")
 
@@ -39,8 +42,10 @@ class EngineHarness:
         """A separate worker on the same engine and registry, for concurrency tests."""
         worker = Worker(
             self._db.engine_engine,
+            self._db.api_engine,
             self._registry,
             self._expressions,
+            self._keyring,
             worker_id=name,
             http_policy=self._http_policy,
         )

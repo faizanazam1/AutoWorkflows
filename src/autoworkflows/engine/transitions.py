@@ -19,7 +19,7 @@ from typing import Any, Literal
 from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from autoworkflows.domain.graph import Graph
+from autoworkflows.domain.graph import ERROR_PORT, Graph
 from autoworkflows.domain.trigger_rules import (
     EdgeState,
     SourceOutcome,
@@ -69,6 +69,20 @@ async def complete_step(
         )
     ).one()
 
+    # The version graph is immutable, so it can be read before the Step is completed.
+    graph_json = (
+        await conn.execute(
+            select(workflow_versions.c.graph).where(
+                workflow_versions.c.id == run_row.workflow_version_id
+            )
+        )
+    ).scalar_one()
+    graph = Graph.model_validate(graph_json)
+    out_edges: dict[str, list[_OutEdge]] = defaultdict(list)
+    for edge in graph.edges:
+        out_edges[edge.from_].append((edge.id, edge.port, edge.to))
+    rules: dict[str, str] = {node.key: node.trigger_rule for node in graph.nodes}
+
     # 2. Fenced completion. The Step's own row is what the lease protects.
     values: dict[str, Any] = {
         "lease_id": None,
@@ -78,6 +92,7 @@ async def complete_step(
     }
     error_class: str | None = None
     message: str | None = None
+    handled = False
     if isinstance(result, Complete):
         outcome: SourceOutcome = "succeeded"
         emitted_port: str | None = result.port
@@ -91,17 +106,22 @@ async def complete_step(
     else:
         assert isinstance(result, Fail)
         outcome = "failed"
-        emitted_port = None
+        # A failure is handled when the Node has an `error` Edge (ADR-0003). Retries are not
+        # here yet (ticket 23), so every Fail is final. The error object is also the output, so
+        # downstream Nodes can read steps.<key>.output.message.
+        handled = any(port == ERROR_PORT for _, port, _ in out_edges[claimed.node_key])
+        emitted_port = ERROR_PORT if handled else None
+        error_obj: dict[str, Any] = {
+            "error_class": result.error_class,
+            "message": result.message,
+            "attempt": claimed.attempt,
+        }
         values.update(
             status="failed",
-            output=None,
-            emitted_port=None,
-            handled=False,
-            error={
-                "error_class": result.error_class,
-                "message": result.message,
-                "attempt": claimed.attempt,
-            },
+            output=error_obj if handled else None,
+            emitted_port=emitted_port,
+            handled=handled,
+            error=error_obj,
         )
         error_class, message = result.error_class, result.message
 
@@ -127,6 +147,7 @@ async def complete_step(
             status=outcome,
             attempt=claimed.attempt,
             error_class=error_class,
+            handled=True if handled else None,
         )
     ]
 
@@ -145,25 +166,10 @@ async def complete_step(
         )
     )
 
-    # 4. Propagate, in this transaction. The graph is the Run's own immutable version.
-    graph_json = (
-        await conn.execute(
-            select(workflow_versions.c.graph).where(
-                workflow_versions.c.id == run_row.workflow_version_id
-            )
-        )
-    ).scalar_one()
-    graph = Graph.model_validate(graph_json)
-    out_edges: dict[str, list[_OutEdge]] = defaultdict(list)
-    for edge in graph.edges:
-        out_edges[edge.from_].append((edge.id, edge.port, edge.to))
-    rules: dict[str, str] = {node.key: node.trigger_rule for node in graph.nodes}
-
-    # A Fail is unhandled: no error edge routing exists yet (ticket 13 treats every failure as
-    # fatal). The domain helper still knows how to route a handled one.
+    # 4. Propagate, in this transaction, along the Edges of the Run's own version graph.
     source_edges = [(edge_id, port) for edge_id, port, _ in out_edges[claimed.node_key]]
     source_states = outgoing_edge_states(
-        outcome, source_edges, emitted_port=emitted_port, handled=False
+        outcome, source_edges, emitted_port=emitted_port, handled=handled
     )
     terminal_extra, any_queued, propagated = await _propagate(
         conn,
@@ -176,7 +182,7 @@ async def complete_step(
     events.extend(propagated)
 
     # 5. pending_steps counts the completed Step and every Step that became terminal above.
-    unhandled = 1 if outcome == "failed" else 0
+    unhandled = 1 if outcome == "failed" and not handled else 0
     counters = (
         await conn.execute(
             update(runs)

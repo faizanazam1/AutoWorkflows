@@ -506,7 +506,7 @@ async def test_all_success_node_with_only_skipped_inputs_is_skipped_and_so_are_i
     assert run["pending_steps"] == 0
 
 
-# ---- the error port is not handled yet (ticket 21) ------------------------------------------
+# ---- the error port (ticket 21; the handled and unhandled failures are in test_error_edges) --
 
 
 async def test_error_edge_of_a_successful_step_is_skipped(
@@ -530,31 +530,3 @@ async def test_error_edge_of_a_successful_step_is_skipped(
     assert steps["h"]["edge_states"] == {"e_err": "skipped"}
     assert steps["h"]["status"] == "skipped"
     assert (await _run(client, run_id))["status"] == "succeeded"
-
-
-async def test_error_edge_of_an_unhandled_failed_step_is_upstream_failed(
-    workspace_factory: WorkspaceFactory,
-    as_workspace: AsWorkspace,
-    engine_harness: EngineHarness,
-) -> None:
-    """Until ticket 21, a failure is never routed through the error port: it is unhandled, so
-    the error Edge is upstream_failed like every other outgoing Edge."""
-    ws = await workspace_factory.create()
-    client = await as_workspace(ws.id, "editor")
-    draft = graph(
-        [node("a", outcome="fail"), node("b", output="B"), node("h", output="H")],
-        [edge("e_ab", "a", "b"), edge("e_err", "a", "h", port="error")],
-    )
-    run_id = await _start(client, await publish_workflow(client, draft))
-
-    await engine_harness.run_until_idle()
-
-    steps = await _steps(client, run_id)
-    assert steps["a"]["status"] == "failed"
-    assert steps["a"]["emitted_port"] is None
-    assert steps["h"]["edge_states"] == {"e_err": "upstream_failed"}
-    assert steps["h"]["status"] == "upstream_failed"
-    assert steps["b"]["status"] == "upstream_failed"
-    run = await _run(client, run_id)
-    assert run["status"] == "failed"
-    assert run["pending_steps"] == 0

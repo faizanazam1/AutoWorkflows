@@ -6,6 +6,12 @@ between them with no connection held, and never touches the database or the cloc
 Order inside one Attempt: resolve Templates in the config, validate it into the Node's Config,
 store the resolved config as the Step's input (the raw config when resolution itself fails),
 then execute. A failure before execute completes the Step as a fatal Fail.
+
+Redaction (engine/redaction.py): the Attempt's Redactor registers each credential the executor
+fetches. The result is scrubbed before completion, so the Step's output, error and attempt
+message never hold a secret. The stored input was written before the fetch, so when a secret
+was registered and it appears in the input, the input is rewritten (fenced on the lease) before
+completion. The input can contain a secret only when the author typed the value into the config.
 """
 
 import asyncio
@@ -17,24 +23,30 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.domain.expression_data import build_expression_data
 from autoworkflows.domain.graph import Graph
+from autoworkflows.engine.credentials import EngineCredentials
 from autoworkflows.engine.logs import LogBuffer, flush_periodically
 from autoworkflows.engine.queue import ClaimedStep, begin_attempt
+from autoworkflows.engine.redaction import Redactor
 from autoworkflows.engine.transitions import complete_step
+from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions
 from autoworkflows.infra.templates import TemplateError, resolve_config
 from autoworkflows.nodes.registry import NodeRegistry
 from autoworkflows.nodes.sdk import (
     Complete,
+    CredentialsPort,
+    CredentialUnreadable,
     ExpressionFailed,
     Fail,
     HttpClientPort,
     LogSink,
+    MissingCredential,
     NodeResult,
     NodeType,
     StepContext,
@@ -84,26 +96,37 @@ async def load_step_inputs(conn: AsyncConnection, claimed: ClaimedStep) -> StepI
     # Every Node key appears, so a Step that did not run reads as {"output": null}.
     rows = (
         await conn.execute(
-            select(step_runs.c.node_key, step_runs.c.status, step_runs.c.output).where(
-                step_runs.c.run_id == claimed.run_id
-            )
+            select(
+                step_runs.c.node_key, step_runs.c.status, step_runs.c.output, step_runs.c.handled
+            ).where(step_runs.c.run_id == claimed.run_id)
         )
     ).all()
-    outputs = {key: output for key, status, output in rows if status == "succeeded"}
+    # A handled failure's output is its error object (ticket 21), so downstream Nodes can read it.
+    outputs = {
+        key: output
+        for key, status, output, handled in rows
+        if status == "succeeded" or (status == "failed" and handled)
+    }
     data = build_expression_data(
-        run.trigger_payload, outputs, [key for key, _status, _output in rows]
+        run.trigger_payload, outputs, [key for key, _status, _output, _handled in rows]
     )
     return StepInputs(raw_config=node.config, lineage_id=run.lineage_id, data=data)
 
 
 async def run_claimed_step(
     engine: AsyncEngine,
+    api_engine: AsyncEngine,
+    keyring: Keyring,
     registry: NodeRegistry,
     expressions: Expressions,
     http: HttpClientPort,
     claimed: ClaimedStep,
 ) -> None:
-    """Run one Step from its claim to its completion. Fenced-out Steps are dropped silently."""
+    """Run one Step from its claim to its completion. Fenced-out Steps are dropped silently.
+
+    `api_engine` (role aw_api) and `keyring` are for credentials: the executor reads them under
+    RLS and decrypts them (engine/credentials.py).
+    """
     async with engine.begin() as conn:
         inputs = await load_step_inputs(conn, claimed)
 
@@ -117,6 +140,7 @@ async def run_claimed_step(
         return
 
     claimed = replace(claimed, attempt=attempt)
+    redactor = Redactor()
     if isinstance(outcome, Fail):
         result: NodeResult = outcome
     else:
@@ -128,17 +152,63 @@ async def run_claimed_step(
             step_id=claimed.id,
             node_key=claimed.node_key,
             attempt=attempt,
+            redactor=redactor,
         )
+        credentials = EngineCredentials(api_engine, keyring, redactor, claimed.workspace_id)
         stop_flushing = asyncio.Event()
         flusher = asyncio.create_task(flush_periodically(engine, logs, stop_flushing))
         try:
-            result = await _execute(outcome, claimed, inputs, expressions, http, logs.add)
+            result = await _execute(
+                outcome, claimed, inputs, expressions, http, logs.add, credentials, redactor
+            )
         finally:
             stop_flushing.set()
             await flusher
             await logs.seal(engine)
+    if redactor.has_secrets:
+        scrubbed_input = redactor.scrub(stored_input)
+        if scrubbed_input != stored_input:
+            await _store_scrubbed_input(engine, claimed, scrubbed_input)
     async with engine.begin() as conn:
-        await complete_step(conn, claimed, result)
+        await complete_step(conn, claimed, _scrub_result(redactor, result))
+
+
+async def _store_scrubbed_input(
+    engine: AsyncEngine, claimed: ClaimedStep, scrubbed: dict[str, Any]
+) -> None:
+    """Rewrite the Step's stored input with its secrets scrubbed. Fenced on the lease, and it
+    takes the Run lock first, like every transaction that touches a Run and its Steps."""
+    async with engine.begin() as conn:
+        await conn.execute(select(runs.c.id).where(runs.c.id == claimed.run_id).with_for_update())
+        await conn.execute(
+            update(step_runs)
+            .where(
+                step_runs.c.id == claimed.id,
+                step_runs.c.lease_id == claimed.lease_id,
+                step_runs.c.status == "running",
+            )
+            .values(input=scrubbed)
+        )
+
+
+def _scrub_result(redactor: Redactor, result: NodeResult) -> NodeResult:
+    """The result with every registered secret removed from its text and JSON values."""
+    if not redactor.has_secrets:
+        return result
+    if isinstance(result, Fail):
+        return replace(
+            result,
+            error_class=redactor.scrub_text(result.error_class),
+            message=redactor.scrub_text(result.message),
+        )
+    if isinstance(result, Complete):
+        return replace(result, output=redactor.scrub(result.output))
+    # The only remaining NodeResult is Suspend: its state and children may hold data too.
+    return replace(
+        result,
+        state=redactor.scrub(result.state),
+        spawn_children=redactor.scrub(result.spawn_children),
+    )
 
 
 async def _prepare(
@@ -160,6 +230,7 @@ async def _prepare(
             inputs.data,
             expressions,
             expression_fields=node_cls.expression_fields,
+            literal_fields=node_cls.literal_fields,
         )
     except TemplateError as exc:
         return inputs.raw_config, Fail(exc.code, exc.message, retryable=False)
@@ -204,6 +275,8 @@ async def _execute(
     expressions: Expressions,
     http: HttpClientPort,
     log: LogSink,
+    credentials: CredentialsPort,
+    redactor: Redactor,
 ) -> NodeResult:
     ctx = StepContext(
         run_id=claimed.run_id,
@@ -218,16 +291,25 @@ async def _execute(
         http=http,
         evaluate_with=_evaluator_with(expressions),
         log=log,
+        credentials=credentials,
     )
     try:
         result = await ready.node_cls().execute(ctx, ready.config)
     except ExpressionFailed as exc:
         return Fail(exc.code, exc.message, retryable=False)
+    except MissingCredential:
+        return Fail("missing_credential", "the credential does not exist in this workspace", False)
+    except CredentialUnreadable:
+        return Fail("credential_unreadable", "the credential could not be decrypted", False)
     except Exception as exc:
-        # Retries arrive with ticket 22; until then an unexpected error fails the Step.
-        logger.exception("step %s raised", claimed.id)
-        return Fail("unexpected_error", str(exc), retryable=True)
+        # Retries arrive with ticket 22; until then an unexpected error fails the Step. The log
+        # line carries the type and the scrubbed message, not the traceback: the message of an
+        # exception can contain a secret the executor was handed.
+        message = redactor.scrub_text(str(exc))
+        logger.error("step %s raised %s: %s", claimed.id, type(exc).__name__, message)
+        return Fail("unexpected_error", message, retryable=True)
 
+    result = _scrub_result(redactor, result)
     if isinstance(result, Complete) and result.port not in ready.node_cls.ports:
         return Fail("invalid_port", f"node emitted port {result.port!r}, which it does not declare")
     if isinstance(result, Complete):

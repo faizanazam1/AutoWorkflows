@@ -24,6 +24,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://aw:aw@db:5432/autoworkflows
       AW_API_DB_PASSWORD: aw_api_dev
       AW_ENGINE_DB_PASSWORD: aw_engine_dev
+      # Development keyring only (public, in this repository). Never use it in production.
+      SECRET_KEYS: v1:REVWLU9OTFktYXV0b3dvcmtmbG93cy1rZXktdjEhISE=
       SPA_DIST_DIR: frontend/dist
       LOG_LEVEL: INFO
       PORT: "8000"

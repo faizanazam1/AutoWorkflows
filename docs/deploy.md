@@ -8,6 +8,8 @@ The image runs `alembic upgrade head` and then uvicorn on `$PORT`, with `AW_ROLE
 
 - Pick two strong random passwords, one for `AW_API_DB_PASSWORD` and one for `AW_ENGINE_DB_PASSWORD`. For example, run `openssl rand -base64 32` twice. The defaults in `Settings` (`aw_api_dev`, `aw_engine_dev`) are for local development only. Never deploy with them.
 - Keep the passwords in the platform's variable store. Do not commit them.
+- Create the credential keyring: `SECRET_KEYS`, a comma-separated list of `vN:<base64>` entries, each key 32 random bytes. For example, `echo "v1:$(openssl rand -base64 32)"`. The first entry encrypts new credentials, and every entry decrypts. There is no default: the app refuses to start when it is unset. Never reuse the development key from `.env.example`, which is public. The app also refuses to start if the keys cannot decrypt its canary row, and it refuses to start if `SECRET_KEYS` is malformed.
+- To rotate a key, add the new key as the first entry and keep the old one after it, so existing credentials still decrypt. Losing every key that encrypted stored credentials makes them unreadable.
 
 ## Railway (primary)
 
@@ -31,6 +33,7 @@ Open the app service's **Variables** tab and set:
 | `AW_ROLE` | `all` |
 | `AW_API_DB_PASSWORD` | Strong random value (see Before you start) |
 | `AW_ENGINE_DB_PASSWORD` | Strong random value, different from the one above |
+| `SECRET_KEYS` | Your own keyring (see Before you start). Never the development default |
 
 Railway injects `PORT`. The Dockerfile listens on it. Leave `PORT` unset.
 

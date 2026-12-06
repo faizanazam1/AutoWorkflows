@@ -8,6 +8,10 @@ Attempt ends, before the completion transaction.
 Limits, per Attempt: 200 lines are kept, each at most 2048 bytes (longer lines end with
 "…[truncated]"). The 201st line is replaced by one warning, "log limit reached (200 lines)", and
 later lines are dropped. So an Attempt has at most 201 log events.
+
+Redaction (engine/redaction.py) runs when a line is written, not when it is added, so a secret
+fetched after the line was logged is still scrubbed. The scrub comes before the truncation, so a
+cut cannot leave half a secret behind.
 """
 
 import asyncio
@@ -18,6 +22,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from autoworkflows.engine.redaction import Redactor
 from autoworkflows.nodes.sdk import LogLevel
 from autoworkflows.runs.events import NewEvent, append_events
 
@@ -28,6 +33,9 @@ MAX_LINE_BYTES = 2048
 FLUSH_INTERVAL_S = 0.25
 TRUNCATION_MARK = "…[truncated]"
 LIMIT_MESSAGE = f"log limit reached ({MAX_LINES_PER_ATTEMPT} lines)"
+# A raw line is cut to this many characters before it is kept, so a huge line cannot exhaust
+# memory. It is far longer than MAX_LINE_BYTES, so the redacted text is never cut short.
+MAX_RAW_CHARS = 64 * 1024
 
 _MARK_BYTES = len(TRUNCATION_MARK.encode("utf-8"))
 
@@ -58,13 +66,16 @@ class LogBuffer:
         step_id: uuid.UUID,
         node_key: str,
         attempt: int,
+        redactor: Redactor | None = None,
     ) -> None:
         self._run_id = run_id
         self._workspace_id = workspace_id
         self._step_id = step_id
         self._node_key = node_key
         self._attempt = attempt
-        self._pending: list[NewEvent] = []
+        self._redactor = redactor if redactor is not None else Redactor()
+        # Raw (message, level) pairs. They become events, scrubbed, at flush.
+        self._pending: list[tuple[str, str]] = []
         self._accepted = 0
         self._limit_reached = False
         self._sealed = False
@@ -82,12 +93,14 @@ class LogBuffer:
             return
         if self._accepted == MAX_LINES_PER_ATTEMPT:
             self._limit_reached = True
-            self._pending.append(self._event(LIMIT_MESSAGE, "warning"))
+            self._pending.append((LIMIT_MESSAGE, "warning"))
             return
         self._accepted += 1
-        self._pending.append(self._event(truncate_line(message), level))
+        self._pending.append((message[:MAX_RAW_CHARS], level))
 
-    def _event(self, message: str, level: str) -> NewEvent:
+    def _event(self, raw: str, level: str) -> NewEvent:
+        """The event for one raw line: NULs removed, secrets scrubbed, then truncated."""
+        message = truncate_line(self._redactor.scrub_text(raw.replace("\x00", "")))
         data: dict[str, Any] = {"level": level, "message": message}
         return NewEvent(
             "log",
@@ -102,12 +115,13 @@ class LogBuffer:
         async with self._flush_lock:
             if not self._pending:
                 return
-            events, self._pending = self._pending, []
+            pending, self._pending = self._pending, []
+            events = [self._event(raw, level) for raw, level in pending]
             try:
                 async with engine.begin() as conn:
                     await append_events(conn, self._run_id, self._workspace_id, events)
             except BaseException:
-                self._pending[:0] = events
+                self._pending[:0] = pending
                 raise
 
     async def seal(self, engine: AsyncEngine) -> None:

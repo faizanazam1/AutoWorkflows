@@ -147,6 +147,40 @@ async def _no_evaluate_with(expr: str, data: Any) -> Any:
     raise RuntimeError("this StepContext was built without an expression evaluator")
 
 
+@dataclass(frozen=True)
+class Credential:
+    """A decrypted credential. `kind` is one of the spec's kinds; `secret` holds the fields of
+    that kind (for example {token} for bearer). It is valid only inside the Attempt that asked."""
+
+    kind: str
+    secret: Mapping[str, str]
+
+
+class MissingCredential(Exception):
+    """No credential with that id in the Step's Workspace. The Step fails fatally with
+    `missing_credential`."""
+
+
+class CredentialUnreadable(Exception):
+    """The stored secret does not decrypt (a wrong key, or a row that was changed). The Step
+    fails fatally with `credential_unreadable`."""
+
+
+class CredentialsPort(Protocol):
+    """Reads credentials for the Step's Workspace, under RLS (ADR-0005). The engine decrypts
+    them and registers their values with the Attempt's redactor before returning them."""
+
+    async def get(self, credential_id: uuid.UUID) -> Credential: ...
+
+
+class _NoCredentials:
+    async def get(self, credential_id: uuid.UUID) -> Credential:
+        raise RuntimeError("this StepContext was built without a credentials port")
+
+
+_NO_CREDENTIALS: CredentialsPort = _NoCredentials()
+
+
 _NO_HTTP: HttpClientPort = _NoHttp()
 
 
@@ -178,6 +212,7 @@ class StepContext:
     log: LogSink = _discard_log
     http: HttpClientPort = _NO_HTTP
     evaluate_with: Callable[[str, Any], Awaitable[Any]] = _no_evaluate_with
+    credentials: CredentialsPort = _NO_CREDENTIALS
 
 
 class NodeType(ABC):
@@ -190,6 +225,13 @@ class NodeType(ABC):
     # JSON pointers (relative to config) of fields holding a raw JSONata Expression, such as a
     # Transform's "/expression". They are parsed and reference-checked, never scanned for {{ }}.
     expression_fields: ClassVar[tuple[str, ...]] = ()
+    # JSON pointers of config fields that are never Templates, so `{{ }}` in them stays literal
+    # (and then fails validation). A credential id is one: a Template could otherwise pick a
+    # credential from the trigger payload.
+    literal_fields: ClassVar[tuple[str, ...]] = ()
+    # JSON pointers of config fields that hold a credential id. The API scans the Workflows'
+    # graphs with these to show what uses a credential (spec story 86).
+    credential_fields: ClassVar[tuple[str, ...]] = ()
     # Expression fields evaluated against data the Node builds itself, not the Run's Steps:
     # pointer -> the root that data sits under. The HTTP Node's "/select" maps to "response",
     # so its references are checked against that root alone. Keys must also be in expression_fields.

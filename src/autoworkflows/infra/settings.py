@@ -2,10 +2,24 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
+
+from autoworkflows.domain.quotas import Quotas
+
+
+def _quota(default: int) -> Any:
+    """A quota field: a positive int, at most 10x its default. There is no unlimited value
+    (ADR-0010), so an out-of-range env var fails at startup. Env name: AW_QUOTA_<FIELD>."""
+    return Field(default=default, ge=1, le=10 * default)
+
+
+# The development keyring. It is public (it is in this repository), so it must never protect real
+# credentials. It is not a default: docker-compose, .env.example and the tests set it explicitly.
+DEV_SECRET_KEYS = "v1:REVWLU9OTFktYXV0b3dvcmtmbG93cy1rZXktdjEhISE="
 
 
 class Settings(BaseSettings):
@@ -32,6 +46,38 @@ class Settings(BaseSettings):
     sse_ping_s: float = 15.0
     sse_max_stream_s: float = 240.0
     sse_max_streams_per_workspace: int = 5
+    # Credential encryption keyring: "vN:<base64 32 bytes>,...". The first key encrypts, all keys
+    # decrypt (infra/crypto.py). No default: an unset SECRET_KEYS fails startup, so a deploy can
+    # never silently encrypt with the public development key (docs/deploy.md).
+    secret_keys: str = ""
+    # Per-Workspace quotas (spec "Outbound integrations and protection"). Stored here; each is
+    # enforced by the ticket that owns its resource, except those in quotas() below.
+    aw_quota_workflows: int = _quota(10)
+    aw_quota_nodes_per_workflow: int = _quota(30)
+    aw_quota_runs_per_day: int = _quota(200)
+    aw_quota_steps_per_day: int = _quota(2000)
+    aw_quota_http_per_min: int = _quota(30)
+    aw_quota_emails_per_day: int = _quota(10)
+    aw_quota_discord_per_min: int = _quota(20)
+    aw_quota_webhook_per_min: int = _quota(60)
+    aw_quota_loop_items: int = _quota(100)
+    aw_quota_min_schedule_interval_s: int = _quota(300)
+    aw_quota_max_run_timeout_s: int = _quota(604800)
+
+    def quotas(self) -> Quotas:
+        return Quotas(
+            workflows=self.aw_quota_workflows,
+            nodes_per_workflow=self.aw_quota_nodes_per_workflow,
+            runs_per_day=self.aw_quota_runs_per_day,
+            steps_per_day=self.aw_quota_steps_per_day,
+            http_per_min=self.aw_quota_http_per_min,
+            emails_per_day=self.aw_quota_emails_per_day,
+            discord_per_min=self.aw_quota_discord_per_min,
+            webhook_per_min=self.aw_quota_webhook_per_min,
+            loop_items=self.aw_quota_loop_items,
+            min_schedule_interval_s=self.aw_quota_min_schedule_interval_s,
+            max_run_timeout_s=self.aw_quota_max_run_timeout_s,
+        )
 
     @property
     def api_database_url(self) -> str:

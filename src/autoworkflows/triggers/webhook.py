@@ -30,10 +30,12 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.schema import runs, triggers, workflows
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
 from autoworkflows.runs import RunCreationError, create_run
+from autoworkflows.runs.quotas import QuotaExceeded
 
 WEBHOOK_BODY_LIMIT = 1024 * 1024
 MAX_IDEMPOTENCY_KEY_LENGTH = 200
@@ -57,13 +59,29 @@ class WebhookConfig(BaseModel):
 
 
 class WebhookError(Exception):
-    """An intake refusal. The API layer maps it to a problem response with the same code."""
+    """An intake refusal. The API layer maps it to a problem response with the same code.
 
-    def __init__(self, status: int, code: str, title: str) -> None:
+    `detail`, `headers` and `extra` carry the members of a problem response that need them
+    (a quota refusal's `quota`, `limit`, `resets_at` and `Retry-After`).
+    """
+
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        title: str,
+        *,
+        detail: str | None = None,
+        headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
         super().__init__(f"{status} {code}: {title}")
         self.status = status
         self.code = code
         self.title = title
+        self.detail = detail
+        self.headers = headers
+        self.extra = extra or {}
 
 
 @dataclass(frozen=True)
@@ -262,6 +280,7 @@ def _repeat(existing: RowMapping, body_hash: str) -> WebhookResult:
 async def accept_webhook(
     engine: AsyncEngine,
     catalog: NodeCatalog,
+    quotas: Quotas,
     *,
     token: str,
     method: str,
@@ -306,6 +325,7 @@ async def accept_webhook(
                     trigger_kind="webhook",
                     trigger_payload=payload,
                     catalog=catalog,
+                    quotas=quotas,
                     idempotency_key=key,
                 )
                 await conn.execute(
@@ -313,6 +333,15 @@ async def accept_webhook(
                 )
         except RunCreationError as exc:
             raise WebhookError(410, "workflow_unavailable", exc.message) from exc
+        except QuotaExceeded as exc:
+            raise WebhookError(
+                429,
+                "quota_exceeded",
+                exc.title(),
+                detail=exc.detail(),
+                headers=exc.headers() or None,
+                extra=exc.body(),
+            ) from exc
         except IntegrityError:
             # Only the idempotency key can collide with a fresh id, so a violation is a repeat.
             if key is None:

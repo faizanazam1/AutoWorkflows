@@ -16,12 +16,14 @@ from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import (
     api_keys,
     audit_log,
+    credentials,
     memberships,
     run_events,
     runs,
     step_attempts,
     step_runs,
     triggers,
+    usage_counters,
     users,
     workflow_versions,
     workflows,
@@ -36,6 +38,7 @@ TENANT_TABLE_ALLOWLIST: dict[str, str] = {
     "sessions": "global login sessions: a token hash and the Workspace the session acts in",
     "email_tokens": "global single-use email links: hold only a token hash, no tenant data",
     "login_attempts": "global failed-login log for throttling: IP and email, no tenant data",
+    "crypto_canary": "global encryption canary: one ciphertext that checks the keyring at startup",
 }
 
 RowFactory = Callable[[AsyncConnection, uuid.UUID], Awaitable[None]]
@@ -227,6 +230,19 @@ async def _trigger_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
     )
 
 
+async def _usage_counter_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    await conn.execute(
+        insert(usage_counters).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            metric="runs",
+            window_start=text("date_trunc('day', app_now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"),
+            count=0,
+        )
+    )
+
+
 async def _run_event_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
     run_id, _step_id = await _run_chain(conn, workspace_id)
     await conn.execute(
@@ -241,7 +257,24 @@ async def _run_event_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None
     )
 
 
+async def _credential_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    # Placeholder ciphertext: the catalog guard only checks shape, not decryption.
+    await conn.execute(
+        insert(credentials).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            name=f"cred-{secrets.token_hex(4)}",
+            kind="bearer",
+            key_version="v1",
+            nonce=secrets.token_bytes(12),
+            ciphertext=secrets.token_bytes(48),
+        )
+    )
+
+
 TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
+    "credentials": _credential_row,
     "memberships": _membership_row,
     "audit_log": _audit_log_row,
     "workflows": _workflow_row,
@@ -252,4 +285,5 @@ TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "step_attempts": _step_attempt_row,
     "triggers": _trigger_row,
     "run_events": _run_event_row,
+    "usage_counters": _usage_counter_row,
 }

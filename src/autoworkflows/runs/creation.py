@@ -12,10 +12,19 @@ from typing import Any, Literal
 from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog, validate_graph
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions, workflows
 from autoworkflows.runs.events import append_events, run_status_event, step_status_event
+from autoworkflows.runs.quotas import (
+    RUNS_METRIC,
+    STEPS_METRIC,
+    QuotaExceeded,
+    bump_daily,
+    daily_count,
+    next_daily_reset,
+)
 
 RunCreationCode = Literal["not_found", "workflow_archived", "not_published", "graph_invalid"]
 
@@ -43,6 +52,7 @@ async def create_run(
     trigger_kind: str,
     trigger_payload: dict[str, Any],
     catalog: NodeCatalog,
+    quotas: Quotas,
     idempotency_key: str | None = None,
     version_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
@@ -50,6 +60,11 @@ async def create_run(
 
     The Workflow row is locked FOR SHARE, so an archive cannot land between the check and the
     insert. Manual Runs do not check `enabled`: it pauses automatic Triggers only.
+
+    Daily quotas (raise QuotaExceeded, which rolls back with the caller's transaction): once
+    today's Steps reach the limit, no new Run starts, whatever its kind. A Child Run counts
+    Steps only, so it skips the Runs-per-day increment. The Run increment is taken here, in
+    the same transaction as the Run row, so a refused Run leaves no count behind.
     """
     wf = (
         await conn.execute(
@@ -90,6 +105,25 @@ async def create_run(
             "The workflow version is invalid",
             [error.to_dict() for error in errors],
         )
+
+    if await daily_count(conn, workspace_id, STEPS_METRIC) >= quotas.steps_per_day:
+        reset = await next_daily_reset(conn)
+        raise QuotaExceeded(
+            "steps_per_day",
+            quotas.steps_per_day,
+            resets_at=reset.resets_at,
+            retry_after_s=reset.retry_after_s,
+        )
+    if trigger_kind != "child":
+        runs_today = await bump_daily(conn, workspace_id, RUNS_METRIC, 1)
+        if runs_today > quotas.runs_per_day:
+            reset = await next_daily_reset(conn)
+            raise QuotaExceeded(
+                "runs_per_day",
+                quotas.runs_per_day,
+                resets_at=reset.resets_at,
+                retry_after_s=reset.retry_after_s,
+            )
 
     # The database owns the clock (ADR-0008). One statement gives both instants so they agree.
     clock = (

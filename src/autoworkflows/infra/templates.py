@@ -7,6 +7,8 @@ Rules:
   which names the field path.
 - Fields listed in `expression_fields` hold a raw JSONata Expression. The Node evaluates them
   itself, so they are returned unchanged here.
+- Fields listed in `literal_fields` are never Templates: they are returned unchanged, so a `{{ }}`
+  in them stays literal (a credential id is one, so a Template cannot pick a credential).
 - Each field is resolved once per call.
 
 Errors raised here are TemplateError, always carrying the JSON pointer of the field.
@@ -38,10 +40,13 @@ async def resolve_config(
     data: dict[str, Any],
     expressions: Expressions,
     expression_fields: tuple[str, ...] = (),
+    literal_fields: tuple[str, ...] = (),
 ) -> Any:
     """Return a resolved copy of config. `data` is the expression input built by
     domain.expression_data.build_expression_data."""
-    return await _resolve(config, "", data, expressions, frozenset(expression_fields))
+    return await _resolve(
+        config, "", data, expressions, frozenset(expression_fields), frozenset(literal_fields)
+    )
 
 
 async def _resolve(
@@ -50,20 +55,25 @@ async def _resolve(
     data: dict[str, Any],
     expressions: Expressions,
     expression_fields: frozenset[str],
+    literal_fields: frozenset[str],
 ) -> Any:
+    if path in literal_fields:
+        return value
     if isinstance(value, dict):
         resolved: dict[str, Any] = {}
         for key, child in value.items():
             child_path = f"{path}/{escape_pointer_part(key)}"
             resolved[str(key)] = await _resolve(
-                child, child_path, data, expressions, expression_fields
+                child, child_path, data, expressions, expression_fields, literal_fields
             )
         return resolved
     if isinstance(value, list):
         items: list[Any] = []
         for index, child in enumerate(value):
             items.append(
-                await _resolve(child, f"{path}/{index}", data, expressions, expression_fields)
+                await _resolve(
+                    child, f"{path}/{index}", data, expressions, expression_fields, literal_fields
+                )
             )
         return items
     if isinstance(value, str) and "{{" in value and path not in expression_fields:

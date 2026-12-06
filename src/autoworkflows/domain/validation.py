@@ -6,7 +6,7 @@ Edge at fault. It is pure: the Node catalog is passed in, and nothing touches I/
 Rules implemented here:
   shape      pydantic shape errors                                    -> invalid_shape
   9          JSON size <= 512 KB                                      -> graph_too_large
-  1          1..100 Nodes                                             -> node_count
+  1          1..100 Nodes (and at most the Workspace's Node quota)    -> node_count, node_quota
   2          key pattern and uniqueness                               -> invalid_key, duplicate_key
   3          known (type, type_version) and valid config              -> unknown_node_type,
                                                                        invalid_config
@@ -98,12 +98,14 @@ def validate_graph(
     *,
     raw_size_bytes: int,
     analyzer: ExpressionAnalyzer | None = None,
+    node_quota: int = MAX_NODES,
 ) -> tuple[Graph | None, list[GraphError]]:
     """Validate a submitted graph. Returns (graph, errors).
 
     The graph is returned only when there are no errors. An unparseable graph returns None
     with its shape errors, and no semantic rule runs on it. Rule 7 runs only when an analyzer
-    is given, because reference extraction needs the expression language.
+    is given, because reference extraction needs the expression language. `node_quota` is the
+    Workspace's Nodes-per-Workflow limit (spec quota table); it never raises the rule 1 cap.
     """
     errors: list[GraphError] = []
     if raw_size_bytes > MAX_GRAPH_BYTES:
@@ -121,7 +123,7 @@ def validate_graph(
         errors.extend(_shape_errors(raw, exc))
         return None, errors
 
-    errors.extend(_check_node_count(graph))
+    errors.extend(_check_node_count(graph, node_quota))
     keys, key_errors = _check_keys(graph)
     errors.extend(key_errors)
     infos, config_errors = _check_node_types_and_configs(graph, catalog)
@@ -190,17 +192,25 @@ def _shape_errors(raw: object, exc: ValidationError) -> list[GraphError]:
 # ---- rules 1, 2, 3 ---------------------------------------------------------------------
 
 
-def _check_node_count(graph: Graph) -> list[GraphError]:
+def _check_node_count(graph: Graph, node_quota: int) -> list[GraphError]:
     count = len(graph.nodes)
-    if MIN_NODES <= count <= MAX_NODES:
-        return []
-    return [
-        GraphError(
-            path="/nodes",
-            code="node_count",
-            message=f"A graph needs {MIN_NODES}-{MAX_NODES} nodes; it has {count}",
-        )
-    ]
+    if not MIN_NODES <= count <= MAX_NODES:
+        return [
+            GraphError(
+                path="/nodes",
+                code="node_count",
+                message=f"A graph needs {MIN_NODES}-{MAX_NODES} nodes; it has {count}",
+            )
+        ]
+    if count > node_quota:
+        return [
+            GraphError(
+                path="/nodes",
+                code="node_quota",
+                message=f"This Workspace allows {node_quota} nodes per workflow; it has {count}",
+            )
+        ]
+    return []
 
 
 def _check_keys(graph: Graph) -> tuple[set[str], list[GraphError]]:

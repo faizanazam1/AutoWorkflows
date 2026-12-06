@@ -4,8 +4,8 @@
 
 **Blocked by:** 19 (Edge states and trigger rules)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] A failure with the `error` port connected emits `{error_class, message, attempt}` on `error`; the Step is `failed` but handled, and the Run can still succeed
-- [ ] Without an Error edge, the failure is Unhandled: downstream Steps become Upstream failed and the Run fails
-- [ ] The Dead-letter queue API lists Unhandled failures in failed Runs that haven't been replayed
+- [x] A failure with the `error` port connected emits `{error_class, message, attempt}` on `error`; the Step is `failed` but handled, and the Run can still succeed
+- [x] Without an Error edge, the failure is Unhandled: downstream Steps become Upstream failed and the Run fails
+- [x] The Dead-letter queue API lists Unhandled failures in failed Runs that haven't been replayed

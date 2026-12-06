@@ -53,10 +53,13 @@ def step_status_event(
     status: str,
     attempt: int | None = None,
     error_class: str | None = None,
+    handled: bool | None = None,
 ) -> NewEvent:
     data: dict[str, Any] = {"status": status}
     if error_class is not None:
         data["error_class"] = error_class
+    if handled is not None:
+        data["handled"] = handled
     return NewEvent("step_status", data, step_id=step_id, node_key=node_key, attempt=attempt)
 
 

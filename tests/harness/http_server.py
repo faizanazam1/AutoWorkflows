@@ -98,6 +98,7 @@ class ScriptedHttpServer:
         self.port = 0
         self._queues: dict[str, list[Reply]] = {}
         self._requests: list[RecordedRequest] = []
+        self._echo: set[str] = set()
         self._server: asyncio.Server | None = None
         self._connections: set[asyncio.Task[None]] = set()
 
@@ -119,6 +120,11 @@ class ScriptedHttpServer:
         if not replies:
             raise ValueError("script needs at least one reply")
         self._queues[path] = list(replies)
+
+    def echo(self, path: str) -> None:
+        """Answer every request to `path` with a JSON body of its method, target and headers
+        (lowercased names), so a test sees exactly what the client sent."""
+        self._echo.add(path)
 
     def requests(self, path: str | None = None) -> list[RecordedRequest]:
         """Recorded requests in arrival order. `path` matches the path without the query."""
@@ -171,7 +177,10 @@ class ScriptedHttpServer:
             RecordedRequest(method=method, target=target, headers=headers, body=body)
         )
 
-        reply = self._next_reply(target)
+        if urlsplit(target).path in self._echo:
+            reply = Reply.json({"method": method, "target": target, "headers": headers})
+        else:
+            reply = self._next_reply(target)
         if reply.delay_s:
             await asyncio.sleep(reply.delay_s)
         if reply.drop_connection:

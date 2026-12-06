@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs
 from autoworkflows.runs.events import append_events, step_status_event
+from autoworkflows.runs.quotas import STEPS_METRIC, bump_daily
 
 _CLAIM_SQL = text(
     """
@@ -115,6 +116,10 @@ async def begin_attempt(
     ).scalar_one_or_none()
     if attempt is None:
         return None
+    if attempt == 1:
+        # A Step counts once against steps_per_day, however many Attempts it takes. The count
+        # is informational here: a Step that is already queued or running is never blocked.
+        await bump_daily(conn, claimed.workspace_id, STEPS_METRIC, 1)
     await conn.execute(
         insert(step_attempts).values(
             id=new_id(),

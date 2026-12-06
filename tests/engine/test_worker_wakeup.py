@@ -10,7 +10,9 @@ import time
 from httpx import AsyncClient
 
 from autoworkflows.engine.worker import Worker
+from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.settings import DEV_SECRET_KEYS
 from autoworkflows.nodes.registry import NodeRegistry
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import TestDatabase
@@ -31,7 +33,14 @@ async def test_a_new_run_wakes_a_listening_worker_well_before_the_fallback_poll(
         graph([node("a", output=1), node("b", output=2)], [edge("e", "a", "b")]),
     )
 
-    worker = Worker(db.engine_engine, node_registry, expressions, worker_id="wakeup")
+    worker = Worker(
+        db.engine_engine,
+        db.api_engine,
+        node_registry,
+        expressions,
+        Keyring.parse(DEV_SECRET_KEYS),
+        worker_id="wakeup",
+    )
     stop = asyncio.Event()
     task = asyncio.create_task(worker.run_forever(stop))
     try:

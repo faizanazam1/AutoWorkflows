@@ -12,19 +12,22 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 
 from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
-from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.problems import ProblemError, quota_problem
+from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import validate_graph
 from autoworkflows.infra.expression_references import JsonataReferences
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import APP_NOW, workflows
+from autoworkflows.infra.schema import APP_NOW, workflows, workspaces
+from autoworkflows.infra.settings import Settings
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import NodeRegistry, RegistryCatalog
+from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["workflows"])
 
@@ -83,6 +86,11 @@ def _draft_size(draft: Any) -> int:
     return len(json.dumps(draft, separators=(",", ":")).encode("utf-8"))
 
 
+def _quotas(request: Request) -> Quotas:
+    settings: Settings = request.app.state.settings
+    return settings.quotas()
+
+
 def _validate_draft(request: Request, draft: Any) -> None:
     registry: NodeRegistry = request.app.state.node_registry
     expressions: Expressions = request.app.state.expressions
@@ -91,6 +99,7 @@ def _validate_draft(request: Request, draft: Any) -> None:
         RegistryCatalog(registry),
         raw_size_bytes=_draft_size(draft),
         analyzer=JsonataReferences(expressions),
+        node_quota=_quotas(request).nodes_per_workflow,
     )
     if errors:
         raise ProblemError(
@@ -168,6 +177,7 @@ async def create_workflow(
     else:
         draft = _default_draft()
 
+    limit = _quotas(request).workflows
     stmt = (
         insert(workflows)
         .values(
@@ -179,6 +189,17 @@ async def create_workflow(
         .returning(*_COLUMNS)
     )
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        # Lock the Workspace row so two creates cannot both see a free slot.
+        await conn.execute(
+            select(workspaces.c.id).where(workspaces.c.id == ctx.workspace_id).with_for_update()
+        )
+        live = (
+            await conn.execute(
+                select(func.count()).select_from(workflows).where(workflows.c.archived_at.is_(None))
+            )
+        ).scalar_one()
+        if live >= limit:
+            raise quota_problem(QuotaExceeded("workflows", limit))
         row = (await conn.execute(stmt)).mappings().one()
     return dict(row)
 

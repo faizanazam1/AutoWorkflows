@@ -26,10 +26,12 @@ async def receive_webhook(
     engine: EngineDep,
 ) -> dict[str, Any]:
     catalog = RegistryCatalog(request.app.state.node_registry)
+    quotas = request.app.state.settings.quotas()
     try:
         result = await accept_webhook(
             engine,
             catalog,
+            quotas,
             token=token,
             method=request.method,
             headers=request.headers,
@@ -37,6 +39,13 @@ async def receive_webhook(
             stream=request.stream(),
         )
     except WebhookError as exc:
-        raise ProblemError(exc.status, exc.code, exc.title) from exc
+        raise ProblemError(
+            exc.status,
+            exc.code,
+            exc.title,
+            exc.detail,
+            headers=exc.headers,
+            **exc.extra,
+        ) from exc
     response.status_code = 202 if result.created else 200
     return {"run_id": result.run_id}
