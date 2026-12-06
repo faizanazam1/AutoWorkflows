@@ -13,6 +13,8 @@ export type AccountWorkspace = Account["workspace"];
 export type ResetRequestResult = Schemas["ResetRequestOut"];
 /** One registered Node type, from GET /node-types. */
 export type NodeTypeInfo = Schemas["NodeTypeOut"];
+/** A Body Workflow whose active version is not the one pinned here, from GET /body-updates. */
+export type BodyUpdate = Schemas["BodyUpdate"];
 
 /**
  * A Draft's Node, as stored in the graph JSON (domain/graph.py NodeSpec). `ui` is the editor's
@@ -159,4 +161,46 @@ export interface DeadLetterItem {
   attempt: number;
   failed_at: string | null;
   run_created_at: string;
+}
+
+export type ApprovalStatus = "pending" | "approved" | "rejected" | "timed_out";
+
+/** One approval in the list (api/routes/approvals.py). `message` is the rendered text, or null. */
+export interface ApprovalItem {
+  id: string;
+  run_id: string;
+  step_id: string;
+  node_key: string;
+  workflow_id: string;
+  workflow_name: string;
+  message: string | null;
+  status: ApprovalStatus;
+  comment: string | null;
+  decided_by: string | null;
+  decided_at: string | null;
+  created_at: string;
+}
+
+/** What the decision endpoint answers (api/routes/approvals.py). */
+export interface ApprovalDecisionResult {
+  decision: "approved" | "rejected";
+  comment: string | null;
+  decided_by: string | null;
+  decided_at: string;
+}
+
+/**
+ * A published Workflow Version, as the versions list returns it (api/routes/workflow_versions.py).
+ * `created_by_email` is null for a guest and for a user who no longer exists.
+ */
+export interface WorkflowVersion {
+  id: string;
+  workflow_id: string;
+  version_no: number;
+  kind: "published";
+  content_hash: string;
+  created_at: string;
+  created_by: string | null;
+  created_by_email: string | null;
+  is_active: boolean;
 }

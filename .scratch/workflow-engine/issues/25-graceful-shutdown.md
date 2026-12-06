@@ -4,8 +4,14 @@
 
 **Blocked by:** 24 (Leases, recovery and the crash-fault suite)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] After SIGTERM no new Steps are claimed
-- [ ] Steps that finish within 25 s commit normally
-- [ ] Steps still running at 25 s are recovered by another worker after their lease expires, and a seam B test proves it
+- [x] After SIGTERM no new Steps are claimed
+- [x] Steps that finish within 25 s commit normally
+- [x] Steps still running at 25 s are recovered by another worker after their lease expires, and a seam B test proves it
+
+## Comments
+
+- Lead: `shutdown_grace_s` (default 25) in Settings. At the deadline in-flight Step and Job tasks are cancelled with no write; their leases lapse and another worker recovers them (seam B: `tests/faults/test_graceful_shutdown.py`).
+- Lead: uvicorn runs lifespan shutdown only after its HTTP connections close, and SSE streams can stay open for minutes. `infra/shutdown.py` chains a handler in front of uvicorn's so SIGTERM sets `stop` at once (role `all`).
+- The host's SIGTERM-to-SIGKILL gap must exceed the grace (docs/deploy.md).

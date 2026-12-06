@@ -535,6 +535,7 @@ def _check_suspend(result: Suspend) -> NodeResult:
             or not all(_is_child_spec(child) for child in children)
             or result.wake_at_s is not None
             or result.resume_token
+            or result.approval is not None
         ):
             return Fail(
                 "invalid_suspend",
@@ -542,10 +543,17 @@ def _check_suspend(result: Suspend) -> NodeResult:
                 retryable=False,
             )
         return result
-    if result.wake_at_s is None and not result.resume_token:
+    if result.approval is not None and result.resume_token:
+        # An approval is decided through the API, so it has no resume URL (ticket 50).
         return Fail(
             "invalid_suspend",
-            "a Suspend needs a wake time or a resume token",
+            "a Suspend for an approval takes no resume token",
+            retryable=False,
+        )
+    if result.wake_at_s is None and not result.resume_token and result.approval is None:
+        return Fail(
+            "invalid_suspend",
+            "a Suspend needs a wake time, a resume token or an approval",
             retryable=False,
         )
     if result.wake_at_s is None:

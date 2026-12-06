@@ -89,10 +89,11 @@ class ClaimedJob:
 
 @dataclass(frozen=True)
 class JobContext:
-    """What a Job handler may use. `renew` extends the lease between units of work, and raises
-    LostLease when the lease has gone (so a long Job stops instead of running beside its
-    successor)."""
+    """What a Job handler may use. `payload` is the Job's own payload. `renew` extends the lease
+    between units of work, and raises LostLease when the lease has gone (so a long Job stops
+    instead of running beside its successor)."""
 
+    payload: dict[str, Any]
     engine: AsyncEngine
     space: SpaceGuard
     batch_size: int

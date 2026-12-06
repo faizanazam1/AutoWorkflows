@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import (
     api_keys,
+    approvals,
     audit_log,
     credentials,
     memberships,
@@ -305,6 +306,25 @@ async def _rate_limit_bucket_row(conn: AsyncConnection, workspace_id: uuid.UUID)
     )
 
 
+async def _approval_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    run_id, step_id = await _run_chain(conn, workspace_id)
+    workflow_id = (
+        await conn.execute(select(runs.c.workflow_id).where(runs.c.id == run_id))
+    ).scalar_one()
+    await conn.execute(
+        insert(approvals).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            run_id=run_id,
+            step_id=step_id,
+            node_key="gate",
+            workflow_id=workflow_id,
+            message="Test approval",
+            status="pending",
+        )
+    )
+
+
 TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "rate_limit_buckets": _rate_limit_bucket_row,
     "side_effects": _side_effect_row,
@@ -320,4 +340,5 @@ TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "triggers": _trigger_row,
     "run_events": _run_event_row,
     "usage_counters": _usage_counter_row,
+    "approvals": _approval_row,
 }

@@ -24,3 +24,9 @@ def test_baseline_is_the_only_head() -> None:
 def test_upgrade_head_runs_cleanly(db: TestDatabase) -> None:
     # The clone is already migrated from the template; running again must be a clean no-op.
     command.upgrade(_config(db.owner_url), "head")
+
+
+def test_the_approvals_migration_downgrades_and_upgrades_again(db: TestDatabase) -> None:
+    # 0031 drops the approvals table on the way down; the head is restored on the way up.
+    command.downgrade(_config(db.owner_url), "0030_cron_triggers")
+    command.upgrade(_config(db.owner_url), "head")

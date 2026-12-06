@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from autoworkflows.api.csrf import CsrfHeaderMiddleware
 from autoworkflows.api.problems import install_problem_handlers
 from autoworkflows.api.routes.api_keys import router as api_keys_router
+from autoworkflows.api.routes.approvals import router as approvals_router
 from autoworkflows.api.routes.audit import router as audit_router
 from autoworkflows.api.routes.auth import router as auth_router
 from autoworkflows.api.routes.credentials import router as credentials_router
@@ -109,6 +110,7 @@ def create_app(
     app.include_router(dead_letter_router, prefix="/api/v1")
     app.include_router(run_events_router, prefix="/api/v1")
     app.include_router(triggers_router, prefix="/api/v1")
+    app.include_router(approvals_router, prefix="/api/v1")
     # Webhook intake. Outside /api, so the CSRF header rule does not apply to it.
     app.include_router(hooks_router, prefix="/hooks")
     # Registered last: its catch-all GET must not shadow the API routes above.

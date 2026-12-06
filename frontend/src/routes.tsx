@@ -2,6 +2,7 @@ import { Navigate, type RouteObject } from "react-router";
 import { RequireAccount } from "./app/RequireAccount";
 import { Root } from "./app/Root";
 import { Shell } from "./app/Shell";
+import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { DeadLetterPage } from "./pages/DeadLetterPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
@@ -12,6 +13,7 @@ import { SignupPage } from "./pages/SignupPage";
 import { VerifyEmailPage } from "./pages/VerifyEmailPage";
 import { WorkflowEditorPage } from "./pages/WorkflowEditorPage";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
+import { WorkflowVersionsPage } from "./pages/WorkflowVersionsPage";
 
 export const routes: RouteObject[] = [
   {
@@ -29,9 +31,14 @@ export const routes: RouteObject[] = [
             children: [
               { path: "/workflows", element: <WorkflowsPage /> },
               { path: "/workflows/:id/edit", element: <WorkflowEditorPage /> },
+              {
+                path: "/workflows/:id/versions",
+                element: <WorkflowVersionsPage />,
+              },
               { path: "/runs", element: <RunsPage /> },
               { path: "/runs/:runId", element: <RunPage /> },
               { path: "/dead-letter", element: <DeadLetterPage /> },
+              { path: "/approvals", element: <ApprovalsPage /> },
               {
                 path: "/credentials",
                 element: <PlaceholderPage title="Credentials" />,

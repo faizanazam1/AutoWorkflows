@@ -487,3 +487,40 @@ function event(
     created_at: "2026-12-06T00:00:01Z",
   };
 }
+
+describe("the Run view: approvals", () => {
+  it("links a waiting approval Step to the approvals page, and no other waiting Step", async () => {
+    current = {
+      run: run(),
+      steps: [
+        step({
+          id: "s1",
+          node_key: "gate",
+          node_type: "approval",
+          status: "waiting",
+        }),
+        step({
+          id: "s2",
+          node_key: "pause",
+          node_type: "delay",
+          status: "waiting",
+        }),
+      ],
+    };
+    stubRun();
+    renderAt("/runs/r1");
+    await screen.findByRole("list", { name: "Steps" });
+
+    const gate = stepItem("gate");
+    expect(
+      within(gate)
+        .getByRole("link", { name: "Review the pending approval" })
+        .getAttribute("href"),
+    ).toBe("/approvals");
+    expect(
+      within(stepItem("pause")).queryByRole("link", {
+        name: "Review the pending approval",
+      }),
+    ).toBeNull();
+  });
+});

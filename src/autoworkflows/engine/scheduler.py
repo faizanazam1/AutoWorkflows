@@ -1,4 +1,5 @@
-"""The scheduler loop's tick: Run timeouts (ticket 27, ADR-0004, engine-design.md "Run timeouts").
+"""The scheduler loop's tick: Run timeouts (ticket 27, ADR-0004, engine-design.md "Run timeouts"),
+and cron Triggers (ticket 36, triggers/cron.py).
 
 Every worker process runs this every second. There is no singleton and no advisory lock: two
 loops may run at once, and they stay out of each other's way with row locks.
@@ -28,6 +29,7 @@ from autoworkflows.infra.schema import APP_NOW, runs
 from autoworkflows.runs.end import end_run
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext, fire_error_workflow
 from autoworkflows.runs.events import append_events
+from autoworkflows.triggers import cron
 
 logger = logging.getLogger("autoworkflows.engine.scheduler")
 
@@ -50,12 +52,22 @@ async def scheduler_tick(
     error_workflow: ErrorWorkflowContext,
     max_runs: int = MAX_RUNS_PER_TICK,
 ) -> int:
-    """End up to `max_runs` overdue Runs, one transaction each. Returns how many were ended."""
+    """End up to `max_runs` overdue Runs, one transaction each, then fire the due cron Triggers
+    (ticket 36). Returns how many Runs were ended; cron fires are not counted."""
     ended = 0
     for _ in range(max_runs):
         if not await _end_next_overdue(engine, error_workflow=error_workflow):
             break
         ended += 1
+    # Cron fires need the same Run-creation dependencies as the error Workflow's Run.
+    await cron.cron_tick(
+        engine,
+        cron.CronContext(
+            catalog=error_workflow.catalog,
+            quotas=error_workflow.quotas,
+            space=error_workflow.space,
+        ),
+    )
     return ended
 
 

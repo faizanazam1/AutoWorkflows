@@ -17,7 +17,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.domain.quotas import Quotas
-from autoworkflows.engine import reencrypt, scheduler
+from autoworkflows.engine import cancel_run, reencrypt, scheduler
 from autoworkflows.engine.email import EmailService
 from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S
 from autoworkflows.engine.jobs import (
@@ -55,6 +55,7 @@ MIN_SLEEP_S = 0.01
 _JOB_HANDLERS: dict[str, Callable[[JobContext], Awaitable[None]]] = {
     "prune": prune,
     reencrypt.KIND: reencrypt.reencrypt_credentials,
+    cancel_run.KIND: cancel_run.cancel_child_run,
 }
 # Only used when a caller builds a Worker without settings (tests of the Worker alone).
 _UNUSED_DATABASE_URL = "postgresql+asyncpg://unused/unused"
@@ -241,9 +242,29 @@ class Worker:
                 in_flight.difference_update(done)
         finally:
             stop_wait.cancel()
-            # Let Steps already executing finish and commit their results.
-            if in_flight:
-                await asyncio.gather(*in_flight, return_exceptions=True)
+            await self._drain(in_flight)
+
+    async def _drain(self, in_flight: set[asyncio.Task[None]]) -> None:
+        """Wait up to `shutdown_grace_s` for the Steps and Jobs in flight, so those that finish
+        commit their results. The ones still running at the deadline are abandoned: cancelled
+        with no completion written. Their heartbeat stops with them, so the lease lapses and
+        another worker recovers the Step (ticket 25, engine-design.md "Leases")."""
+        if not in_flight:
+            return
+        try:
+            await asyncio.wait(in_flight, timeout=self._settings.shutdown_grace_s)
+        finally:
+            abandoned = [task for task in in_flight if not task.done()]
+            for task in abandoned:
+                task.cancel()
+            if abandoned:
+                logger.warning(
+                    "worker %s abandoned %d running step(s) at the shutdown deadline; "
+                    "their leases will lapse",
+                    self._worker_id,
+                    len(abandoned),
+                )
+            await asyncio.gather(*in_flight, return_exceptions=True)
 
     async def _claim(self) -> ClaimedStep | ClaimedJob | None:
         """A Step if one is claimable, otherwise a Job. Steps are drained first."""
@@ -270,6 +291,7 @@ class Worker:
             else:
                 await handler(
                     JobContext(
+                        payload=job.payload,
                         engine=self._engine,
                         space=self._space,
                         batch_size=self._settings.prune_batch_size,

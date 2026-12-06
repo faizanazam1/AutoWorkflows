@@ -128,6 +128,8 @@ function stubEditor(options: {
   /** The issues the server reports when a save stores this Draft. */
   saveIssues?: (draft: Draft) => ValidationIssue[];
   publish?: () => Response;
+  /** What the Body updates read answers with. */
+  bodyUpdates?: unknown[];
 }) {
   let stored = workflow(options.draft ?? DRAFT);
   let storedIssues = options.draftIssues ?? [];
@@ -136,6 +138,8 @@ function stubEditor(options: {
     "GET /api/v1/node-types": () => jsonResponse(200, CATALOG),
     "GET /api/v1/workflows/wf1": () =>
       jsonResponse(200, { ...stored, draft_issues: storedIssues }),
+    "GET /api/v1/workflows/wf1/body-updates": () =>
+      jsonResponse(200, options.bodyUpdates ?? []),
     "PATCH /api/v1/workflows/wf1": (call: FetchCall) => {
       stored = { ...stored, draft: call.body as Draft };
       storedIssues = options.saveIssues?.(stored.draft) ?? [];
@@ -534,5 +538,28 @@ describe("continue on error", () => {
       name: "Continue on error",
     });
     expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("Body Workflow banner in the editor", () => {
+  it("names a Body Workflow whose newer version a publish would pick up", async () => {
+    stubEditor({
+      bodyUpdates: [
+        {
+          workflow_id: "b1",
+          name: "Enrich customer",
+          pinned_version_no: 1,
+          active_version_no: 2,
+        },
+      ],
+    });
+    renderEditor();
+
+    const message = await screen.findByText(
+      /A Body Workflow has a newer version/,
+    );
+    expect(message.closest('[role="status"]')?.textContent).toContain(
+      "Enrich customer",
+    );
   });
 });

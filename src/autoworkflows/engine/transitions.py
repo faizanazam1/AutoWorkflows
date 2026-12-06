@@ -36,6 +36,7 @@ from autoworkflows.infra.failpoints import failpoint
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
 from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, RetryPolicy, Suspend
 from autoworkflows.runs.admission import admit_queued, lock_workflow
+from autoworkflows.runs.approvals import APPROVAL_TIMEOUT, open_approval, time_out_approval
 from autoworkflows.runs.children import spawn_child_runs, wake_parent
 from autoworkflows.runs.creation import ConcurrencyLimitReached, RunCreationError, StorageFull
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext, fire_error_workflow
@@ -99,7 +100,7 @@ async def complete_step(
             return waited
         result = waited
     elif isinstance(result, Suspend):
-        return await _suspend(conn, claimed, result, wait_token)
+        return await _suspend(conn, claimed, result, wait_token, run_row.workflow_id)
 
     # The version graph is immutable, so it can be read before the Step is completed.
     graph_json = (
@@ -188,6 +189,9 @@ async def complete_step(
     ).first()
     if fenced is None:
         return "fenced"
+    if isinstance(result, Fail) and result.error_class == APPROVAL_TIMEOUT:
+        # The timer ended the approval: it is closed as timed_out (ticket 50).
+        await time_out_approval(conn, step_id=claimed.id)
     # The timeline for this transaction, in the order the changes happen.
     events: list[NewEvent] = [
         step_status_event(
@@ -471,6 +475,7 @@ async def _suspend(
     claimed: ClaimedStep,
     result: Suspend,
     wait_token: WaitToken | None,
+    workflow_id: uuid.UUID,
 ) -> CompletionResult:
     """The Step waits (ticket 48). It goes to `waiting`, due `wake_at_s` seconds of the database
     clock from now, with its lease cleared and `state` stored. The Attempt closes as `suspended`.
@@ -478,8 +483,8 @@ async def _suspend(
     Nothing else moves: pending_steps and the Edge states are unchanged, so the Run stays running
     and no downstream Step is touched. The Run lock was taken by complete_step, and the update is
     fenced on the lease. The runtime has already rejected a Suspend with no wake time."""
-    if result.wake_at_s is None and wait_token is None:
-        raise ValueError("a Suspend reaches the completion with no wake time or resume token")
+    if result.wake_at_s is None and wait_token is None and result.approval is None:
+        raise ValueError("a Suspend reaches the completion with no wake time, token or approval")
     # With no wake time (a Wait without a timeout) available_at stays NULL: the claim and the
     # next-due query only pick up a waiting Step whose available_at has passed, so it waits for
     # its resume.
@@ -524,6 +529,17 @@ async def _suspend(
         )
         .values(finished_at=APP_NOW, outcome="suspended")
     )
+    if result.approval is not None:
+        # The pending approval a person decides through the API (ticket 50).
+        await open_approval(
+            conn,
+            workspace_id=claimed.workspace_id,
+            run_id=claimed.run_id,
+            step_id=claimed.id,
+            node_key=claimed.node_key,
+            workflow_id=workflow_id,
+            message=result.approval.message,
+        )
     await append_events(
         conn,
         claimed.run_id,

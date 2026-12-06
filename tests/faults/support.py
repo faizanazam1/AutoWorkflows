@@ -26,15 +26,22 @@ WORKER_TIMEOUT_S = 60
 SUBPROCESS_HEARTBEAT_S = 0.01
 
 
-async def run_worker_process(db: TestDatabase, *, worker_id: str, failpoints: str | None) -> int:
-    """Run one worker subprocess to completion and return its exit code (-9 when it was killed).
+async def spawn_worker_process(
+    db: TestDatabase,
+    *,
+    worker_id: str,
+    failpoints: str | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> asyncio.subprocess.Process:
+    """Start one worker subprocess (tests.faults.worker_entry) and return it without waiting.
 
     It sees the test database's clock as it is now. The test moves the clock with advance_time
-    after the process has died; the subprocess never moves it."""
+    after the process has died; the subprocess never moves it. `extra_env` is merged last, so a
+    test can set AW_MODE or SHUTDOWN_GRACE_S."""
     env = {
         key: value
         for key, value in os.environ.items()
-        if key not in ("FAILPOINTS", "DATABASE_URL", "AW_FAKE_NOW", "AW_WORKER_ID")
+        if key not in ("FAILPOINTS", "DATABASE_URL", "AW_FAKE_NOW", "AW_WORKER_ID", "AW_MODE")
     }
     env.update(
         DATABASE_URL=db.owner_url,
@@ -45,13 +52,19 @@ async def run_worker_process(db: TestDatabase, *, worker_id: str, failpoints: st
     )
     if failpoints is not None:
         env["FAILPOINTS"] = failpoints
-    process = await asyncio.create_subprocess_exec(
+    env.update(extra_env or {})
+    return await asyncio.create_subprocess_exec(
         sys.executable,
         "-m",
         "tests.faults.worker_entry",
         cwd=REPO_ROOT,
         env=env,
     )
+
+
+async def run_worker_process(db: TestDatabase, *, worker_id: str, failpoints: str | None) -> int:
+    """Run one worker subprocess to completion and return its exit code (-9 when it was killed)."""
+    process = await spawn_worker_process(db, worker_id=worker_id, failpoints=failpoints)
     return await asyncio.wait_for(process.wait(), WORKER_TIMEOUT_S)
 
 

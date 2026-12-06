@@ -2,14 +2,18 @@
 
 Editors and owners change Triggers. Any role reads them. Every change is audited in the same
 transaction, and no audit diff holds a webhook token. A token is shown in `url`, and only there.
+
+Cron Triggers (ticket 36) take `{expression, timezone}`. Their `next_fire_at` is computed from the
+database clock on create and on every config change, and is shown in the body.
 """
 
 import uuid
 from typing import Any, Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request, Response
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.api.context import EditorContextDep, RequestContextDep
@@ -20,6 +24,12 @@ from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, credentials, triggers, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
+from autoworkflows.triggers.cron import (
+    CronConfig,
+    CronConfigError,
+    first_fire_after,
+    parse_cron_config,
+)
 from autoworkflows.triggers.webhook import WebhookConfig, new_webhook_token
 
 router = APIRouter(tags=["triggers"])
@@ -30,6 +40,7 @@ _COLUMNS = (
     triggers.c.kind,
     triggers.c.config,
     triggers.c.webhook_token,
+    triggers.c.next_fire_at,
     triggers.c.created_at,
     triggers.c.updated_at,
 )
@@ -51,13 +62,16 @@ def _webhook_url(request: Request, token: str) -> str:
 
 def _trigger_body(request: Request, row: Any, *, show_url: bool = True) -> dict[str, Any]:
     """The public shape. The token leaves only as part of `url`, and only for editors and owners:
-    the URL is a capability that starts Runs, so a viewer must not be able to use it."""
+    the URL is a capability that starts Runs, so a viewer must not be able to use it. Only a
+    webhook Trigger has a URL. `next_fire_at` is set for a cron Trigger and null otherwise."""
+    token = row["webhook_token"]
     return {
         "id": row["id"],
         "workflow_id": row["workflow_id"],
         "kind": row["kind"],
         "config": row["config"],
-        "url": _webhook_url(request, row["webhook_token"]) if show_url else None,
+        "url": _webhook_url(request, token) if show_url and token is not None else None,
+        "next_fire_at": row["next_fire_at"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -79,6 +93,22 @@ def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
         raise ProblemError(
             422, "invalid_trigger_config", "The trigger config is invalid", errors=errors
         ) from exc
+
+
+def _validate_cron_config(config: dict[str, Any]) -> tuple[dict[str, Any], CronConfig, ZoneInfo]:
+    """A cron config, normalised, with its parsed form and zone. A refusal is 422, with the domain
+    code (cron_invalid, timezone_invalid, cron_interval_too_short) in errors[].code."""
+    try:
+        parsed, zone = parse_cron_config(config)
+    except CronConfigError as exc:
+        raise ProblemError(
+            422,
+            "invalid_trigger_config",
+            "The trigger config is invalid",
+            errors=[{"path": exc.path, "code": exc.code, "message": exc.message}],
+        ) from exc
+    stored = {"expression": parsed.expression, "timezone": parsed.timezone}
+    return stored, parsed, zone
 
 
 async def _check_signing_credential(
@@ -112,6 +142,11 @@ async def _check_signing_credential(
     )
 
 
+async def _app_now(conn: AsyncConnection) -> Any:
+    """The database clock (ADR-0008): the instant every cron calculation starts from."""
+    return (await conn.execute(text("SELECT app_now()"))).scalar_one()
+
+
 async def _lock_trigger(conn: AsyncConnection, trigger_id: uuid.UUID) -> Any:
     row = (
         (await conn.execute(select(*_COLUMNS).where(triggers.c.id == trigger_id).with_for_update()))
@@ -131,12 +166,18 @@ async def create_trigger(
     ctx: EditorContextDep,
     engine: EngineDep,
 ) -> dict[str, Any]:
-    if body.kind != "webhook":
+    if body.kind == "poll":
         raise ProblemError(
             422, "unsupported_trigger_kind", f"Trigger kind '{body.kind}' is not available yet"
         )
-    config = _validate_config(body.config)
-    token = new_webhook_token()
+    cron_parts: tuple[CronConfig, ZoneInfo] | None = None
+    if body.kind == "cron":
+        config, parsed, zone = _validate_cron_config(body.config)
+        cron_parts = (parsed, zone)
+        token = None
+    else:
+        config = _validate_config(body.config)
+        token = new_webhook_token()
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         wf = (
             (
@@ -153,7 +194,12 @@ async def create_trigger(
             raise ProblemError(404, "not_found", "Workflow not found")
         if wf["archived_at"] is not None:
             raise ProblemError(409, "workflow_archived", "The workflow is archived")
-        await _check_signing_credential(conn, ctx.workspace_id, config)
+        next_fire_at = None
+        if cron_parts is not None:
+            parsed, zone = cron_parts
+            next_fire_at = first_fire_after(parsed, zone, await _app_now(conn))
+        else:
+            await _check_signing_credential(conn, ctx.workspace_id, config)
         trigger_id = new_id()
         row = (
             (
@@ -163,9 +209,10 @@ async def create_trigger(
                         id=trigger_id,
                         workspace_id=ctx.workspace_id,
                         workflow_id=workflow_id,
-                        kind="webhook",
+                        kind=body.kind,
                         config=config,
                         webhook_token=token,
+                        next_fire_at=next_fire_at,
                     )
                     .returning(*_COLUMNS)
                 )
@@ -181,7 +228,7 @@ async def create_trigger(
             action="trigger.created",
             target_type="trigger",
             target_id=str(trigger_id),
-            diff=diff_summary({}, {"kind": "webhook", "config": config}),
+            diff=diff_summary({}, {"kind": body.kind, "config": config}),
         )
     return _trigger_body(request, row)
 
@@ -222,18 +269,29 @@ async def update_trigger(
     ctx: EditorContextDep,
     engine: EngineDep,
 ) -> dict[str, Any]:
-    config = _validate_config(body.config)
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         row = await _lock_trigger(conn, trigger_id)
-        await _check_signing_credential(conn, ctx.workspace_id, config)
+        next_fire_at = None
+        if row["kind"] == "cron":
+            # Editing the expression or the timezone recomputes the next fire from now.
+            config, parsed, zone = _validate_cron_config(body.config)
+            if config != row["config"]:
+                next_fire_at = first_fire_after(parsed, zone, await _app_now(conn))
+        else:
+            config = _validate_config(body.config)
+            await _check_signing_credential(conn, ctx.workspace_id, config)
         changes = diff_summary({"config": row["config"]}, {"config": config})
         if changes:
+            values: dict[str, Any] = {"config": config, "updated_at": APP_NOW}
+            if row["kind"] == "cron":
+                # A changed config is a cron config that differs, so next_fire_at was computed.
+                values["next_fire_at"] = next_fire_at
             row = (
                 (
                     await conn.execute(
                         update(triggers)
                         .where(triggers.c.id == trigger_id)
-                        .values(config=config, updated_at=APP_NOW)
+                        .values(**values)
                         .returning(*_COLUMNS)
                     )
                 )
@@ -285,7 +343,9 @@ async def rotate_trigger_token(
     """Replace the webhook token. The old URL answers 404 as soon as this commits."""
     new_token = new_webhook_token()
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
-        await _lock_trigger(conn, trigger_id)
+        locked = await _lock_trigger(conn, trigger_id)
+        if locked["kind"] != "webhook":
+            raise ProblemError(409, "not_a_webhook", "Only a webhook Trigger has a URL to rotate")
         row = (
             (
                 await conn.execute(

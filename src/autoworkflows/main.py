@@ -22,6 +22,7 @@ from autoworkflows.infra.http import GuardedHttpClient
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.memory import rss_watchdog
 from autoworkflows.infra.settings import get_settings
+from autoworkflows.infra.shutdown import stop_on_signals
 from autoworkflows.nodes.registry import default_registry
 
 settings = get_settings()
@@ -43,6 +44,8 @@ email_service = EmailService(
 )
 memory_log = logging.getLogger("autoworkflows.memory")
 logger = logging.getLogger("autoworkflows")
+# Seconds past the worker's shutdown grace period that lifespan shutdown waits for the loops.
+SHUTDOWN_MARGIN_S = 5.0
 
 
 async def _run_worker(stop: asyncio.Event) -> None:
@@ -91,6 +94,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     )
     stop = asyncio.Event()
     loops: list[asyncio.Task[None]] = []
+    # SIGTERM stops claiming at once, before uvicorn drains its HTTP connections (infra/shutdown).
+    signals = contextlib.ExitStack()
+    signals.enter_context(stop_on_signals(stop))
     try:
         # Refuse to serve when the keys cannot decrypt the canary (spec user story 96). The error
         # propagates out of the lifespan, so the server does not start.
@@ -99,10 +105,22 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             loops = await start_background_loops(stop)
         yield
     finally:
+        # Shutdown (SIGTERM under uvicorn): the worker stops claiming and waits up to its grace
+        # period for running Steps, then abandons them (ticket 25). The margin is for its own
+        # cleanup after that; past it the loops are cancelled.
         stop.set()
-        for result in await asyncio.gather(*loops, return_exceptions=True):
-            if isinstance(result, BaseException):
-                logger.error("background loop stopped with an error", exc_info=result)
+        try:
+            results = await asyncio.wait_for(
+                asyncio.gather(*loops, return_exceptions=True),
+                timeout=settings.shutdown_grace_s + SHUTDOWN_MARGIN_S,
+            )
+        except TimeoutError:
+            logger.error("background loops did not stop within the shutdown deadline")
+        else:
+            for result in results:
+                if isinstance(result, BaseException):
+                    logger.error("background loop stopped with an error", exc_info=result)
+        signals.close()
         watchdog.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watchdog

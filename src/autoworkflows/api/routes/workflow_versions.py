@@ -27,7 +27,7 @@ from autoworkflows.api.routes.workflows import _COLUMNS, _validate_draft
 from autoworkflows.domain.graph import Graph
 from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import APP_NOW, workflow_versions, workflows
+from autoworkflows.infra.schema import APP_NOW, users, workflow_versions, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import RegistryCatalog
 
@@ -51,6 +51,15 @@ _VERSION_FULL = (
 
 class RollbackRequest(BaseModel):
     version_id: uuid.UUID
+
+
+class BodyUpdate(BaseModel):
+    """A Body Workflow whose active version is not the one this Workflow's active Version pinned."""
+
+    workflow_id: uuid.UUID
+    name: str
+    pinned_version_no: int
+    active_version_no: int
 
 
 def content_hash(
@@ -212,8 +221,13 @@ async def list_versions(
     cursor: CursorParam = None,
     limit: LimitParam = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
+    # The author's email comes from a left join: a deleted user leaves the Version without one.
+    author_email = users.c.email.label("created_by_email")
     query = (
-        select(*_VERSION_SUMMARY)
+        select(*_VERSION_SUMMARY, workflow_versions.c.created_by, author_email)
+        .select_from(
+            workflow_versions.outerjoin(users, users.c.id == workflow_versions.c.created_by)
+        )
         .where(
             workflow_versions.c.workflow_id == workflow_id,
             workflow_versions.c.kind == "published",
@@ -229,6 +243,76 @@ async def list_versions(
     for row in rows:
         row["is_active"] = row["id"] == active
     return page(rows, limit, lambda row: row["id"])
+
+
+@router.get("/workflows/{workflow_id}/body-updates", response_model=list[BodyUpdate])
+async def body_updates(
+    workflow_id: uuid.UUID,
+    ctx: RequestContextDep,
+    engine: EngineDep,
+) -> list[dict[str, Any]]:
+    """The Body Workflows of this Workflow's active Version whose active Version is now a different
+    one (ticket 55). Archived Bodies are left out: publishing would refuse them. Empty when the
+    Workflow is not published or has no Body Workflows."""
+    async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        active = await _active_version_id(conn, workflow_id)
+        if active is None:
+            return []
+        pins = (
+            await conn.execute(
+                select(workflow_versions.c.body_versions).where(workflow_versions.c.id == active)
+            )
+        ).scalar_one()
+        pinned_ids = {uuid.UUID(version) for version in (pins or {}).values()}
+        if not pinned_ids:
+            return []
+        pinned = {
+            row.workflow_id: (row.id, row.version_no)
+            for row in (
+                await conn.execute(
+                    select(
+                        workflow_versions.c.id,
+                        workflow_versions.c.workflow_id,
+                        workflow_versions.c.version_no,
+                    ).where(workflow_versions.c.id.in_(pinned_ids))
+                )
+            ).all()
+        }
+        current = (
+            await conn.execute(
+                select(
+                    workflows.c.id,
+                    workflows.c.name,
+                    workflows.c.active_version_id,
+                    workflow_versions.c.version_no.label("active_version_no"),
+                )
+                .select_from(
+                    workflows.join(
+                        workflow_versions,
+                        workflow_versions.c.id == workflows.c.active_version_id,
+                    )
+                )
+                .where(
+                    workflows.c.id.in_(list(pinned)),
+                    workflows.c.archived_at.is_(None),
+                )
+                .order_by(workflows.c.name, workflows.c.id)
+            )
+        ).all()
+    updates: list[dict[str, Any]] = []
+    for row in current:
+        pinned_id, pinned_no = pinned[row.id]
+        if row.active_version_id == pinned_id:
+            continue
+        updates.append(
+            {
+                "workflow_id": row.id,
+                "name": row.name,
+                "pinned_version_no": pinned_no,
+                "active_version_no": row.active_version_no,
+            }
+        )
+    return updates
 
 
 @router.get("/workflows/{workflow_id}/versions/{version_id}")

@@ -97,6 +97,15 @@ class ExpressionFailed(Exception):
 
 
 @dataclass(frozen=True)
+class ApprovalRequest:
+    """An approval a person must decide (ticket 50). The engine records it as a pending approval
+    of the Step, shown to approvers with `message` (already rendered). It resumes the Step with
+    `ctx.resume` = {reason: "decision", payload: {decision, comment, decided_by, decided_at}}."""
+
+    message: str | None = None
+
+
+@dataclass(frozen=True)
 class Suspend:
     """The Step waits (ticket 48). `wake_at_s` is seconds from now on the database clock; the
     Step is claimed again then, and the executor is called with `ctx.resume` set to the timer
@@ -106,6 +115,8 @@ class Suspend:
     stores only its hash, and wakes the Step when POST /hooks/resume/{token} arrives, with
     `ctx.resume` set to the webhook reason and the body. With a token, `wake_at_s` is an optional
     timeout. Without one, a Suspend needs a wake time, or the Step fails as invalid_suspend.
+    `approval` (ticket 50) records a pending approval for the Step, decided through the API. It
+    needs no token: the decision is the resume. Its `wake_at_s` is an optional timeout.
     `spawn_children` belongs to a later ticket (Loop, Sub-workflow) and fails the Step as
     unsupported_suspend."""
 
@@ -113,6 +124,7 @@ class Suspend:
     resume_token: bool = False
     spawn_children: Any = None
     state: Any = None
+    approval: ApprovalRequest | None = None
 
 
 NodeResult = Complete | Fail | Suspend

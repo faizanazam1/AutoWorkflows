@@ -67,10 +67,12 @@ class EngineHarness:
         *,
         heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
         keyring: Keyring | None = None,
+        settings: Settings | None = None,
     ) -> Worker:
         """A separate worker on the same engine and registry, for concurrency tests. A test can
         shorten the heartbeat interval (ticket 24); production's is 10 s. `keyring` restarts the
-        worker with another keyring (ticket 33); the default is the harness's own."""
+        worker with another keyring (ticket 33); the default is the harness's own. `settings`
+        (ticket 25) overrides the harness's, e.g. a short shutdown_grace_s."""
         worker = Worker(
             self._db.engine_engine,
             self._db.api_engine,
@@ -84,7 +86,7 @@ class EngineHarness:
             quotas=self._quotas,
             public_base_url=PUBLIC_BASE_URL,
             heartbeat_interval_s=heartbeat_interval_s,
-            settings=self._settings,
+            settings=settings if settings is not None else self._settings,
         )
         self._workers.append(worker)
         return worker

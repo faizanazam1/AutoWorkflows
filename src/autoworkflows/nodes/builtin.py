@@ -2,6 +2,7 @@
 
 from typing import Final
 
+from autoworkflows.nodes.approval import ApprovalNode
 from autoworkflows.nodes.condition import ConditionNode
 from autoworkflows.nodes.delay import DelayNode
 from autoworkflows.nodes.discord import DiscordNode
@@ -21,4 +22,5 @@ BUILTIN_NODE_TYPES: Final[tuple[type[NodeType], ...]] = (
     DelayNode,
     WaitNode,
     SubworkflowNode,
+    ApprovalNode,
 )

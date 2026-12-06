@@ -18,17 +18,62 @@ from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
-from autoworkflows.infra.schema import APP_NOW, runs, step_runs, workflow_versions
+from autoworkflows.infra.ids import new_id
+from autoworkflows.infra.schema import APP_NOW, jobs, runs, step_runs, workflow_versions
 from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.runs.creation import ChildLink, RunCreationError, create_run
 from autoworkflows.runs.events import append_events, step_status_event
 
 # Run statuses that are still in progress: a sibling in one of these keeps the parent waiting.
 _OPEN_RUN_STATUSES = ("queued", "running")
+
+# The system Job that ends a Child Run when its parent ends (engine/cancel_run.py runs it).
+CANCEL_RUN_KIND = "cancel_run"
+
+
+async def enqueue_child_cancellations(conn: AsyncConnection, *, parent_run_id: uuid.UUID) -> int:
+    """Called by end_run for the Run it is ending, under that Run's lock. Enqueues one
+    `cancel_run` Job per Child Run of it that is still open, and returns how many.
+
+    The Children are not locked here: that would take child locks after the parent's, the wrong
+    way round (ADR-0002). Each Job locks only its own child. dedupe_key makes a repeated enqueue
+    a no-op. The Job of a grandchild is enqueued when its child ends, the same way."""
+    children = (
+        await conn.execute(
+            select(runs.c.id, runs.c.workspace_id).where(
+                runs.c.parent_run_id == parent_run_id,
+                runs.c.status.in_(_OPEN_RUN_STATUSES),
+            )
+        )
+    ).all()
+    if not children:
+        return 0
+    await conn.execute(
+        pg_insert(jobs)
+        .values(
+            [
+                {
+                    "id": new_id(),
+                    "kind": CANCEL_RUN_KIND,
+                    "payload": {"run_id": str(child.id)},
+                    "status": "queued",
+                    "available_at": APP_NOW,
+                    "attempt": 0,
+                    "dedupe_key": f"{CANCEL_RUN_KIND}:{child.id}",
+                    "workspace_id": child.workspace_id,
+                    "created_at": APP_NOW,
+                }
+                for child in children
+            ]
+        )
+        .on_conflict_do_nothing(index_elements=["dedupe_key"])
+    )
+    return len(children)
 
 
 async def spawn_child_runs(

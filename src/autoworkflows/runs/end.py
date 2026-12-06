@@ -6,6 +6,8 @@
   - every non-terminal Step (pending, queued, running, waiting) becomes `cancelled`, loses its
     lease, and gets `finished_at`; its open Attempt rows close as `cancelled`
   - the Run and Step events are appended, and the Workflow's freed slot admits queued Runs
+  - every open Child Run gets a `cancel_run` Job (children.py). The Jobs run later, each locking
+    only its own Child, and ending a Child enqueues its own Children's Jobs in turn
 
 Lock order (engine-design.md "Lock order"): the Run row, then the Workflow row, then each queued
 Run that is admitted. A Run that is already terminal is left alone.
@@ -25,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs
 from autoworkflows.runs.admission import admit_queued, lock_workflow
-from autoworkflows.runs.children import wake_parent
+from autoworkflows.runs.children import enqueue_child_cancellations, wake_parent
 from autoworkflows.runs.events import append_events, run_status_event, step_status_event
 
 # The statuses a Run can be ended as here. `succeeded` is only ever reached by finishing Steps.
@@ -109,6 +111,9 @@ async def end_run(
     ]
     events.append(run_status_event(status, failure_reason))
     await append_events(conn, run_id, row.workspace_id, events)
+    # Its open Child Runs end too, through cancel_run Jobs (ticket 53). The Jobs are only
+    # committed with this transaction, so none of them runs before this Run has ended.
+    await enqueue_child_cancellations(conn, parent_run_id=run_id)
 
     # A Child Run that ends wakes its parent Step (child -> parent, ticket 51). It comes before the
     # Child's Workflow lock, so the order stays child Run -> parent Run -> Workflow.

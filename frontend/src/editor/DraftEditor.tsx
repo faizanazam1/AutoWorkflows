@@ -13,6 +13,7 @@ import { toApiError, type ValidationIssue } from "../api/client";
 import { usePublishMutation, useSaveDraftMutation } from "../api/queries";
 import type { Draft, NodeTypeInfo, Workflow } from "../api/types";
 import { ancestorKeys } from "./ancestors";
+import { BodyUpdatesBanner } from "./BodyUpdatesBanner";
 import { DraftSaver, type SaveState } from "./draftSaver";
 import { ConfigForm } from "./forms/ConfigForm";
 import type { JsonSchema } from "./forms/schema";
@@ -261,6 +262,7 @@ export function DraftEditor({ workflow, nodeTypes }: EditorProps) {
     <section className="editor">
       <div className="editor-toolbar">
         <Link to="/workflows">Workflows</Link>
+        <Link to={`/workflows/${id}/versions`}>Versions</Link>
         <h1>{workflow.name}</h1>
         <span role="status" className="editor-save">
           {statusText(saveState, issues.length)}
@@ -299,6 +301,8 @@ export function DraftEditor({ workflow, nodeTypes }: EditorProps) {
           {notice.text}
         </p>
       )}
+
+      <BodyUpdatesBanner workflowId={id} />
 
       {issues.length > 0 && (
         <ul className="editor-problems" aria-label="Problems">

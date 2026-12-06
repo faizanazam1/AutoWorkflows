@@ -11,13 +11,19 @@ Run as `python -m tests.faults.worker_entry`, configured by the environment:
   AW_WORKER_ID  optional worker id
   AW_HEARTBEAT_INTERVAL_S  optional heartbeat interval (default 10 s, as in production); the
                 crash tests shorten it so a Step that sleeps meets the heartbeat before it ends
+  AW_MODE       `forever` runs Worker.run_forever and sets its stop event on SIGTERM (the
+                production shutdown path); unset drains the queue one Step at a time
+  SHUTDOWN_GRACE_S  optional, read by Settings (infra/settings.py) for the forever mode
 
-It drains the queue one Step at a time until nothing is claimable, then exits 0. A failpoint
-that fires SIGKILLs it first, so the exit code is -9.
+The drain mode exits 0 once nothing is claimable. The forever mode exits 0 after its grace
+period. A failpoint that fires SIGKILLs it first, so the exit code is -9.
 """
 
 import asyncio
 import os
+import signal
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from autoworkflows.engine.worker import Worker
@@ -40,7 +46,8 @@ def build_registry() -> NodeRegistry:
     return registry
 
 
-async def drain_queue() -> None:
+@asynccontextmanager
+async def _open_worker() -> AsyncIterator[Worker]:
     settings = Settings(_env_file=None, database_url=os.environ["DATABASE_URL"])  # type: ignore[call-arg]
     clock = FakeClock(datetime.fromisoformat(os.environ["AW_FAKE_NOW"]))
     worker_engine = build_engine(settings.engine_database_url, fake_clock=clock)
@@ -57,10 +64,10 @@ async def drain_queue() -> None:
         quotas=settings.quotas(),
         public_base_url=settings.public_base_url,
         heartbeat_interval_s=float(os.environ.get("AW_HEARTBEAT_INTERVAL_S", "10")),
+        settings=settings,
     )
     try:
-        while await worker.run_once():
-            pass
+        yield worker
     finally:
         await worker.aclose()
         expressions.close()
@@ -68,5 +75,23 @@ async def drain_queue() -> None:
         await api_engine.dispose()
 
 
+async def drain_queue() -> None:
+    async with _open_worker() as worker:
+        while await worker.run_once():
+            pass
+
+
+async def run_until_sigterm() -> None:
+    """The production shutdown path: SIGTERM sets `stop`, and run_forever returns after its
+    grace period (ticket 25)."""
+    stop = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    async with _open_worker() as worker:
+        await worker.run_forever(stop)
+
+
 if __name__ == "__main__":
-    asyncio.run(drain_queue())
+    if os.environ.get("AW_MODE") == "forever":
+        asyncio.run(run_until_sigterm())
+    else:
+        asyncio.run(drain_queue())

@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     sse_ping_s: float = 15.0
     sse_max_stream_s: float = 240.0
     sse_max_streams_per_workspace: int = 5
+    # Graceful shutdown (ticket 25): once the worker is told to stop it claims nothing more and
+    # waits this many seconds for its running Steps. Those still running then are abandoned, and
+    # their leases lapse so another worker recovers them.
+    shutdown_grace_s: float = Field(default=25.0, gt=0)
     # Credential encryption keyring: "vN:<base64 32 bytes>,...". The first key encrypts, all keys
     # decrypt (infra/crypto.py). No default: an unset SECRET_KEYS fails startup, so a deploy can
     # never silently encrypt with the public development key (docs/deploy.md).

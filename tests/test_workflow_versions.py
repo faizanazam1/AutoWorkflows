@@ -520,3 +520,102 @@ async def test_publish_times_come_from_the_database_clock(
 
     gap = datetime.fromisoformat(second["created_at"]) - datetime.fromisoformat(first["created_at"])
     assert gap == timedelta(minutes=10)
+
+
+# ---- author of a version, and Body Workflow updates (ticket 55) -------------------------------
+
+
+async def test_version_listing_names_the_author_by_email(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor", user_id=ws.owner_user_id)
+    created = await _create(client)
+    version = await _publish_draft(client, created["id"], _draft([_node("a")]))
+
+    listing = (await client.get(_url(created["id"], "versions"))).json()
+
+    assert listing["items"][0]["id"] == version["id"]
+    assert listing["items"][0]["created_by"] == str(ws.owner_user_id)
+    assert listing["items"][0]["created_by_email"] == f"owner-{ws.owner_user_id}@example.test"
+
+
+async def test_version_listing_has_no_author_for_a_version_without_one(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    created = await _create(client)
+    await _publish_draft(client, created["id"], _draft([_node("a")]))
+
+    listing = (await client.get(_url(created["id"], "versions"))).json()
+
+    assert listing["items"][0]["created_by"] is None
+    assert listing["items"][0]["created_by_email"] is None
+
+
+def _body_draft(body_id: str) -> dict[str, Any]:
+    node = {
+        "key": "sub",
+        "type": "subworkflow",
+        "type_version": 1,
+        "config": {"workflow_id": body_id},
+    }
+    return _draft([node])
+
+
+async def test_body_updates_lists_a_body_whose_active_version_moved_on(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    body = await _create(client, name="Body")
+    await _publish_draft(client, body["id"], _draft([_node("a")]))
+    parent = await _create(client, name="Parent")
+    await _publish_draft(client, parent["id"], _body_draft(body["id"]))
+
+    assert (await client.get(_url(parent["id"], "body-updates"))).json() == []
+
+    await _publish_draft(client, body["id"], _draft([_node("b")]))
+    response = await client.get(_url(parent["id"], "body-updates"))
+
+    assert response.status_code == 200, response.text
+    assert response.json() == [
+        {
+            "workflow_id": body["id"],
+            "name": "Body",
+            "pinned_version_no": 1,
+            "active_version_no": 2,
+        }
+    ]
+
+
+async def test_body_updates_is_empty_once_the_parent_is_republished(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    body = await _create(client, name="Body")
+    await _publish_draft(client, body["id"], _draft([_node("a")]))
+    parent = await _create(client, name="Parent")
+    await _publish_draft(client, parent["id"], _body_draft(body["id"]))
+    await _publish_draft(client, body["id"], _draft([_node("b")]))
+
+    await _publish(client, parent["id"])
+
+    assert (await client.get(_url(parent["id"], "body-updates"))).json() == []
+
+
+async def test_body_updates_is_empty_for_an_unpublished_parent_and_for_no_bodies(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    unpublished = await _create(client, name="Draft only")
+    plain = await _create(client, name="No bodies")
+    await _publish_draft(client, plain["id"], _draft([_node("a")]))
+
+    response = await client.get(_url(unpublished["id"], "body-updates"))
+    assert response.status_code == 200
+    assert response.json() == []
+    assert (await client.get(_url(plain["id"], "body-updates"))).json() == []

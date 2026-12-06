@@ -74,6 +74,11 @@ function StepItem({ runId, step }: { runId: string; step: RunStep }) {
         {step.emitted_port && <> · emitted {step.emitted_port}</>}
         {step.attempt > 0 && <> · attempt {step.attempt}</>}
       </p>
+      {step.node_type === "approval" && step.status === "waiting" && (
+        <p>
+          <Link to="/approvals">Review the pending approval</Link>
+        </p>
+      )}
       {input && (
         <>
           <h4>Input</h4>

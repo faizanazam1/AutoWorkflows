@@ -37,7 +37,7 @@ Open the app service's **Variables** tab and set:
 
 Railway injects `PORT`. The Dockerfile listens on it. Leave `PORT` unset.
 
-Optional: `LOG_LEVEL` (default `INFO`), `RSS_WARN_MB` (default `250`), `RSS_CHECK_INTERVAL_S` (default `30`).
+Optional: `LOG_LEVEL` (default `INFO`), `RSS_WARN_MB` (default `250`), `RSS_CHECK_INTERVAL_S` (default `30`), `SHUTDOWN_GRACE_S` (default `25`: on shutdown the worker waits this long for running Steps before abandoning them to lease recovery; the host's stop timeout must be longer).
 
 Email: set `BREVO_API_KEY` to send through Brevo's HTTPS API (Railway blocks SMTP). Without it, email is written to the log. `EMAIL_FROM_ADDRESS` must be a sender verified with Brevo (default `noreply@example.com`, which is not). `EMAIL_FROM_NAME` (default `AutoWorkflows`) and `EMAIL_REPLY_TO` are optional. The platform budget is 250 Workflow emails and 50 account emails a day (`AW_PLATFORM_EMAILS_WORKFLOW_PER_DAY`, `AW_PLATFORM_EMAILS_ACCOUNT_PER_DAY`).
 

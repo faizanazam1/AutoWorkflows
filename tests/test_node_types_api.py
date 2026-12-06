@@ -40,6 +40,7 @@ async def test_reports_ports_and_expression_fields(
     assert items[("condition", 1)]["expression_fields"] == ["/expression"]
     assert items[("transform", 1)]["expression_fields"] == ["/expression"]
     assert items[("http", 1)]["expression_fields"] == ["/select"]
+    assert items[("approval", 1)]["ports"] == ["approved", "rejected"]
 
 
 async def test_config_schema_is_the_json_schema_of_the_config_model(
@@ -79,6 +80,7 @@ async def test_config_fields_carry_the_widget_markers_the_editor_reads(
     assert prop(("http", 1), "url")["x-aw-widget"] == "template"
     assert prop(("email", 1), "subject")["x-aw-widget"] == "template"
     assert prop(("email", 1), "body")["x-aw-widget"] == "template"
+    assert prop(("approval", 1), "message")["x-aw-widget"] == "template"
     credential = prop(("http", 1), "credential_id")
     assert credential["x-aw-widget"] == "credential"
     assert credential["x-aw-credential-kinds"] == ["bearer", "header", "basic", "query"]

@@ -429,15 +429,16 @@ async def test_unknown_config_fields_are_refused(
     assert response.json()["code"] == "invalid_trigger_config"
 
 
-async def test_cron_and_poll_kinds_are_not_available_yet(
+async def test_poll_kind_is_not_available_yet(
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
 ) -> None:
+    # Cron is available (ticket 36, tests/triggers/test_cron_triggers.py).
     ws = await workspace_factory.create()
     editor = await as_workspace(ws.id, "editor")
     workflow_id = await publish_workflow(editor, _echo_graph())
 
-    response = await editor.post(f"{WORKFLOWS}/{workflow_id}/triggers", json={"kind": "cron"})
+    response = await editor.post(f"{WORKFLOWS}/{workflow_id}/triggers", json={"kind": "poll"})
 
     assert response.status_code == 422
     assert response.json()["code"] == "unsupported_trigger_kind"

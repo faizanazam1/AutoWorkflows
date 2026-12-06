@@ -651,10 +651,71 @@ run_events = Table(
 )
 
 
-# Tenant table. A Trigger starts Runs of one Workflow. Only kind='webhook' exists so far.
-# webhook_token is the URL capability in /hooks/{token}; it is UNIQUE and looked up through the
-# SELECT-only webhook_token_lookup policy (migration 0013), so intake finds the row before the
-# Workspace is known.
+# Tenant table (ticket 50). One row per Approval Step's suspend: the request an editor decides
+# through POST /approvals/{id}/decision. `status` leaves 'pending' once, by a decision or by the
+# timeout. The waiting Step is step_id, so a Step has at most one approval. The pending list reads
+# only approvals whose Step is still waiting.
+approvals = Table(
+    "approvals",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("step_id", UUID(as_uuid=True), nullable=False),
+    Column("node_key", Text, nullable=False),
+    Column("workflow_id", UUID(as_uuid=True), nullable=False),
+    Column("message", Text, nullable=True),
+    Column("status", Text, nullable=False),
+    Column(
+        "decided_by",
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("comment", Text, nullable=True),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("decided_at", TIMESTAMP(timezone=True), nullable=True),
+    CheckConstraint(
+        "status IN ('pending', 'approved', 'rejected', 'timed_out')",
+        name="approvals_status_check",
+    ),
+    CheckConstraint(
+        "comment IS NULL OR char_length(comment) <= 2000",
+        name="approvals_comment_check",
+    ),
+    UniqueConstraint("workspace_id", "id", name="approvals_workspace_id_id_key"),
+    UniqueConstraint("workspace_id", "step_id", name="approvals_workspace_id_step_id_key"),
+    Index("approvals_workspace_id_id_idx", "workspace_id", text("id DESC")),
+    ForeignKeyConstraint(
+        ["workspace_id", "run_id"],
+        ["runs.workspace_id", "runs.id"],
+        name="approvals_run_fkey",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "step_id"],
+        ["step_runs.workspace_id", "step_runs.id"],
+        name="approvals_step_fkey",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "workflow_id"],
+        ["workflows.workspace_id", "workflows.id"],
+        name="approvals_workflow_fkey",
+    ),
+)
+
+
+# Tenant table. A Trigger starts Runs of one Workflow: kind 'webhook' (migration 0013) or 'cron'
+# (migration 0030). webhook_token is the URL capability in /hooks/{token}; it is UNIQUE and looked
+# up through the SELECT-only webhook_token_lookup policy (migration 0013), so intake finds the row
+# before the Workspace is known. next_fire_at is the next instant a cron Trigger fires (UTC),
+# NULL for other kinds. The scheduler finds due cron Triggers through the partial index below.
 triggers = Table(
     "triggers",
     metadata,
@@ -674,11 +735,16 @@ triggers = Table(
     ),
     Column("config", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
     Column("webhook_token", Text, nullable=True, unique=True),
+    Column("next_fire_at", TIMESTAMP(timezone=True), nullable=True),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     CheckConstraint(
         "(kind = 'webhook') = (webhook_token IS NOT NULL)",
         name="triggers_webhook_token_check",
+    ),
+    CheckConstraint(
+        "kind = 'cron' OR next_fire_at IS NULL",
+        name="triggers_next_fire_at_check",
     ),
     UniqueConstraint("workspace_id", "id", name="triggers_workspace_id_id_key"),
     ForeignKeyConstraint(
@@ -687,6 +753,7 @@ triggers = Table(
         name="triggers_workflow_fkey",
         ondelete="CASCADE",
     ),
+    Index("triggers_cron_due_idx", "next_fire_at", postgresql_where=text("kind = 'cron'")),
 )
 
 

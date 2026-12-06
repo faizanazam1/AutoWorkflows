@@ -12,6 +12,7 @@ const NAV = [
   { to: "/workflows", label: "Workflows" },
   { to: "/runs", label: "Runs" },
   { to: "/dead-letter", label: "Dead letter" },
+  { to: "/approvals", label: "Approvals" },
   { to: "/credentials", label: "Credentials" },
   { to: "/settings", label: "Settings" },
 ];

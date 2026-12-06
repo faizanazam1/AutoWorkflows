@@ -5,6 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { decideApproval, listPendingApprovals } from "./approvals";
 import {
   createGuest,
   getMe,
@@ -33,9 +34,12 @@ import {
   enableWorkflow,
   getRun,
   getWorkflow,
+  listBodyUpdates,
   listRunSteps,
+  listVersions,
   listWorkflows,
   publishWorkflow,
+  rollbackWorkflow,
   saveWorkflowDraft,
   startTestRun,
 } from "./workflows";
@@ -47,6 +51,15 @@ export const credentialsKey = ["credentials"] as const;
 
 export function workflowKey(id: string) {
   return ["workflows", id] as const;
+}
+
+/** Under workflowKey, so invalidating the Workflow also refreshes its versions and Body updates. */
+export function versionsKey(id: string) {
+  return [...workflowKey(id), "versions"] as const;
+}
+
+export function bodyUpdatesKey(id: string) {
+  return [...workflowKey(id), "body-updates"] as const;
 }
 
 export function useAccountQuery() {
@@ -288,6 +301,47 @@ export function useDeadLetterQuery() {
   });
 }
 
+export const approvalsKey = ["approvals"] as const;
+/** Every Run view and timeline, whichever Run they show: a decision moves a Run's Step. */
+export const runViewsKey = ["run-view"] as const;
+export const runTimelinesKey = ["run-timeline"] as const;
+
+/** The pending approvals, newest first, one page at a time. */
+export function useApprovalsQuery() {
+  return useInfiniteQuery({
+    queryKey: approvalsKey,
+    queryFn: ({ pageParam }) => listPendingApprovals(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.next_cursor,
+  });
+}
+
+/**
+ * Approves or rejects a pending approval. A decision resumes its Run, so the approvals list, the
+ * Run history and every Run view and timeline are refreshed, whether or not the decision worked.
+ */
+export function useDecideApprovalMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (variables: {
+      approvalId: string;
+      decision: "approve" | "reject";
+      comment: string | null;
+    }) =>
+      decideApproval(
+        variables.approvalId,
+        variables.decision,
+        variables.comment,
+      ),
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: approvalsKey });
+      void queryClient.invalidateQueries({ queryKey: runHistoryKey });
+      void queryClient.invalidateQueries({ queryKey: runViewsKey });
+      void queryClient.invalidateQueries({ queryKey: runTimelinesKey });
+    },
+  });
+}
+
 /** Refreshes what a Run action changed: the history, the Run's own view and the dead-letter queue. */
 function invalidateRunState(queryClient: QueryClient, runId: string) {
   void queryClient.invalidateQueries({ queryKey: runHistoryKey });
@@ -317,5 +371,33 @@ export function useRerunRunMutation(runId: string) {
   return useMutation({
     mutationFn: () => rerunRun(runId),
     onSettled: () => invalidateRunState(queryClient, runId),
+  });
+}
+
+/** The published Versions, newest first, one page at a time. */
+export function useVersionsQuery(id: string) {
+  return useInfiniteQuery({
+    queryKey: versionsKey(id),
+    queryFn: ({ pageParam }) => listVersions(id, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.next_cursor,
+  });
+}
+
+/** Rolling back moves the active Version, so the Workflow and its versions are read again. */
+export function useRollbackMutation(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (versionId: string) => rollbackWorkflow(id, versionId),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: workflowKey(id) }),
+  });
+}
+
+/** The Body Workflows that a publish would move on. Refreshed after each publish or rollback. */
+export function useBodyUpdatesQuery(id: string) {
+  return useQuery({
+    queryKey: bodyUpdatesKey(id),
+    queryFn: () => listBodyUpdates(id),
   });
 }
