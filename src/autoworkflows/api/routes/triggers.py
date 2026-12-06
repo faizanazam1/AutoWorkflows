@@ -25,6 +25,7 @@ from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, credentials, triggers, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.triggers.cron import (
+    STORED_CONFIG_MIN_INTERVAL_S,
     CronConfig,
     CronConfigError,
     first_fire_after,
@@ -108,11 +109,19 @@ def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
         ) from exc
 
 
-def _validate_cron_config(config: dict[str, Any]) -> tuple[dict[str, Any], CronConfig, ZoneInfo]:
+def _min_interval_s(request: Request) -> int:
+    """The `min_schedule_interval_s` quota of the Workspace's settings (cron and poll Triggers)."""
+    min_interval_s: int = request.app.state.settings.quotas().min_schedule_interval_s
+    return min_interval_s
+
+
+def _validate_cron_config(
+    request: Request, config: dict[str, Any]
+) -> tuple[dict[str, Any], CronConfig, ZoneInfo]:
     """A cron config, normalised, with its parsed form and zone. A refusal is 422, with the domain
     code (cron_invalid, timezone_invalid, cron_interval_too_short) in errors[].code."""
     try:
-        parsed, zone = parse_cron_config(config)
+        parsed, zone = parse_cron_config(config, min_interval_s=_min_interval_s(request))
     except CronConfigError as exc:
         raise ProblemError(
             422,
@@ -128,7 +137,7 @@ def _validate_poll_config(request: Request, config: dict[str, Any]) -> PollConfi
     """A poll config, parsed and with its Expressions checked. A refusal is 422, with the domain
     code (poll_invalid, poll_interval_too_short, expression_invalid) in errors[].code."""
     try:
-        parsed = parse_poll_config(config)
+        parsed = parse_poll_config(config, min_interval_s=_min_interval_s(request))
         check_expressions(parsed, request.app.state.expressions)
     except PollConfigError as exc:
         raise ProblemError(
@@ -228,7 +237,7 @@ async def create_trigger(
     cron_parts: tuple[CronConfig, ZoneInfo] | None = None
     poll_config: PollConfig | None = None
     if body.kind == "cron":
-        config, parsed, zone = _validate_cron_config(body.config)
+        config, parsed, zone = _validate_cron_config(request, body.config)
         cron_parts = (parsed, zone)
         token = None
     elif body.kind == "poll":
@@ -341,14 +350,14 @@ async def update_trigger(
         rebaseline = False
         if row["kind"] == "cron":
             # Editing the expression or the timezone recomputes the next fire from now.
-            config, parsed, zone = _validate_cron_config(body.config)
+            config, parsed, zone = _validate_cron_config(request, body.config)
             if config != row["config"]:
                 next_fire_at = first_fire_after(parsed, zone, await _app_now(conn))
         elif row["kind"] == "poll":
             poll_config = _validate_poll_config(request, body.config)
             await _check_request_credential(conn, ctx.workspace_id, poll_config)
             config = poll_config.to_json()
-            previous = parse_poll_config(row["config"])
+            previous = parse_poll_config(row["config"], min_interval_s=STORED_CONFIG_MIN_INTERVAL_S)
             rebaseline = (
                 row["disabled_at"] is not None
                 or previous.fetch_identity() != poll_config.fetch_identity()

@@ -4,7 +4,7 @@
 
 **Blocked by:** All other tickets (01–57)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The design doc has all 11 sections in the spec's outline
 - [x] The "Guarantees and where they stop" table links each guarantee to its mechanism, its gap and the test that proves it

@@ -46,7 +46,6 @@ from autoworkflows.triggers.signature import HmacConfig, SignatureRefused, verif
 
 WEBHOOK_BODY_LIMIT = 1024 * 1024
 # Deliveries per Trigger: a bucket of this many tokens, refilled over one minute.
-WEBHOOK_PER_MINUTE = 60
 MAX_IDEMPOTENCY_KEY_LENGTH = 200
 IDEMPOTENCY_HEADER = "idempotency-key"
 STRIPPED_HEADERS = frozenset({"cookie", "authorization"})
@@ -350,15 +349,17 @@ async def _verify_signature(
         raise WebhookError(401, exc.code, SIGNATURE_TITLES[exc.code]) from None
 
 
-async def _take_delivery_token(engine: AsyncEngine, target: WebhookTarget) -> float | None:
-    """Take one delivery token from the Trigger's bucket. None when taken, otherwise the seconds
-    until the next one is available."""
+async def _take_delivery_token(
+    engine: AsyncEngine, target: WebhookTarget, per_minute: int
+) -> float | None:
+    """Take one delivery token from the Trigger's bucket, which holds `per_minute` tokens (the
+    `webhook_per_min` quota). None when taken, otherwise the seconds until the next one is due."""
     async with tenant_transaction(engine, target.workspace_id) as conn:
         return await take_token(
             conn,
             target.workspace_id,
             f"webhook:{target.trigger_id}",
-            capacity=WEBHOOK_PER_MINUTE,
+            capacity=per_minute,
             per_seconds=60.0,
         )
 
@@ -384,14 +385,14 @@ async def accept_webhook(
     async with tenant_transaction(engine, target.workspace_id) as conn:
         await _check_workflow_available(conn, target.workflow_id, lock=False)
 
-    wait_s = await _take_delivery_token(engine, target)
+    wait_s = await _take_delivery_token(engine, target, quotas.webhook_per_min)
     if wait_s is not None:
         retry_after = max(1, math.ceil(wait_s))
         raise WebhookError(
             429,
             "rate_limited",
             "This webhook is receiving too many requests",
-            detail=f"At most {WEBHOOK_PER_MINUTE} deliveries a minute are accepted.",
+            detail=f"At most {quotas.webhook_per_min} deliveries a minute are accepted.",
             headers={"Retry-After": str(retry_after)},
         )
 

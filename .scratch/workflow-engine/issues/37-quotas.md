@@ -10,3 +10,4 @@
 - [x] An exhausted daily quota rejects new Runs with 429, naming the quota and when it resets
 - [x] Steps already running finish
 - [x] Limits on Workflows and Nodes per Workflow are checked at save and Publish
+- Lead (code review): the `AW_QUOTA_*` settings for HTTP, Discord, webhook, Loop items, minimum schedule interval and maximum run timeout were defined but not read; they are now enforced (`tests/test_quota_settings.py`). The interval quota is checked when a Trigger is saved, not when it fires, so raising it does not disable existing Triggers.

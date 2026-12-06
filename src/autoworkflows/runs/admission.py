@@ -80,12 +80,18 @@ async def lock_workflow(
 
 
 async def running_count(conn: AsyncConnection, workflow_id: uuid.UUID) -> int:
-    """Runs of the Workflow in status 'running'. Read under the Workflow lock, so it is exact."""
+    """Root Runs of the Workflow in status 'running': the slots `max_concurrent_runs` caps. Child
+    Runs (spec "Body Workflows") ignore the cap, so they hold no slot. Read under the Workflow
+    lock, so it is exact."""
     count = (
         await conn.execute(
             select(func.count())
             .select_from(runs)
-            .where(runs.c.workflow_id == workflow_id, runs.c.status == "running")
+            .where(
+                runs.c.workflow_id == workflow_id,
+                runs.c.status == "running",
+                runs.c.parent_run_id.is_(None),
+            )
         )
     ).scalar_one()
     return int(count)

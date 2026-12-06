@@ -374,6 +374,27 @@ async def test_a_child_ignores_the_body_concurrency_cap(
     assert len(await _child_runs(client, body_id)) == 1
 
 
+async def test_a_running_child_does_not_take_a_root_runs_slot_of_the_body(
+    workspace_factory: WorkspaceFactory,
+    as_workspace: AsWorkspace,
+    engine_harness: EngineHarness,
+) -> None:
+    """Only Root Runs count against `max_concurrent_runs`. A Child Run that is still running
+    holds no slot, so a manual Root Run of the capped body is admitted at once."""
+    client = await _client(workspace_factory, as_workspace)
+    body_id = await _published(client, graph([node("wait", "delay", duration_s=3600)]), "Body")
+    await _patch(client, body_id, max_concurrent_runs=1, on_limit="queue")
+    parent_id = await _published(client, graph([sub("call", body_id)]), "Parent")
+    await _start(client, parent_id)
+    await engine_harness.run_until_idle()
+    [child] = await _child_runs(client, body_id)
+    assert child["status"] == "running"
+
+    root_id = await _start(client, body_id)
+
+    assert (await get_run(client, root_id))["status"] == "running"
+
+
 # ---- lock order under concurrent child finishes -------------------------------------------------
 
 

@@ -39,7 +39,7 @@ from autoworkflows.nodes.http import bind_credential, parse_body
 from autoworkflows.nodes.sdk import Fail, OutboundBlocked, OutboundTransportError
 from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, StorageFull, create_run
 from autoworkflows.runs.quotas import QuotaExceeded
-from autoworkflows.triggers.cron import workflow_runnable
+from autoworkflows.triggers.cron import STORED_CONFIG_MIN_INTERVAL_S, workflow_runnable
 from autoworkflows.triggers.poll import (
     KIND,
     MAX_CONSECUTIVE_FAILURES,
@@ -84,7 +84,7 @@ async def poll_trigger(ctx: JobContext) -> None:
     if snapshot is None:
         return
     try:
-        config = parse_poll_config(snapshot["config"])
+        config = parse_poll_config(snapshot["config"], min_interval_s=STORED_CONFIG_MIN_INTERVAL_S)
     except PollConfigError as exc:
         logger.error("poll trigger %s has an unusable config (%s); not polled", trigger_id, exc)
         return

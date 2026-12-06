@@ -42,7 +42,9 @@ router = APIRouter(tags=["workflows"])
 
 Name = Annotated[str, Field(min_length=1, max_length=100)]
 PositiveInt = Annotated[int, Field(gt=0)]
-RunTimeoutSeconds = Annotated[int, Field(ge=1, le=604800)]
+# The upper bound is the `max_run_timeout_s` quota, which comes from settings, so update_workflow
+# checks it (_check_run_timeout) and not this model.
+RunTimeoutSeconds = Annotated[int, Field(ge=1)]
 OnLimit = Literal["queue", "drop"]
 
 # Fields that may be omitted but not set to null. max_concurrent_runs is nullable on purpose:
@@ -162,6 +164,25 @@ def _validate_draft(request: Request, draft: Any) -> None:
             "graph_invalid",
             "The workflow draft is invalid",
             errors=issues,
+        )
+
+
+def _check_run_timeout(request: Request, run_timeout_s: int) -> None:
+    """The run timeout may not exceed the Workspace's `max_run_timeout_s` quota. Refused with the
+    same 422 shape as a request-model error."""
+    limit = _quotas(request).max_run_timeout_s
+    if run_timeout_s > limit:
+        raise ProblemError(
+            422,
+            "request_invalid",
+            "Request body or parameters are invalid",
+            errors=[
+                {
+                    "path": "/run_timeout_s",
+                    "code": "less_than_equal",
+                    "message": f"Input should be less than or equal to {limit}",
+                }
+            ],
         )
 
 
@@ -286,6 +307,8 @@ async def update_workflow(
     engine: EngineDep,
 ) -> dict[str, Any]:
     _reject_explicit_nulls(body)
+    if body.run_timeout_s is not None:
+        _check_run_timeout(request, body.run_timeout_s)
     if body.output_expression is not None:
         _check_output_expression(request, body.output_expression)
     draft_issues: list[dict[str, str]] | None = None

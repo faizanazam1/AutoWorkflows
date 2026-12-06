@@ -24,6 +24,7 @@ from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
+from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.retries import (
     http_status_retryable,
     parse_retry_after,
@@ -64,8 +65,12 @@ class DiscordNode(NodeType):
     ports: ClassVar[tuple[str, ...]] = ("main",)
     literal_fields: ClassVar[tuple[str, ...]] = ("/credential_id",)
     credential_fields: ClassVar[tuple[str, ...]] = ("/credential_id",)
-    # 20 posts a minute per Workspace (spec "Quotas": Discord 20/min). One bucket for all webhooks.
-    rate_limit: ClassVar[tuple[int, float] | None] = (20, 60.0)
+
+    # `aw_quota_discord_per_min` posts a minute per Workspace (spec "Quotas": Discord 20/min).
+    # One bucket for all webhooks.
+    @classmethod
+    def rate_limit_for(cls, quotas: Quotas) -> tuple[int, float] | None:
+        return (quotas.discord_per_min, 60.0)
 
     @classmethod
     def rate_limit_key(cls, config: BaseModel) -> str | None:

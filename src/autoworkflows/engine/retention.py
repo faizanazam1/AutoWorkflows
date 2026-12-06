@@ -6,7 +6,9 @@ One run of prune does, in order:
 2. Deletes finished root Runs older than that, in batches of `batch_size`, each batch in its own
    transaction. Their Steps, attempts and events go by cascade. A Run is a root when it has no
    parent Run; its child Runs go with it.
-3. Guest Workspaces idle for 24 h are handled in two passes, one hour apart. The first pass
+3. Deletes finished Jobs (`succeeded` or `failed`) whose `finished_at` is older than
+   `FINISHED_JOB_MAX_AGE`, in batches the same way. Queued and running Jobs are never deleted.
+4. Guest Workspaces idle for 24 h are handled in two passes, one hour apart. The first pass
    cancels their non-terminal Runs. A later pass deletes a Guest Workspace once it is idle and
    has no non-terminal Runs. The candidates for deletion are chosen before this run cancels
    anything, so a Guest cancelled in this run is deleted by the next hour's run.
@@ -34,6 +36,8 @@ from autoworkflows.infra.schema import (
 from autoworkflows.runs import end_run
 
 GUEST_IDLE = timedelta(hours=24)
+# A finished Job is kept this long, then pruned. Jobs are the queue's record, not user data.
+FINISHED_JOB_MAX_AGE = timedelta(days=7)
 OPEN_RUN_STATUSES = ("queued", "running")
 FINISHED_RUN_STATUSES = ("succeeded", "failed", "cancelled")
 FINISHED_STEP_STATUSES = ("succeeded", "failed", "skipped", "upstream_failed", "cancelled")
@@ -45,6 +49,19 @@ _DELETE_FINISHED_ROOTS_SQL = text(
       WHERE parent_run_id IS NULL
         AND status IN ('succeeded', 'failed', 'cancelled')
         AND finished_at < app_now() - make_interval(days => :days)
+      ORDER BY finished_at, id
+      LIMIT :batch_size
+    )
+    """
+)
+
+
+_DELETE_FINISHED_JOBS_SQL = text(
+    """
+    DELETE FROM jobs WHERE id IN (
+      SELECT id FROM jobs
+      WHERE status IN ('succeeded', 'failed')
+        AND finished_at < app_now() - make_interval(secs => :secs)
       ORDER BY finished_at, id
       LIMIT :batch_size
     )
@@ -65,6 +82,7 @@ async def prune(ctx: JobContext) -> None:
     async with ctx.engine.begin() as conn:
         state = await ctx.space.refresh(conn)
     await _delete_finished_roots(ctx, state.retention_days)
+    await _delete_finished_jobs(ctx)
     await prune_poll_seen_keys(
         ctx.engine,
         max_age=SEEN_MAX_AGE,
@@ -140,6 +158,18 @@ async def _delete_finished_roots(ctx: JobContext, days: int) -> None:
         async with ctx.engine.begin() as conn:
             result = await conn.execute(
                 _DELETE_FINISHED_ROOTS_SQL, {"days": days, "batch_size": ctx.batch_size}
+            )
+        if result.rowcount < ctx.batch_size:
+            return
+        await ctx.renew()
+
+
+async def _delete_finished_jobs(ctx: JobContext) -> None:
+    while True:
+        async with ctx.engine.begin() as conn:
+            result = await conn.execute(
+                _DELETE_FINISHED_JOBS_SQL,
+                {"secs": FINISHED_JOB_MAX_AGE.total_seconds(), "batch_size": ctx.batch_size},
             )
         if result.rowcount < ctx.batch_size:
             return

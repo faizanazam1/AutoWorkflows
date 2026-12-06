@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.domain.expression_data import build_expression_data
 from autoworkflows.domain.graph import Graph, RetrySpec
+from autoworkflows.domain.quotas import Quotas
 from autoworkflows.engine.credentials import EngineCredentials
 from autoworkflows.engine.email import (
     EmailService,
@@ -231,7 +232,7 @@ async def run_claimed_step(
     # so it costs no Attempt and no retry budget. A Step that failed before execute makes no
     # outbound request, so it does not draw on a bucket.
     if isinstance(outcome, _Ready):
-        wait_s = await _take_outbound_token(engine, claimed, outcome)
+        wait_s = await _take_outbound_token(engine, claimed, outcome, error_workflow.quotas)
         if wait_s is not None:
             async with engine.begin() as conn:
                 deferred = await defer_step(conn, claimed, wait_s)
@@ -304,6 +305,7 @@ async def run_claimed_step(
                     redactor,
                     side_effects,
                     mail,
+                    quotas=error_workflow.quotas,
                 ),
             )
         finally:
@@ -363,12 +365,13 @@ async def _with_lease(
 
 
 async def _take_outbound_token(
-    engine: AsyncEngine, claimed: ClaimedStep, ready: _Ready
+    engine: AsyncEngine, claimed: ClaimedStep, ready: _Ready, quotas: Quotas
 ) -> float | None:
     """Take one token from the Step's outbound bucket, if its Node type has one. Returns None
-    when the Step may run now, otherwise the seconds until a token is available."""
+    when the Step may run now, otherwise the seconds until a token is available. The bucket's
+    capacity is the Workspace's quota for it (`rate_limit_for`)."""
     key = ready.node_cls.rate_limit_key(ready.config)
-    limit = ready.node_cls.rate_limit
+    limit = ready.node_cls.rate_limit_for(quotas)
     if key is None or limit is None:
         return None
     capacity, per_seconds = limit
@@ -484,6 +487,8 @@ async def _execute(
     redactor: Redactor,
     side_effects: SideEffectPort,
     mail: EmailPort,
+    *,
+    quotas: Quotas,
 ) -> NodeResult:
     ctx = StepContext(
         run_id=claimed.run_id,
@@ -501,6 +506,7 @@ async def _execute(
         credentials=credentials,
         side_effect=side_effects,
         email=mail,
+        quotas=quotas,
         resume=inputs.resume,
         state=inputs.state,
     )

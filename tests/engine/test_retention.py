@@ -228,3 +228,62 @@ async def test_the_hourly_prune_job_is_enqueued_once_per_hour(
     db.advance_time(timedelta(hours=1))
     assert await engine_harness.enqueue_scheduled_jobs() is True
     assert await _scalar(db, "SELECT count(*) FROM jobs WHERE kind = 'prune'") == 2
+
+
+async def _seed_job(db: TestDatabase, *, status: str, age_days: int, future: bool = False) -> Any:
+    """A Job row written straight to the table. Its clock is the fake clock. `future` makes a
+    queued Job unavailable and a running Job's lease unexpired, so no worker claims it here."""
+    async with db.owner_engine.begin() as conn:
+        return (
+            await conn.execute(
+                text(
+                    """
+                    INSERT INTO jobs (id, kind, payload, status, available_at, lease_id,
+                                      lease_expires_at, attempt, created_at, finished_at)
+                    SELECT gen_random_uuid(), 'test_noop', '{}'::jsonb, :status,
+                      CASE WHEN CAST(:future AS boolean)
+                        THEN app_now() + make_interval(days => 1)
+                        ELSE app_now() - make_interval(days => CAST(:age AS int)) END,
+                      CASE WHEN :status = 'running' THEN gen_random_uuid() END,
+                      CASE WHEN :status = 'running' AND CAST(:future AS boolean)
+                        THEN app_now() + make_interval(days => 1) END,
+                      1,
+                      app_now() - make_interval(days => CAST(:age AS int)),
+                      CASE WHEN :status IN ('succeeded', 'failed')
+                        THEN app_now() - make_interval(days => CAST(:age AS int)) END
+                    RETURNING id
+                    """
+                ),
+                {"status": status, "age": age_days, "future": future},
+            )
+        ).scalar_one()
+
+
+async def _surviving(db: TestDatabase, ids: list[Any]) -> set[Any]:
+    async with db.owner_engine.connect() as conn:
+        rows = await conn.execute(text("SELECT id FROM jobs WHERE id = ANY(:ids)"), {"ids": ids})
+        return {row.id for row in rows}
+
+
+async def test_prune_deletes_finished_jobs_older_than_seven_days_and_keeps_the_rest(
+    db: TestDatabase,
+    engine_harness: EngineHarness,
+    settings: Settings,
+) -> None:
+    settings.prune_batch_size = 2  # three old finished Jobs take two batches
+    old = [
+        await _seed_job(db, status="succeeded", age_days=8),
+        await _seed_job(db, status="failed", age_days=8),
+        await _seed_job(db, status="succeeded", age_days=30),
+    ]
+    recent = [
+        await _seed_job(db, status="succeeded", age_days=6),
+        await _seed_job(db, status="failed", age_days=1),
+    ]
+    queued = await _seed_job(db, status="queued", age_days=30, future=True)
+    running = await _seed_job(db, status="running", age_days=30, future=True)
+
+    await _prune(engine_harness)
+
+    assert await _surviving(db, old) == set()
+    assert await _surviving(db, [*recent, queued, running]) == {*recent, queued, running}

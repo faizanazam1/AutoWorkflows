@@ -643,7 +643,6 @@
           "run_timeout_s": {
             "anyOf": [
               {
-                "maximum": 604800.0,
                 "minimum": 1.0,
                 "type": "integer"
               },

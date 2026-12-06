@@ -13,6 +13,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from pydantic import BaseModel, Field
 
 from autoworkflows.domain.credentials import SecretError, parse_secret
+from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.retries import (
     http_status_retryable,
     parse_retry_after,
@@ -91,14 +92,18 @@ class HttpNode(NodeType):
     credential_fields: ClassVar[tuple[str, ...]] = ("/credential_id",)
     # `select` runs over {"response": <output>}, so that is the only root its references may use.
     local_expression_roots: ClassVar[Mapping[str, str]] = {"/select": "response"}
-    # 30 requests a minute to each host, per Workspace (spec "Quotas": outbound HTTP 30/min).
-    rate_limit: ClassVar[tuple[int, float] | None] = (30, 60.0)
+
+    # `aw_quota_http_per_min` requests a minute per Workspace (spec "Quotas": outbound HTTP 30/min).
+    # One bucket for every host, so the Workspace's outbound requests share it.
+    @classmethod
+    def rate_limit_for(cls, quotas: Quotas) -> tuple[int, float] | None:
+        return (quotas.http_per_min, 60.0)
 
     @classmethod
     def rate_limit_key(cls, config: BaseModel) -> str | None:
         assert isinstance(config, HttpConfig)
-        host = urlsplit(config.url).hostname
-        return f"http:{host}" if host else None
+        # A URL with no host draws on no bucket, as before; every other request shares "http".
+        return "http" if urlsplit(config.url).hostname else None
 
     async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
         assert isinstance(config, HttpConfig)

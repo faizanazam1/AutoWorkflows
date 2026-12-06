@@ -31,7 +31,7 @@ from autoworkflows.nodes.sdk import (
 )
 
 # The limits of the items Expression. Over either one the Step fails; the list is never truncated.
-MAX_ITEMS = 100
+# The item count is the `loop_items` quota (settings); the size is fixed.
 MAX_ITEMS_BYTES = 256 * 1024
 
 
@@ -68,7 +68,7 @@ class LoopNode(NodeType):
 
 async def _start(ctx: StepContext, config: LoopConfig) -> NodeResult:
     items = await ctx.evaluate(config.items)
-    refusal = _items_refusal(items)
+    refusal = _items_refusal(items, ctx.quotas.loop_items)
     if refusal is not None:
         return refusal
     assert isinstance(items, list)
@@ -89,7 +89,7 @@ async def _start(ctx: StepContext, config: LoopConfig) -> NodeResult:
     return Suspend(spawn_children=first, state=state)
 
 
-def _items_refusal(items: Any) -> Fail | None:
+def _items_refusal(items: Any, max_items: int) -> Fail | None:
     """Why the items cannot be looped over, or None when they can."""
     if not isinstance(items, list):
         kind = "nothing" if items is None else type(items).__name__
@@ -98,10 +98,10 @@ def _items_refusal(items: Any) -> Fail | None:
             f"the items Expression must return an array, not {kind}",
             retryable=False,
         )
-    if len(items) > MAX_ITEMS:
+    if len(items) > max_items:
         return Fail(
             "loop_items_too_many",
-            f"the items Expression returned {len(items)} items; the limit is {MAX_ITEMS}",
+            f"the items Expression returned {len(items)} items; the limit is {max_items}",
             retryable=False,
         )
     size = len(json.dumps(items, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))

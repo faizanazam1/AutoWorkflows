@@ -1,6 +1,6 @@
 # AutoWorkflows design doc
 
-Status: describes the code as built. Railway measurements are pending (ticket 02); section 9 marks them. Three statements describe the code after a fix in progress, and are not yet true of it: Child Runs do not take the body's concurrency slots (5.6), finished Jobs older than 7 days are pruned hourly (6.7), and outbound HTTP is limited per Workspace, not per host (5.1, 8.7). The quotas read their `AW_QUOTA_*` variables after the same fix.
+Status: describes the code as built. Railway measurements are pending (ticket 02); section 9 marks them.
 
 The spec is `.scratch/workflow-engine/spec.md`. Where the code differs from it, this doc describes the code and says so. Vocabulary follows [GLOSSARY.md](../GLOSSARY.md). Decisions are in [docs/adr/](adr/). Where the lead engineer's engine design and the code disagree, the code is stated here and the difference is listed in section 10.
 

@@ -283,7 +283,7 @@ def test_london_fall_back_overlap_fires_once() -> None:
 @pytest.mark.parametrize("expression", ["* * * * *", "*/4 * * * *", "0,4 * * * *", "0,1 * * * *"])
 def test_gaps_under_five_minutes_are_rejected(expression: str) -> None:
     with pytest.raises(CronError) as info:
-        check_schedule(expression, "UTC")
+        check_schedule(expression, "UTC", min_interval_s=300)
     assert info.value.code == "cron_interval_too_short"
 
 
@@ -291,24 +291,24 @@ def test_gaps_under_five_minutes_are_rejected(expression: str) -> None:
     "expression", ["*/5 * * * *", "0 * * * *", "0,5 * * * *", "30 1 * * *", "0 9 * * 1-5"]
 )
 def test_gaps_of_five_minutes_or_more_are_accepted(expression: str) -> None:
-    assert check_schedule(expression, "America/New_York") == NY
+    assert check_schedule(expression, "America/New_York", min_interval_s=300) == NY
 
 
 def test_five_minute_gap_across_dst_is_accepted() -> None:
     # The fixed reference is 2000-01-01; a daily 01:30 New York cron always clears five minutes.
-    assert check_schedule("30 1 * * *", "America/New_York") == NY
+    assert check_schedule("30 1 * * *", "America/New_York", min_interval_s=300) == NY
 
 
 def test_check_schedule_reports_invalid_expression_and_timezone() -> None:
     with pytest.raises(CronError) as bad_expr:
-        check_schedule("61 * * * *", "UTC")
+        check_schedule("61 * * * *", "UTC", min_interval_s=300)
     assert bad_expr.value.code == "cron_invalid"
     with pytest.raises(CronError) as bad_tz:
-        check_schedule("0 9 * * *", "Mars/Olympus")
+        check_schedule("0 9 * * *", "Mars/Olympus", min_interval_s=300)
     assert bad_tz.value.code == "timezone_invalid"
 
 
 def test_check_schedule_rejects_a_never_firing_expression() -> None:
     with pytest.raises(CronError) as info:
-        check_schedule("0 0 30 2 *", "UTC")
+        check_schedule("0 0 30 2 *", "UTC", min_interval_s=300)
     assert info.value.code == "cron_invalid"

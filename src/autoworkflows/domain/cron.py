@@ -23,9 +23,9 @@ CODE_INVALID = "cron_invalid"
 CODE_TIMEZONE_INVALID = "timezone_invalid"
 CODE_INTERVAL_TOO_SHORT = "cron_interval_too_short"
 
-# The minimum gap between two consecutive fires, checked over the next INTERVAL_CHECK_FIRES fires
-# from a fixed reference (so the answer does not depend on when the check runs).
-MIN_INTERVAL_S = 300
+# The minimum gap between two consecutive fires (the `min_schedule_interval_s` quota) is checked
+# over the next INTERVAL_CHECK_FIRES fires from a fixed reference (so the answer does not depend
+# on when the check runs).
 INTERVAL_CHECK_FIRES = 100
 INTERVAL_REFERENCE = datetime(2000, 1, 1, tzinfo=UTC)
 
@@ -220,9 +220,10 @@ def next_fire(expression: str, tz: ZoneInfo, after: datetime) -> datetime:
     raise _invalid("the expression never fires")
 
 
-def check_schedule(expression: str, timezone: str) -> ZoneInfo:
+def check_schedule(expression: str, timezone: str, *, min_interval_s: int) -> ZoneInfo:
     """Validate an expression and timezone for a Trigger: they parse, the expression fires, and no
-    two of the next INTERVAL_CHECK_FIRES fires are closer than MIN_INTERVAL_S. Returns the zone."""
+    two of the next INTERVAL_CHECK_FIRES fires are closer than `min_interval_s`. Returns the
+    zone."""
     tz = parse_timezone(timezone)
     parse_expression(expression)
     fires: list[datetime] = []
@@ -232,10 +233,10 @@ def check_schedule(expression: str, timezone: str) -> ZoneInfo:
         fires.append(cursor)
     gaps = [later - earlier for earlier, later in zip(fires, fires[1:], strict=False)]
     shortest = min(gaps)
-    if shortest < timedelta(seconds=MIN_INTERVAL_S):
+    if shortest < timedelta(seconds=min_interval_s):
         raise CronError(
             CODE_INTERVAL_TOO_SHORT,
             f"the expression fires {int(shortest.total_seconds())} s apart; "
-            f"the minimum interval is {MIN_INTERVAL_S // 60} minutes",
+            f"the minimum interval is {min_interval_s // 60} minutes",
         )
     return tz

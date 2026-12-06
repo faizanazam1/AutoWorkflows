@@ -41,12 +41,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from autoworkflows.infra.expressions import ExpressionError, Expressions
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, jobs, triggers
-from autoworkflows.triggers.cron import workflow_runnable
+from autoworkflows.triggers.cron import STORED_CONFIG_MIN_INTERVAL_S, workflow_runnable
 
 logger = logging.getLogger("autoworkflows.triggers.poll")
 
 KIND = "poll_trigger"
-MIN_INTERVAL_S = 300
 DEFAULT_METHOD = "GET"
 METHODS = ("GET", "POST")
 MAX_TRIGGERS_PER_TICK = 50
@@ -124,8 +123,9 @@ class PollConfig:
         }
 
 
-def parse_poll_config(raw: Mapping[str, Any]) -> PollConfig:
-    """Validate the shape of a poll config and return it normalised. Raises PollConfigError.
+def parse_poll_config(raw: Mapping[str, Any], *, min_interval_s: int) -> PollConfig:
+    """Validate the shape of a poll config and return it normalised. Raises PollConfigError. The
+    interval must be at least `min_interval_s` (the `min_schedule_interval_s` quota).
 
     The Expressions are not parsed here: check_expressions does that, so the scheduler can read a
     stored config without an Expressions instance."""
@@ -138,11 +138,11 @@ def parse_poll_config(raw: Mapping[str, Any]) -> PollConfig:
     interval = raw.get("interval_s")
     if isinstance(interval, bool) or not isinstance(interval, int):
         raise PollConfigError(CODE_INVALID, "config/interval_s", "interval_s must be an integer")
-    if interval < MIN_INTERVAL_S:
+    if interval < min_interval_s:
         raise PollConfigError(
             CODE_INTERVAL_TOO_SHORT,
             "config/interval_s",
-            f"interval_s must be at least {MIN_INTERVAL_S} seconds",
+            f"interval_s must be at least {min_interval_s} seconds",
         )
     return PollConfig(request=request, items=items, dedupe_key=dedupe_key, interval_s=interval)
 
@@ -288,7 +288,7 @@ async def _handle_next_due(engine: AsyncEngine) -> bool:
             return False
         now = (await conn.execute(text("SELECT app_now()"))).scalar_one()
         try:
-            config = parse_poll_config(row["config"])
+            config = parse_poll_config(row["config"], min_interval_s=STORED_CONFIG_MIN_INTERVAL_S)
         except PollConfigError as exc:
             # Unreachable for a Trigger saved through the API. Disabling it keeps one bad row from
             # being selected on every tick.

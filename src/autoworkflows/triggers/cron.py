@@ -92,8 +92,11 @@ class CronContext:
     space: SpaceGuard
 
 
-def parse_cron_config(raw: Mapping[str, Any]) -> tuple[CronConfig, ZoneInfo]:
-    """Validate a cron config. Returns the normalised config and its zone.
+def parse_cron_config(
+    raw: Mapping[str, Any], *, min_interval_s: int
+) -> tuple[CronConfig, ZoneInfo]:
+    """Validate a cron config against the `min_schedule_interval_s` quota. Returns the normalised
+    config and its zone.
 
     Raises CronConfigError."""
     unknown = sorted(set(raw) - _CONFIG_FIELDS)
@@ -107,7 +110,7 @@ def parse_cron_config(raw: Mapping[str, Any]) -> tuple[CronConfig, ZoneInfo]:
         raise CronConfigError(CODE_TIMEZONE_INVALID, "config/timezone", "timezone must be a string")
     normalized = " ".join(expression.split())
     try:
-        zone = check_schedule(normalized, timezone)
+        zone = check_schedule(normalized, timezone, min_interval_s=min_interval_s)
     except CronError as exc:
         path = "config/timezone" if exc.code == CODE_TIMEZONE_INVALID else "config/expression"
         raise CronConfigError(exc.code, path, exc.message) from exc
@@ -159,10 +162,15 @@ async def _handle_next_due(engine: AsyncEngine, ctx: CronContext) -> bool:
     return True
 
 
+# The interval quota is enforced when a Trigger is saved. A stored config is re-parsed with no
+# minimum, so raising the quota later does not disable Triggers that were valid when saved.
+STORED_CONFIG_MIN_INTERVAL_S = 0
+
+
 async def _fire_or_skip(conn: AsyncConnection, row: Any, now: datetime, ctx: CronContext) -> None:
     """Fire the Trigger's latest missed fire if it is in the grace window, then advance it."""
     try:
-        config, zone = parse_cron_config(row["config"])
+        config, zone = parse_cron_config(row["config"], min_interval_s=STORED_CONFIG_MIN_INTERVAL_S)
         fire_at = latest_fire_within_grace(config.expression, zone, now)
         next_at: datetime | None = first_fire_after(config, zone, now)
     except (CronError, CronConfigError) as exc:

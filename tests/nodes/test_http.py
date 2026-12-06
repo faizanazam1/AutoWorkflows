@@ -20,7 +20,7 @@ from autoworkflows.nodes.sdk import (
     StepContext,
 )
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
-from tests.harness.engine import EngineHarness
+from tests.harness.engine import DEFAULT_QUOTAS, EngineHarness
 from tests.harness.http_server import SCRIPTED_HOST, FakeResolver, Reply, ScriptedHttpServer
 from tests.harness.workflows import edge, graph, node, publish_workflow
 
@@ -520,6 +520,7 @@ def _context(http: Any) -> StepContext:
         trigger=None,
         steps={},
         evaluate=evaluate,
+        quotas=DEFAULT_QUOTAS,
         http=http,
     )
 

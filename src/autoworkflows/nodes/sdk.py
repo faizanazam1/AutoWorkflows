@@ -14,6 +14,8 @@ from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
+from autoworkflows.domain.quotas import Quotas
+
 PortName = str
 
 # Widget markers the editor reads from a config field's JSON Schema (ticket 44). The frontend picks
@@ -337,6 +339,7 @@ class StepContext:
 
     `evaluate_with(expr, data)` evaluates an Expression against arbitrary data, with the same
     rules. `http` is the SSRF-guarded client (spec "Outbound integrations and protection").
+    `quotas` are the Workspace's quota values (settings), for a limit a Node enforces itself.
     """
 
     run_id: uuid.UUID
@@ -348,6 +351,7 @@ class StepContext:
     trigger: Any
     steps: Mapping[str, Mapping[str, Any]]
     evaluate: Callable[[str], Awaitable[Any]]
+    quotas: Quotas
     resume: dict[str, Any] | None = None
     state: Any = None
     log: LogSink = _discard_log
@@ -384,10 +388,18 @@ class NodeType(ABC):
     local_expression_roots: ClassVar[Mapping[str, str]] = {}
     default_retry: ClassVar[RetryPolicy] = RetryPolicy()
     # The outbound token bucket a Step draws on before its Attempt begins (spec "Outbound
-    # integrations and protection"): `rate_limit` is (capacity, per_seconds), and
+    # integrations and protection"): `rate_limit_for(quotas)` is (capacity, per_seconds), and
     # `rate_limit_key(config)` names the bucket within the Workspace, or None for no bucket. An
-    # empty bucket defers the Step (engine-design.md "Attempt begin"); it spends no Attempt.
+    # empty bucket defers the Step (engine-design.md "Attempt begin"); it spends no Attempt. A
+    # Node type whose capacity is a Workspace quota overrides rate_limit_for; the default returns
+    # the class attribute `rate_limit`.
     rate_limit: ClassVar[tuple[int, float] | None] = None
+
+    @classmethod
+    def rate_limit_for(cls, quotas: Quotas) -> tuple[int, float] | None:
+        """The bucket's (capacity, per_seconds) for this Workspace, or None for no bucket."""
+        del quotas
+        return cls.rate_limit
 
     @classmethod
     def rate_limit_key(cls, config: BaseModel) -> str | None:
