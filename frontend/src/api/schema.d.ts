@@ -354,6 +354,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Run
+         * @description Cancel a queued or running Run at once (spec "Cancellation, Replay and Re-run"). The Run and
+         *     its unfinished Steps become `cancelled` in this request; a worker running one of them stops it
+         *     at its next heartbeat. A Run that is already cancelled answers 200 with the Run and changes
+         *     nothing. Any other finished Run answers 409 `run_finished`.
+         */
+        post: operations["cancel_run_api_v1_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/events": {
         parameters: {
             query?: never;
@@ -631,11 +654,32 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Workflow Runs */
+        /**
+         * List Workflow Runs
+         * @description Runs of a Workflow, newest first. Test Runs are included; `trigger_kind=test` lists only
+         *     them.
+         */
         get: operations["list_workflow_runs_api_v1_workflows__workflow_id__runs_get"];
         put?: never;
         /** Start Run */
         post: operations["start_run_api_v1_workflows__workflow_id__runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workflows/{workflow_id}/test-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Test Run */
+        post: operations["start_test_run_api_v1_workflows__workflow_id__test_runs_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -863,6 +907,13 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+        };
+        /** TestRunStart */
+        TestRunStart: {
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            };
         };
         /** TokenIn */
         TokenIn: {
@@ -1687,6 +1738,39 @@ export interface operations {
             };
         };
     };
+    cancel_run_api_v1_runs__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_run_events_api_v1_runs__run_id__events_get: {
         parameters: {
             query?: {
@@ -2305,6 +2389,7 @@ export interface operations {
                 /** @description id of the last item seen */
                 cursor?: string | null;
                 limit?: number;
+                trigger_kind?: ("manual" | "webhook" | "cron" | "poll" | "error_workflow" | "child" | "test" | "replay" | "rerun") | null;
             };
             header?: never;
             path: {
@@ -2348,6 +2433,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RunStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_test_run_api_v1_workflows__workflow_id__test_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestRunStart"];
             };
         };
         responses: {

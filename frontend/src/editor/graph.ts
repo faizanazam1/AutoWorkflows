@@ -152,6 +152,27 @@ export function withoutEdge(draft: Draft, id: string): Draft {
   return { ...draft, edges: draft.edges.filter((edge) => edge.id !== id) };
 }
 
+/** Replaces one Node's config. Its key, type, ports and canvas position are kept. */
+export function withNodeConfig(
+  draft: Draft,
+  key: string,
+  config: Record<string, unknown>,
+): Draft {
+  return {
+    ...draft,
+    nodes: draft.nodes.map((node) =>
+      node.key === key ? { ...node, config } : node,
+    ),
+  };
+}
+
+/** True when the Node already has an Edge from its error port (the "continue on error" Edge). */
+export function hasErrorEdge(draft: Draft, key: string): boolean {
+  return draft.edges.some(
+    (edge) => edge.from === key && edge.port === NODE_ERROR_PORT,
+  );
+}
+
 export function withNode(draft: Draft, node: DraftNode): Draft {
   return { ...draft, nodes: [...draft.nodes, node] };
 }

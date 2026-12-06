@@ -14,42 +14,15 @@
  * Everything here is pure. The draft is never mutated.
  */
 import type { Draft, DraftNode } from "../api/types";
+import { CLOSE, findClose, OPEN } from "../expressions/template";
 
 const KEY_PATTERN = /^[a-z0-9_]{1,40}$/;
-const OPEN = "{{";
-const CLOSE = "}}";
 
 export class RenameError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "RenameError";
   }
-}
-
-/** Mirrors domain/templates.py `_find_close`: the `}}` ending a placeholder that starts at `pos`, or -1. */
-function findClose(value: string, pos: number): number {
-  let depth = 0;
-  let quote: string | null = null;
-  let i = pos;
-  while (i < value.length) {
-    const char = value[i] as string;
-    if (quote !== null) {
-      if (char === "\\") {
-        i += 2;
-        continue;
-      }
-      if (char === quote) quote = null;
-    } else if (char === '"' || char === "'" || char === "`") {
-      quote = char;
-    } else if (char === "(" || char === "[" || char === "{") {
-      depth += 1;
-    } else if (char === ")" || char === "]" || char === "}") {
-      if (char === "}" && depth === 0 && value.startsWith(CLOSE, i)) return i;
-      depth = Math.max(0, depth - 1);
-    }
-    i += 1;
-  }
-  return -1;
 }
 
 const IDENTIFIER_CHAR = /[A-Za-z0-9_]/;

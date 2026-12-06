@@ -338,3 +338,58 @@ a {
     grid-template-columns: 1fr;
   }
 }
+
+/* Generated config forms (editor/forms): the Template and Expression widgets and the credential picker. */
+.aw-field {
+  display: grid;
+  gap: 0.25rem;
+  position: relative;
+}
+.aw-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.aw-suggestions {
+  position: absolute;
+  z-index: 10;
+  top: 100%;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0.25rem 0;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #bbb;
+  max-height: 12rem;
+  overflow: auto;
+}
+.aw-suggestions__item {
+  padding: 0.25rem 0.5rem;
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.aw-suggestions__item--on {
+  background: #e6eefc;
+}
+.aw-preview {
+  font-size: 0.85rem;
+  color: #333;
+}
+.aw-preview ul {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+}
+.aw-warnings {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+  color: #8a5a00;
+  font-size: 0.85rem;
+}
+.aw-problem {
+  color: #a40000;
+  font-size: 0.85rem;
+  margin: 0.25rem 0;
+}
+.aw-hint {
+  color: #555;
+  font-size: 0.85rem;
+}

@@ -8,13 +8,20 @@ the engine. An undefined result (a missing path, say) counts as false.
 
 from typing import ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from autoworkflows.nodes.sdk import Complete, NodeResult, NodeType, RetryPolicy, StepContext
+from autoworkflows.nodes.sdk import (
+    Complete,
+    NodeResult,
+    NodeType,
+    RetryPolicy,
+    StepContext,
+    expression_field,
+)
 
 
 class ConditionConfig(BaseModel):
-    expression: str = Field(min_length=1)
+    expression: str = expression_field(min_length=1)
 
 
 class ConditionNode(NodeType):

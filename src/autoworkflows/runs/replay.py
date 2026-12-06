@@ -45,6 +45,7 @@ class SourceRun:
     workflow_id: uuid.UUID
     workflow_version_id: uuid.UUID
     status: str
+    trigger_kind: str
     trigger_payload: dict[str, Any]
     lineage_id: uuid.UUID
 
@@ -88,6 +89,7 @@ async def load_source_run(conn: AsyncConnection, run_id: uuid.UUID, *, replay: b
                 runs.c.workflow_id,
                 runs.c.workflow_version_id,
                 runs.c.status,
+                runs.c.trigger_kind,
                 runs.c.trigger_payload,
                 runs.c.lineage_id,
             ).where(runs.c.id == run_id)
@@ -110,6 +112,7 @@ async def load_source_run(conn: AsyncConnection, run_id: uuid.UUID, *, replay: b
         workflow_id=row.workflow_id,
         workflow_version_id=row.workflow_version_id,
         status=row.status,
+        trigger_kind=row.trigger_kind,
         trigger_payload=row.trigger_payload,
         lineage_id=row.lineage_id,
     )

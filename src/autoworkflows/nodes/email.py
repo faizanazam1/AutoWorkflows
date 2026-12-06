@@ -12,7 +12,7 @@ duplicate case, and the provider has no idempotency header to close it (Brevo).
 
 from typing import ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from autoworkflows.nodes.sdk import (
     Complete,
@@ -22,14 +22,15 @@ from autoworkflows.nodes.sdk import (
     NodeResult,
     NodeType,
     StepContext,
+    template_field,
 )
 
 KIND = "email"
 
 
 class EmailConfig(BaseModel):
-    subject: str = Field(min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=10_000)
+    subject: str = template_field(min_length=1, max_length=200)
+    body: str = template_field(min_length=1, max_length=10_000)
 
 
 class EmailNode(NodeType):

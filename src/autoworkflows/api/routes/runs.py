@@ -21,7 +21,7 @@ from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError, quota_problem
-from autoworkflows.infra.audit import write_audit
+from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.schema import runs, step_attempts, step_runs
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import RegistryCatalog
@@ -30,7 +30,9 @@ from autoworkflows.runs import (
     ReplayRefused,
     ReplayRequest,
     RunCreationError,
+    StorageFull,
     create_run,
+    end_run,
     load_source_run,
 )
 from autoworkflows.runs.quotas import QuotaExceeded
@@ -104,6 +106,10 @@ def _creation_problem(exc: RunCreationError) -> ProblemError:
     )
 
 
+def _storage_problem(exc: StorageFull) -> ProblemError:
+    return ProblemError(503, "storage_full", "The database is full", exc.message)
+
+
 def _concurrency_problem(exc: ConcurrencyLimitReached) -> ProblemError:
     return ProblemError(429, "concurrency_limit", "Concurrency limit reached", exc.message)
 
@@ -154,6 +160,7 @@ async def start_run(
                     trigger_payload=body.payload,
                     catalog=catalog,
                     quotas=quotas,
+                    space=request.app.state.space,
                     idempotency_key=key,
                 )
         except RunCreationError as exc:
@@ -162,6 +169,8 @@ async def start_run(
             raise quota_problem(exc) from exc
         except ConcurrencyLimitReached as exc:
             raise _concurrency_problem(exc) from exc
+        except StorageFull as exc:
+            raise _storage_problem(exc) from exc
         except IntegrityError:
             # Only the idempotency key can collide with a fresh id, so a violation is a repeat.
             existing = await _run_by_key(conn, workflow_id, key) if key is not None else None
@@ -213,6 +222,7 @@ async def _start_from_run(
                 trigger_payload=source.trigger_payload,
                 catalog=catalog,
                 quotas=quotas,
+                space=request.app.state.space,
                 replay=ReplayRequest(source=source, points=replay_points)
                 if action == "replay"
                 else None,
@@ -226,6 +236,8 @@ async def _start_from_run(
             raise quota_problem(exc) from exc
         except ConcurrencyLimitReached as exc:
             raise _concurrency_problem(exc) from exc
+        except StorageFull as exc:
+            raise _storage_problem(exc) from exc
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
@@ -284,6 +296,44 @@ async def rerun_run(
         request=request,
         engine=engine,
     )
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_run(
+    run_id: uuid.UUID,
+    ctx: EditorContextDep,
+    engine: EngineDep,
+) -> dict[str, Any]:
+    """Cancel a queued or running Run at once (spec "Cancellation, Replay and Re-run"). The Run and
+    its unfinished Steps become `cancelled` in this request; a worker running one of them stops it
+    at its next heartbeat. A Run that is already cancelled answers 200 with the Run and changes
+    nothing. Any other finished Run answers 409 `run_finished`."""
+    async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        ended = await end_run(conn, run_id=run_id, status="cancelled")
+        if ended is None:
+            raise ProblemError(404, "not_found", "Run not found")
+        if not ended.ended and ended.prior_status != "cancelled":
+            raise ProblemError(
+                409,
+                "run_finished",
+                "The run has already finished",
+                f"The run is {ended.prior_status}, so it cannot be cancelled",
+            )
+        if ended.ended:
+            await write_audit(
+                conn,
+                workspace_id=ctx.workspace_id,
+                actor_user_id=ctx.user_id,
+                actor_api_key_id=ctx.api_key_id,
+                action="run.cancelled",
+                target_type="run",
+                target_id=str(run_id),
+                diff=diff_summary({"status": ended.prior_status}, {"status": "cancelled"}),
+            )
+        row = (
+            (await conn.execute(select(*_RUN_COLUMNS).where(runs.c.id == run_id))).mappings().one()
+        )
+    return dict(row)
 
 
 @router.get("/runs/{run_id}")
@@ -374,6 +424,11 @@ async def list_step_attempts(
     return {"items": rows, "next_cursor": None}
 
 
+TriggerKind = Literal[
+    "manual", "webhook", "cron", "poll", "error_workflow", "child", "test", "replay", "rerun"
+]
+
+
 @router.get("/workflows/{workflow_id}/runs")
 async def list_workflow_runs(
     workflow_id: uuid.UUID,
@@ -381,13 +436,18 @@ async def list_workflow_runs(
     engine: EngineDep,
     cursor: CursorParam = None,
     limit: LimitParam = DEFAULT_LIMIT,
+    trigger_kind: TriggerKind | None = None,
 ) -> dict[str, Any]:
+    """Runs of a Workflow, newest first. Test Runs are included; `trigger_kind=test` lists only
+    them."""
     query = (
         select(*_RUN_COLUMNS)
         .where(runs.c.workflow_id == workflow_id)
         .order_by(runs.c.id.desc())
         .limit(limit + 1)
     )
+    if trigger_kind is not None:
+        query = query.where(runs.c.trigger_kind == trigger_kind)
     if cursor is not None:
         query = query.where(runs.c.id < cursor)
     async with tenant_transaction(engine, ctx.workspace_id) as conn:

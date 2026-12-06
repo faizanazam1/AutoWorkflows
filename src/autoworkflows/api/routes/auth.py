@@ -299,6 +299,13 @@ async def create_guest(request: Request, response: Response) -> AccountOut:
     engine = request.app.state.engine
     ws_id, user_id = new_id(), new_id()
     async with tenant_transaction(engine, ws_id) as conn:
+        # No new Guest Workspace above 70 % of the storage budget (spec "Data limits and storage").
+        if (await request.app.state.space.state(conn)).level != "ok":
+            raise ProblemError(
+                503,
+                "storage_pressure",
+                "Guest Workspaces are paused while storage is nearly full",
+            )
         await conn.execute(
             users.insert().values(id=user_id, email=None, password_hash=None, is_guest=True)
         )

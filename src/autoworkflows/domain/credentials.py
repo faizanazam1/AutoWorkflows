@@ -31,10 +31,17 @@ MAX_SECRET_VALUE_LENGTH = 4096
 # RFC 9110 token characters: header and query parameter names.
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-# Discord webhook URLs: https://discord.com/api/webhooks/<id>/<token>, nothing else.
-_DISCORD_URL = re.compile(
-    r"https://(?:discord\.com|discordapp\.com)/api/webhooks/(?P<id>\d+)/(?P<token>[A-Za-z0-9_-]+)"
-)
+# Discord webhook URLs: <origin>/api/webhooks/<id>/<token>, nothing else. The origin must be one
+# of DISCORD_WEBHOOK_ORIGINS. Tests add the scripted server's origin to it (its only seam).
+DISCORD_WEBHOOK_ORIGINS: tuple[str, ...] = ("https://discord.com", "https://discordapp.com")
+_DISCORD_PATH = re.compile(r"/api/webhooks/(?P<id>\d+)/(?P<token>[A-Za-z0-9_-]+)")
+
+
+def _discord_match(url: str) -> re.Match[str] | None:
+    for origin in DISCORD_WEBHOOK_ORIGINS:
+        if url.startswith(origin + "/"):
+            return _DISCORD_PATH.fullmatch(url[len(origin) :])
+    return None
 
 
 class SecretError(ValueError):
@@ -125,7 +132,7 @@ def _check_kind_rules(kind: str, values: dict[str, Any]) -> None:
         raise SecretError(
             "/secret/username", "secret_invalid", "/secret/username cannot contain a colon"
         )
-    if kind == "discord_webhook" and not _DISCORD_URL.fullmatch(values["url"]):
+    if kind == "discord_webhook" and _discord_match(values["url"]) is None:
         raise SecretError(
             "/secret/url", "secret_invalid", "/secret/url is not a Discord webhook URL"
         )
@@ -148,7 +155,7 @@ def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
     if kind == "query":
         return [secret["value"]]
     if kind == "discord_webhook":
-        match = _DISCORD_URL.fullmatch(secret["url"])
+        match = _discord_match(secret["url"])
         token = match.group("token") if match is not None else ""
         return [secret["url"], token] if len(token) >= MIN_SECRET_VALUE_LENGTH else [secret["url"]]
     raise SecretError("/kind", "unknown_kind", f"unknown credential kind {kind!r}")

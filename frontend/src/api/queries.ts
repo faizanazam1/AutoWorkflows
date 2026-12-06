@@ -13,22 +13,27 @@ import {
   resendVerification,
   signup,
 } from "./auth";
+import { listCredentials } from "./credentials";
 import { listNodeTypes } from "./nodeTypes";
-import type { Account, Draft, Workflow } from "./types";
+import type { Account, Draft, Run, RunStep, Workflow } from "./types";
 import {
   archiveWorkflow,
   createWorkflow,
   disableWorkflow,
   enableWorkflow,
+  getRun,
   getWorkflow,
+  listRunSteps,
   listWorkflows,
   publishWorkflow,
   saveWorkflowDraft,
+  startTestRun,
 } from "./workflows";
 
 export const accountKey = ["auth", "me"] as const;
 export const workflowsKey = ["workflows"] as const;
 export const nodeTypesKey = ["node-types"] as const;
+export const credentialsKey = ["credentials"] as const;
 
 export function workflowKey(id: string) {
   return ["workflows", id] as const;
@@ -146,6 +151,11 @@ export function useNodeTypesQuery() {
   });
 }
 
+/** The Workspace's credentials, for the credential picker. Only metadata is read. */
+export function useCredentialsQuery() {
+  return useQuery({ queryKey: credentialsKey, queryFn: listCredentials });
+}
+
 /** Autosave. Each save puts the server's copy into the cache, so the next visit starts from it. */
 export function useSaveDraftMutation(id: string) {
   const queryClient = useQueryClient();
@@ -162,5 +172,49 @@ export function usePublishMutation(id: string) {
     mutationFn: () => publishWorkflow(id),
     onSettled: () =>
       queryClient.invalidateQueries({ queryKey: workflowKey(id) }),
+  });
+}
+
+/** How often a Test Run's status is read until it finishes. The live timeline (ticket 45) replaces this. */
+export const TEST_RUN_POLL_MS = 1000;
+
+export function isRunFinished(status: Run["status"]): boolean {
+  return (
+    status === "succeeded" || status === "failed" || status === "cancelled"
+  );
+}
+
+/** A Run and its Steps, read together. */
+export interface RunSnapshot {
+  run: Run;
+  steps: RunStep[];
+}
+
+export function useStartTestRunMutation(id: string) {
+  return useMutation({
+    mutationFn: (payload: Record<string, unknown>) => startTestRun(id, payload),
+  });
+}
+
+/**
+ * One Run with its Steps, polled once a second until the Run finishes. The Run is read first and
+ * the Steps after it, so a Run that reads as finished has its last Steps in the same snapshot.
+ */
+export function useRunSnapshotQuery(runId: string | null) {
+  return useQuery({
+    queryKey: ["runs", runId] as const,
+    enabled: runId !== null,
+    queryFn: async (): Promise<RunSnapshot> => {
+      if (runId === null) throw new Error("No run to read");
+      const run = await getRun(runId);
+      const { items } = await listRunSteps(runId);
+      return { run, steps: items };
+    },
+    refetchInterval: (query) => {
+      const snapshot = query.state.data;
+      return snapshot && isRunFinished(snapshot.run.status)
+        ? false
+        : TEST_RUN_POLL_MS;
+    },
   });
 }

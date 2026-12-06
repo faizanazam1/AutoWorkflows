@@ -20,6 +20,7 @@ from autoworkflows.api.routes.hooks import router as hooks_router
 from autoworkflows.api.routes.node_types import router as node_types_router
 from autoworkflows.api.routes.run_events import router as run_events_router
 from autoworkflows.api.routes.runs import router as runs_router
+from autoworkflows.api.routes.test_runs import router as test_runs_router
 from autoworkflows.api.routes.triggers import router as triggers_router
 from autoworkflows.api.routes.workflow_versions import router as workflow_versions_router
 from autoworkflows.api.routes.workflows import router as workflows_router
@@ -30,6 +31,7 @@ from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.email import ConsoleEmailSender, EmailSender
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.settings import Settings
+from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.nodes.registry import NodeRegistry, default_registry
 
 Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
@@ -81,6 +83,8 @@ def create_app(
     )
     app.state.engine = engine
     app.state.settings = settings
+    # The space guard (ticket 31): refuses Guest Workspaces above 70 % and Runs above 90 %.
+    app.state.space = SpaceGuard(settings)
     app.state.email_sender = email_sender or ConsoleEmailSender()
     app.state.node_registry = node_registry if node_registry is not None else default_registry
     app.state.expressions = pool
@@ -101,6 +105,7 @@ def create_app(
     app.include_router(api_keys_router, prefix="/api/v1")
     app.include_router(credentials_router, prefix="/api/v1")
     app.include_router(runs_router, prefix="/api/v1")
+    app.include_router(test_runs_router, prefix="/api/v1")
     app.include_router(dead_letter_router, prefix="/api/v1")
     app.include_router(run_events_router, prefix="/api/v1")
     app.include_router(triggers_router, prefix="/api/v1")

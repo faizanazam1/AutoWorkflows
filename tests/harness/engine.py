@@ -19,10 +19,11 @@ from tests.harness.database import TestDatabase
 
 MAX_STEPS = 10_000
 # The settings defaults. Only the Error workflow Run reads them (its quota check).
-DEFAULT_QUOTAS = Settings(
+DEFAULT_SETTINGS = Settings(
     _env_file=None,  # type: ignore[call-arg]
     database_url="postgresql+asyncpg://unused/unused",
-).quotas()
+)
+DEFAULT_QUOTAS = DEFAULT_SETTINGS.quotas()
 PUBLIC_BASE_URL = "http://localhost:8000"
 
 
@@ -41,8 +42,11 @@ class EngineHarness:
         tracer_provider: TracerProvider | None = None,
         email: EmailService | None = None,
         quotas: Quotas = DEFAULT_QUOTAS,
+        settings: Settings | None = None,
     ) -> None:
         self._db = db
+        # Read at each use (the space guard, the prune batch size), so a test may change them.
+        self._settings = settings if settings is not None else DEFAULT_SETTINGS
         self._registry = registry
         self._expressions = expressions
         self._http_policy = http_policy
@@ -75,6 +79,7 @@ class EngineHarness:
             quotas=self._quotas,
             public_base_url=PUBLIC_BASE_URL,
             heartbeat_interval_s=heartbeat_interval_s,
+            settings=self._settings,
         )
         self._workers.append(worker)
         return worker
@@ -85,13 +90,29 @@ class EngineHarness:
             await worker.aclose()
 
     async def run_until_idle(self, max_steps: int = MAX_STEPS) -> int:
-        """Drain every claimable Step. Returns how many Steps were processed."""
+        """Drain every claimable Step and Job (Steps first, as the worker does). Returns how many
+        were processed. Jobs are only enqueued by enqueue_scheduled_jobs, as an idle worker does."""
         processed = 0
         while await self._worker.run_once():
             processed += 1
             if processed > max_steps:
                 raise AssertionError(f"more than {max_steps} steps: a graph is not terminating")
         return processed
+
+    async def run_jobs_until_idle(self, max_jobs: int = MAX_STEPS) -> int:
+        """Drain every claimable Job and leave Steps alone. A test uses it to run prune while a
+        Run is still in progress."""
+        processed = 0
+        while await self._worker.run_job_once():
+            processed += 1
+            if processed > max_jobs:
+                raise AssertionError(f"more than {max_jobs} jobs: a Job is not terminating")
+        return processed
+
+    async def enqueue_scheduled_jobs(self) -> bool:
+        """What an idle worker does (ADR-0004): insert this hour's prune Job if it is not queued.
+        True when this call inserted it."""
+        return await self._worker.enqueue_scheduled_jobs()
 
 
 async def drain(worker: Worker, max_steps: int = MAX_STEPS) -> int:

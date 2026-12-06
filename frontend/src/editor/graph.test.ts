@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { ValidationIssue } from "../api/client";
 import type { Draft, DraftNode, NodeTypeInfo } from "../api/types";
 import {
+  hasErrorEdge,
   highlightsFor,
   NODE_ERROR_PORT,
   nextNodeKey,
   toFlowEdges,
   toFlowNodes,
   withEdge,
+  withNodeConfig,
   withNodePosition,
   withoutEdge,
   withoutNode,
@@ -241,5 +243,55 @@ describe("draft edits", () => {
     expect(
       withEdge(DRAFT, { from: "fetch", port: "main", to: "check" }, "x"),
     ).toBe(DRAFT);
+  });
+});
+
+describe("withNodeConfig", () => {
+  const draft: Draft = {
+    schema_version: 1,
+    nodes: [
+      {
+        key: "a",
+        type: "transform",
+        type_version: 1,
+        config: { expression: "1" },
+        ui: { x: 5, y: 6 },
+      },
+      { key: "b", type: "transform", type_version: 1, config: {} },
+    ],
+    edges: [],
+  };
+
+  it("replaces only the config of the named Node", () => {
+    const next = withNodeConfig(draft, "a", { expression: "2" });
+    expect(next.nodes[0]).toEqual({
+      key: "a",
+      type: "transform",
+      type_version: 1,
+      config: { expression: "2" },
+      ui: { x: 5, y: 6 },
+    });
+    expect(next.nodes[1]).toBe(draft.nodes[1]);
+  });
+
+  it("does not change the draft it was given", () => {
+    withNodeConfig(draft, "a", { expression: "2" });
+    expect(draft.nodes[0]?.config).toEqual({ expression: "1" });
+  });
+});
+
+describe("hasErrorEdge", () => {
+  const draft: Draft = {
+    schema_version: 1,
+    nodes: [],
+    edges: [
+      { id: "e1", from: "a", port: "main", to: "b" },
+      { id: "e2", from: "a", port: "error", to: "c" },
+    ],
+  };
+
+  it("is true only for an Edge from the error port", () => {
+    expect(hasErrorEdge(draft, "a")).toBe(true);
+    expect(hasErrorEdge(draft, "b")).toBe(false);
   });
 });

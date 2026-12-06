@@ -1,0 +1,105 @@
+{
+  "transform": {
+    "properties": {
+      "expression": {
+        "minLength": 1,
+        "title": "Expression",
+        "type": "string",
+        "x-aw-widget": "expression"
+      }
+    },
+    "required": ["expression"],
+    "title": "TransformConfig",
+    "type": "object"
+  },
+  "email": {
+    "properties": {
+      "subject": {
+        "maxLength": 200,
+        "minLength": 1,
+        "title": "Subject",
+        "type": "string",
+        "x-aw-widget": "template"
+      },
+      "body": {
+        "maxLength": 10000,
+        "minLength": 1,
+        "title": "Body",
+        "type": "string",
+        "x-aw-widget": "template"
+      }
+    },
+    "required": ["subject", "body"],
+    "title": "EmailConfig",
+    "type": "object"
+  },
+  "http": {
+    "properties": {
+      "method": {
+        "default": "GET",
+        "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"],
+        "title": "Method",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string",
+        "x-aw-widget": "template"
+      },
+      "headers": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Headers",
+        "type": "object"
+      },
+      "body": {
+        "default": null,
+        "title": "Body"
+      },
+      "select": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Select",
+        "x-aw-widget": "expression"
+      },
+      "fail_on_status": {
+        "default": true,
+        "title": "Fail On Status",
+        "type": "boolean"
+      },
+      "timeout_s": {
+        "default": 30,
+        "maximum": 300,
+        "minimum": 1,
+        "title": "Timeout S",
+        "type": "number"
+      },
+      "credential_id": {
+        "anyOf": [
+          {
+            "format": "uuid",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Credential Id",
+        "x-aw-credential-kinds": ["bearer", "header", "basic", "query"],
+        "x-aw-widget": "credential"
+      }
+    },
+    "required": ["url"],
+    "title": "HttpConfig",
+    "type": "object"
+  }
+}

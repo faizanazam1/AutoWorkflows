@@ -4,20 +4,26 @@ same transaction starts one Run of the Workspace's error workflow, keyed error:{
 Everything goes through the HTTP API, and the engine runs in-process with run_until_idle.
 """
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
-import pytest
 from httpx import AsyncClient
 
+from autoworkflows.nodes.sdk import Fail, NodeResult, StepContext
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
-from tests.harness.engine import EngineHarness
+from tests.harness.engine import EngineHarness, drain
+from tests.harness.nodes import HookNode
 from tests.harness.workflows import edge, graph, node, publish_workflow
 
 WORKFLOWS = "/api/v1/workflows"
 RUNS = "/api/v1/runs"
 WORKSPACE = "/api/v1/workspace"
 PUBLIC_BASE_URL = "http://localhost:8000"
+
+
+def hook_node(key: str) -> dict[str, Any]:
+    return node(key, HookNode.type)
 
 
 async def _set_error_workflow(owner: AsyncClient, workflow_id: str | None) -> None:
@@ -246,7 +252,38 @@ async def test_an_archived_error_workflow_is_skipped(
     assert any("error workflow" in message for message in await _warnings(owner, run_id))
 
 
-@pytest.mark.skip(reason="No cancel API yet (ticket 26): a cancelled Run is never 'failed'")
-async def test_a_cancelled_run_does_not_fire() -> None:
-    """Cancelled Runs finish `cancelled`, so the failed-only hook cannot fire for them by
-    construction. This test needs the cancel route to be written."""
+async def test_a_cancelled_run_does_not_fire(
+    workspace_factory: WorkspaceFactory,
+    as_workspace: AsWorkspace,
+    engine_harness: EngineHarness,
+) -> None:
+    """A Run cancelled while its executor runs does not fire the error workflow, even though the
+    executor then returns a failure: that completion is fenced on the lease the cancel revoked,
+    so the Run never finishes `failed`."""
+    ws = await workspace_factory.create()
+    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    alerts_id = await _published_error_workflow(owner)
+    await _set_error_workflow(owner, alerts_id)
+    blocking_id = await publish_workflow(owner, graph([hook_node("a")]), name="Blocking")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def hook(ctx: StepContext) -> NodeResult:
+        started.set()
+        await release.wait()
+        return Fail("boom", "failed after the cancel", retryable=False)
+
+    run_id = await _start(owner, blocking_id)
+    HookNode.hook = hook
+    worker = asyncio.create_task(drain(engine_harness.worker))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        cancelled = await owner.post(f"{RUNS}/{run_id}/cancel")
+        assert cancelled.status_code == 200, cancelled.text
+        release.set()
+        await asyncio.wait_for(worker, 5)
+    finally:
+        HookNode.hook = None
+
+    assert (await _run(owner, run_id))["status"] == "cancelled"
+    assert await _runs_of(owner, alerts_id) == []

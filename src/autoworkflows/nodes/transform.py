@@ -7,13 +7,20 @@ Expression is a raw field (expression_fields), so the engine does not resolve {{
 
 from typing import ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from autoworkflows.nodes.sdk import Complete, NodeResult, NodeType, RetryPolicy, StepContext
+from autoworkflows.nodes.sdk import (
+    Complete,
+    NodeResult,
+    NodeType,
+    RetryPolicy,
+    StepContext,
+    expression_field,
+)
 
 
 class TransformConfig(BaseModel):
-    expression: str = Field(min_length=1)
+    expression: str = expression_field(min_length=1)
 
 
 class TransformNode(NodeType):

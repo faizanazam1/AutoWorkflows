@@ -12,9 +12,35 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 PortName = str
+
+# Widget markers the editor reads from a config field's JSON Schema (ticket 44). The frontend picks
+# a custom form widget from them, never from a Node type's name, so a new Node type needs no
+# frontend change. Only the markers below are understood; a field with none gets the default widget.
+WIDGET_KEY = "x-aw-widget"
+CREDENTIAL_KINDS_KEY = "x-aw-credential-kinds"
+WIDGET_TEMPLATE = "template"
+WIDGET_EXPRESSION = "expression"
+WIDGET_CREDENTIAL = "credential"
+
+
+def template_field(*, default: Any = ..., **kwargs: Any) -> Any:
+    """A string field whose `{{ }}` placeholders the editor autocompletes and previews."""
+    return Field(default, json_schema_extra={WIDGET_KEY: WIDGET_TEMPLATE}, **kwargs)
+
+
+def expression_field(*, default: Any = ..., **kwargs: Any) -> Any:
+    """A raw JSONata Expression field (also listed in the Node type's expression_fields)."""
+    return Field(default, json_schema_extra={WIDGET_KEY: WIDGET_EXPRESSION}, **kwargs)
+
+
+def credential_field(kinds: tuple[str, ...], *, default: Any = None, **kwargs: Any) -> Any:
+    """A credential id field. The editor offers the Workspace's credentials of these kinds only."""
+    extra = {WIDGET_KEY: WIDGET_CREDENTIAL, CREDENTIAL_KINDS_KEY: list(kinds)}
+    return Field(default, json_schema_extra=extra, **kwargs)
+
 
 # Alias for the config model class. NodeType has a class variable named `type`, which shadows
 # the builtin inside its class body, so the annotation below cannot spell type[...] directly.
@@ -65,7 +91,11 @@ class ExpressionFailed(Exception):
 
 @dataclass(frozen=True)
 class Suspend:
-    """The Step waits (ticket 48). Not executed by the engine yet."""
+    """The Step waits (ticket 48). `wake_at_s` is seconds from now on the database clock; the
+    Step is claimed again then, and the executor is called with `ctx.resume` set to the timer
+    reason. `state` is stored with the Step and handed back as `ctx.state`. A Suspend needs a
+    wake time: with none, the Step fails as invalid_suspend. `resume_token` and `spawn_children`
+    belong to later tickets (Wait, Loop) and fail the Step as unsupported_suspend for now."""
 
     wake_at_s: float | None = None
     resume_token: str | None = None
@@ -271,8 +301,12 @@ class StepContext:
     """Everything an executor may read about the Step it runs.
 
     `steps` maps each Node key of the Run to {"output": ...}. The output is None unless that
-    Step has succeeded. `trigger` is the Run's trigger payload. `resume` is None on a first
-    execution (resumption arrives with ticket 48).
+    Step has succeeded. `trigger` is the Run's trigger payload.
+
+    `resume` is None until the Step has suspended. After a Suspend whose wake time passed it is
+    `{"reason": "timer", "payload": None}`, and it stays set until the Step completes, fails for
+    good or suspends again. `state` is the value the suspending call returned in Suspend.state
+    (None before any suspend).
 
     `evaluate` evaluates a raw JSONata Expression against this Step's data, {trigger, steps}.
     It returns None when the expression is undefined, and raises ExpressionFailed on error.
@@ -291,6 +325,7 @@ class StepContext:
     steps: Mapping[str, Mapping[str, Any]]
     evaluate: Callable[[str], Awaitable[Any]]
     resume: dict[str, Any] | None = None
+    state: Any = None
     log: LogSink = _discard_log
     http: HttpClientPort = _NO_HTTP
     evaluate_with: Callable[[str, Any], Awaitable[Any]] = _no_evaluate_with

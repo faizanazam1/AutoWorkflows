@@ -24,6 +24,8 @@ from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import GuardedHttpClient
 from autoworkflows.infra.settings import DEV_SECRET_KEYS, Settings
 from autoworkflows.nodes.condition import ConditionNode
+from autoworkflows.nodes.delay import DelayNode
+from autoworkflows.nodes.discord import DiscordNode
 from autoworkflows.nodes.email import EmailNode
 from autoworkflows.nodes.http import HttpNode
 from autoworkflows.nodes.registry import NodeRegistry
@@ -124,6 +126,8 @@ def node_registry() -> NodeRegistry:
     registry.register(HttpNode)
     registry.register(ConditionNode)
     registry.register(EmailNode)
+    registry.register(DiscordNode)
+    registry.register(DelayNode)
     registry.register(RateLimitedNode)
     registry.register(HookNode)
     return registry
@@ -196,6 +200,7 @@ async def engine_harness(
         keyring,
         email=email,
         quotas=settings.quotas(),
+        settings=settings,
     )
     try:
         yield harness

@@ -59,3 +59,26 @@ async def test_config_schema_is_the_json_schema_of_the_config_model(
 async def test_requires_a_signed_in_caller(app_client: AsyncClient) -> None:
     response = await app_client.get(API)
     assert response.status_code == 401
+
+
+async def test_config_fields_carry_the_widget_markers_the_editor_reads(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    """Ticket 44: the editor picks each custom widget from these markers, so they must be served."""
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+
+    items = {(i["type"], i["type_version"]): i for i in (await client.get(API)).json()}
+
+    def prop(node: tuple[str, int], name: str) -> dict[str, object]:
+        return items[node]["config_schema"]["properties"][name]  # type: ignore[no-any-return]
+
+    assert prop(("transform", 1), "expression")["x-aw-widget"] == "expression"
+    assert prop(("condition", 1), "expression")["x-aw-widget"] == "expression"
+    assert prop(("http", 1), "select")["x-aw-widget"] == "expression"
+    assert prop(("http", 1), "url")["x-aw-widget"] == "template"
+    assert prop(("email", 1), "subject")["x-aw-widget"] == "template"
+    assert prop(("email", 1), "body")["x-aw-widget"] == "template"
+    credential = prop(("http", 1), "credential_id")
+    assert credential["x-aw-widget"] == "credential"
+    assert credential["x-aw-credential-kinds"] == ["bearer", "header", "basic", "query"]

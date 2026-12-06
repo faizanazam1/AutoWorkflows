@@ -74,3 +74,32 @@ export interface Page<T> {
   items: T[];
   next_cursor: string | null;
 }
+
+/**
+ * A Run, as the run routes return it (api/routes/runs.py `_RUN_COLUMNS`). Test Runs have
+ * `trigger_kind: "test"`. Hand-written: the run routes return a dict.
+ */
+export interface Run {
+  id: string;
+  workflow_id: string;
+  workflow_version_id: string;
+  status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  failure_reason: string | null;
+  trigger_kind: string;
+  trigger_payload: Record<string, unknown>;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  pending_steps: number;
+}
+
+/** One Step of a Run (api/routes/runs.py `_STEP_COLUMNS`). */
+export interface RunStep {
+  id: string;
+  node_key: string;
+  node_type: string;
+  status: string;
+  attempt: number;
+  output: unknown;
+  error: unknown;
+}

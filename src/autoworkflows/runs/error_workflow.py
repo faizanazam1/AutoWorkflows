@@ -30,7 +30,13 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions, workflows, workspaces
-from autoworkflows.runs.creation import ConcurrencyLimitReached, RunCreationError, create_run
+from autoworkflows.infra.storage import SpaceGuard
+from autoworkflows.runs.creation import (
+    ConcurrencyLimitReached,
+    RunCreationError,
+    StorageFull,
+    create_run,
+)
 from autoworkflows.runs.events import NewEvent
 from autoworkflows.runs.quotas import QuotaExceeded
 
@@ -47,6 +53,7 @@ class ErrorWorkflowContext:
     catalog: NodeCatalog
     quotas: Quotas
     public_base_url: str
+    space: SpaceGuard
 
 
 async def fire_error_workflow(
@@ -133,6 +140,7 @@ async def fire_error_workflow(
                 trigger_payload=payload,
                 catalog=context.catalog,
                 quotas=context.quotas,
+                space=context.space,
                 idempotency_key=f"error:{run_id}",
             )
     except QuotaExceeded as exc:
@@ -145,6 +153,15 @@ async def fire_error_workflow(
                     f"The error workflow Run was not started: quota {exc.quota} is exhausted"
                 ),
                 "quota": exc.quota,
+            },
+        )
+    except StorageFull:
+        logger.info("error workflow Run for %s refused: the database is full", run_id)
+        return NewEvent(
+            "log",
+            {
+                "level": "warning",
+                "message": "The error workflow Run was not started: storage is full",
             },
         )
     except ConcurrencyLimitReached as exc:

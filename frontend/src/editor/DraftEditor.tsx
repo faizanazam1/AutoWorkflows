@@ -12,17 +12,23 @@ import { Link } from "react-router";
 import { toApiError, type ValidationIssue } from "../api/client";
 import { usePublishMutation, useSaveDraftMutation } from "../api/queries";
 import type { Draft, NodeTypeInfo, Workflow } from "../api/types";
+import { ancestorKeys } from "./ancestors";
 import { DraftSaver, type SaveState } from "./draftSaver";
+import { ConfigForm } from "./forms/ConfigForm";
+import type { JsonSchema } from "./forms/schema";
 import {
   type DraftFlowNode,
   defaultPosition,
+  hasErrorEdge,
   highlightsFor,
+  NODE_ERROR_PORT,
   type NodeTypeLookup,
   nextNodeKey,
   toFlowEdges,
   toFlowNodes,
   withEdge,
   withNode,
+  withNodeConfig,
   withNodePosition,
   withoutEdge,
   withoutNode,
@@ -33,6 +39,7 @@ import {
   RenameError,
   renameNodeKey,
 } from "./rename";
+import { TestRunPanel } from "./TestRunPanel";
 
 const NODE_TYPES = { draftNode: NodeCard };
 
@@ -184,11 +191,12 @@ export function DraftEditor({ workflow, nodeTypes }: EditorProps) {
     );
   }
 
-  function addNode() {
+  /** Adds a Node of the chosen type, unconnected, and returns its key. */
+  function addNode(): string | null {
     const info = nodeTypes.find(
       (candidate) => typeChoice(candidate) === chosenType,
     );
-    if (!info) return;
+    if (!info) return null;
     const current = draftRef.current;
     const key = nextNodeKey(
       info.type,
@@ -204,7 +212,24 @@ export function DraftEditor({ workflow, nodeTypes }: EditorProps) {
         ui: { x: position.x, y: position.y },
       }),
     );
-    setSelectedKey(key);
+    return key;
+  }
+
+  /**
+   * "Continue on error" (spec story 33): adds a Node of the chosen type and draws the Edge from
+   * the source's error port to it, so a failure carries on instead of failing the Run.
+   */
+  function continueOnError(sourceKey: string) {
+    const newKey = addNode();
+    if (newKey === null) return;
+    commit(
+      withEdge(
+        draftRef.current,
+        { from: sourceKey, port: NODE_ERROR_PORT, to: newKey },
+        crypto.randomUUID(),
+      ),
+    );
+    setSelectedKey(newKey);
   }
 
   async function publishDraft() {
@@ -255,7 +280,7 @@ export function DraftEditor({ workflow, nodeTypes }: EditorProps) {
         </label>
         <button
           type="button"
-          onClick={addNode}
+          onClick={() => addNode()}
           disabled={nodeTypes.length === 0}
         >
           Add node
@@ -294,6 +319,12 @@ export function DraftEditor({ workflow, nodeTypes }: EditorProps) {
         </ul>
       )}
 
+      <TestRunPanel
+        workflowId={id}
+        flush={() => saver.flush()}
+        onProblems={setIssues}
+      />
+
       <div className="editor-body">
         <div className="editor-canvas">
           <ReactFlow
@@ -320,6 +351,18 @@ export function DraftEditor({ workflow, nodeTypes }: EditorProps) {
               typeVersion={selectedNode.type_version}
               ports={selectedInfo?.ports ?? []}
               known={selectedInfo !== undefined}
+              schema={selectedInfo?.config_schema as JsonSchema | undefined}
+              config={selectedNode.config}
+              ancestors={ancestorKeys(draft, selectedNode.key)}
+              onConfigChange={(config) =>
+                commit(
+                  withNodeConfig(draftRef.current, selectedNode.key, config),
+                )
+              }
+              continueOnErrorDisabled={
+                nodeTypes.length === 0 || hasErrorEdge(draft, selectedNode.key)
+              }
+              onContinueOnError={() => continueOnError(selectedNode.key)}
               onRename={(newKey) => {
                 try {
                   commit(
@@ -357,6 +400,14 @@ interface InspectorProps {
   typeVersion: number;
   ports: string[];
   known: boolean;
+  /** The Node type's config JSON Schema. Undefined when the type is not on the server. */
+  schema: JsonSchema | undefined;
+  config: Record<string, unknown>;
+  /** The Nodes upstream of this one, which its Templates may reference. */
+  ancestors: string[];
+  onConfigChange: (config: Record<string, unknown>) => void;
+  continueOnErrorDisabled: boolean;
+  onContinueOnError: () => void;
   /** Returns a message when the rename was refused, or null when it went through. */
   onRename: (newKey: string) => string | null;
   onDelete: () => void;
@@ -368,6 +419,12 @@ function Inspector({
   typeVersion,
   ports,
   known,
+  schema,
+  config,
+  ancestors,
+  onConfigChange,
+  continueOnErrorDisabled,
+  onContinueOnError,
   onRename,
   onDelete,
 }: InspectorProps) {
@@ -400,6 +457,21 @@ function Inspector({
         {known ? "" : " (this type is not available on the server)"}
       </p>
       <p>Ports: {ports.length > 0 ? ports.join(", ") : "none"}</p>
+      {known && schema !== undefined && (
+        <ConfigForm
+          schema={schema}
+          config={config}
+          ancestors={ancestors}
+          onChange={onConfigChange}
+        />
+      )}
+      <button
+        type="button"
+        onClick={onContinueOnError}
+        disabled={continueOnErrorDisabled}
+      >
+        Continue on error
+      </button>
       <button type="button" onClick={onDelete}>
         Delete node
       </button>

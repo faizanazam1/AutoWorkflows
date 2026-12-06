@@ -28,7 +28,7 @@ from autoworkflows.domain.trigger_rules import (
     evaluate_trigger_rule,
     outgoing_edge_states,
 )
-from autoworkflows.engine.queue import ClaimedStep
+from autoworkflows.engine.queue import ClaimedStep, failed_attempts
 from autoworkflows.infra.failpoints import failpoint
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
 from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, RetryPolicy, Suspend
@@ -74,9 +74,6 @@ async def complete_step(
     no longer matches, in which case nothing else is changed. A retryable failure with Attempts
     left is re-queued instead (see _schedule_retry); `retry` is the Step's effective policy.
     `error_workflow` is what a failed Root Run needs to start the Workspace's error workflow."""
-    if isinstance(result, Suspend):
-        raise NotImplementedError("Suspend arrives with ticket 48")
-
     # 1. Every Step transition takes the Run row lock first (ADR-0002).
     run_row = (
         await conn.execute(
@@ -85,6 +82,9 @@ async def complete_step(
             .with_for_update()
         )
     ).one()
+
+    if isinstance(result, Suspend):
+        return await _suspend(conn, claimed, result)
 
     # The version graph is immutable, so it can be read before the Step is completed.
     graph_json = (
@@ -104,15 +104,21 @@ async def complete_step(
     # nothing downstream moves (pending_steps and the Edge states are unchanged).
     if isinstance(result, Fail):
         result = _apply_rate_limit(result)
-        if result.retryable and claimed.attempt < retry.max_attempts:
-            return await _schedule_retry(conn, claimed, result, retry)
+        # This Attempt is not yet counted (its outcome is still open), so the failures so far
+        # plus this one are the budget it spends.
+        failures = await failed_attempts(conn, claimed.id) + 1
+        if result.retryable and failures < retry.max_attempts:
+            return await _schedule_retry(conn, claimed, result, retry, failures)
 
-    # 2. Fenced completion. The Step's own row is what the lease protects.
+    # 2. Fenced completion. The Step's own row is what the lease protects. A terminal result
+    # ends the resumed phase, so the resume and the suspend state are cleared.
     values: dict[str, Any] = {
         "lease_id": None,
         "lease_expires_at": None,
         "finished_at": APP_NOW,
         "updated_at": APP_NOW,
+        "resume": None,
+        "state": None,
     }
     error_class: str | None = None
     message: str | None = None
@@ -299,17 +305,80 @@ def _apply_rate_limit(result: Fail) -> Fail:
     )
 
 
+async def _suspend(
+    conn: AsyncConnection, claimed: ClaimedStep, result: Suspend
+) -> CompletionResult:
+    """The Step waits (ticket 48). It goes to `waiting`, due `wake_at_s` seconds of the database
+    clock from now, with its lease cleared and `state` stored. The Attempt closes as `suspended`.
+
+    Nothing else moves: pending_steps and the Edge states are unchanged, so the Run stays running
+    and no downstream Step is touched. The Run lock was taken by complete_step, and the update is
+    fenced on the lease. The runtime has already rejected a Suspend with no wake time."""
+    if result.wake_at_s is None:
+        raise ValueError("a Suspend reaches the completion with no wake time")
+    fenced = (
+        await conn.execute(
+            update(step_runs)
+            .where(
+                step_runs.c.id == claimed.id,
+                step_runs.c.lease_id == claimed.lease_id,
+                step_runs.c.status == "running",
+            )
+            .values(
+                status="waiting",
+                lease_id=None,
+                lease_expires_at=None,
+                available_at=literal_column("app_now()")
+                + func.make_interval(0, 0, 0, 0, 0, 0, cast(result.wake_at_s, Float)),
+                state=result.state,
+                resume=None,
+                updated_at=APP_NOW,
+            )
+            .returning(step_runs.c.node_key)
+        )
+    ).first()
+    if fenced is None:
+        return "fenced"
+    await conn.execute(
+        update(step_attempts)
+        .where(
+            step_attempts.c.step_id == claimed.id,
+            step_attempts.c.attempt_no == claimed.attempt,
+        )
+        .values(finished_at=APP_NOW, outcome="suspended")
+    )
+    await append_events(
+        conn,
+        claimed.run_id,
+        claimed.workspace_id,
+        [
+            step_status_event(
+                step_id=claimed.id,
+                node_key=claimed.node_key,
+                status="waiting",
+                attempt=claimed.attempt,
+            )
+        ],
+    )
+    return "completed"
+
+
 async def _schedule_retry(
-    conn: AsyncConnection, claimed: ClaimedStep, result: Fail, retry: RetryPolicy
+    conn: AsyncConnection,
+    claimed: ClaimedStep,
+    result: Fail,
+    retry: RetryPolicy,
+    failures: int,
 ) -> CompletionResult:
     """Put the Step back in the queue, due later. The delay is the larger of Retry-After and a
-    full-jitter backoff, random() * min(max_delay, base * 2^(attempt-1)), computed in SQL from
-    app_now() (ADR-0008). The Step stays non-terminal, so pending_steps is unchanged.
+    full-jitter backoff, random() * min(max_delay, base * 2^(failures-1)), computed in SQL from
+    app_now() (ADR-0008). `failures` counts the Attempts that spend budget, this one included.
+    The Step stays non-terminal, so pending_steps is unchanged.
 
     The Run lock was taken by complete_step, and the update is fenced on the lease."""
     cap = func.least(
         cast(retry.max_delay_s, Float),
-        cast(retry.base_delay_s, Float) * func.power(2.0, cast(claimed.attempt - 1, Integer)),
+        cast(retry.base_delay_s, Float) * func.power(2.0, cast(failures - 1, Integer)),
     )
     delay = func.greatest(cast(result.retry_after_s or 0.0, Float), func.random() * cap)
     fenced = (

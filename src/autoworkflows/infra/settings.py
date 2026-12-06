@@ -74,6 +74,17 @@ class Settings(BaseSettings):
     email_from_address: str = "noreply@example.com"
     email_from_name: str = "AutoWorkflows"
     email_reply_to: str | None = None
+    # The free database's size cap in bytes (spec "Data limits and storage"). The space guard
+    # (infra/storage.py) compares pg_database_size with it: above 70 % retention drops to 2 days
+    # and no Guest Workspaces are created, above 90 % new Runs get 503.
+    db_storage_budget: int = Field(default=500 * 1024 * 1024, gt=0)
+    # Tests only: replaces the measured size, so a test can sit at any fraction of the budget.
+    # Its env name says so, so it cannot be mistaken for a real setting; never set it in a deploy.
+    db_storage_used_override: int | None = Field(
+        default=None, validation_alias="AW_TEST_ONLY_DB_STORAGE_USED_BYTES"
+    )
+    # Rows the prune Job deletes per transaction (spec: 1,000).
+    prune_batch_size: int = Field(default=1000, ge=1)
 
     def quotas(self) -> Quotas:
         return Quotas(

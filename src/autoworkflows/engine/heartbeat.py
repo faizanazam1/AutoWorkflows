@@ -14,7 +14,7 @@ import asyncio
 import logging
 from typing import Final
 
-from sqlalchemy import func, literal_column, update
+from sqlalchemy import func, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.engine.queue import LEASE_S, ClaimedStep
@@ -35,17 +35,28 @@ async def hold_lease(engine: AsyncEngine, claimed: ClaimedStep, interval_s: floa
         await asyncio.sleep(interval_s)
         failpoint("before_heartbeat")
         try:
-            renewed = await _renew(engine, claimed)
+            lost_to = await _renew(engine, claimed)
         except Exception:
             logger.exception("could not renew the lease of step %s; retrying", claimed.id)
         else:
-            if not renewed:
-                logger.warning("the lease of step %s was lost; its result is dropped", claimed.id)
+            if lost_to is not None:
+                _log_lost(claimed, lost_to)
                 return
 
 
-async def _renew(engine: AsyncEngine, claimed: ClaimedStep) -> bool:
-    """One fenced renewal. False when the lease no longer matches (another worker recovered it)."""
+def _log_lost(claimed: ClaimedStep, status: str) -> None:
+    """A cancelled Run is the normal way to stop an executor (spec "Cancellation"), so it logs at
+    info. Any other lost lease means another worker recovered the Step: a warning."""
+    if status == "cancelled":
+        logger.info("the run of step %s was cancelled; its executor is stopped", claimed.id)
+    else:
+        logger.warning("the lease of step %s was lost; its result is dropped", claimed.id)
+
+
+async def _renew(engine: AsyncEngine, claimed: ClaimedStep) -> str | None:
+    """One fenced renewal. Returns None when renewed. Otherwise the Step's status now (`cancelled`
+    when its Run was cancelled, `running` under another lease when it was recovered): the lease no
+    longer matches, so the result is dropped."""
     async with engine.begin() as conn:
         row = (
             await conn.execute(
@@ -62,4 +73,9 @@ async def _renew(engine: AsyncEngine, claimed: ClaimedStep) -> bool:
                 .returning(step_runs.c.id)
             )
         ).first()
-    return row is not None
+        if row is not None:
+            return None
+        status = (
+            await conn.execute(select(step_runs.c.status).where(step_runs.c.id == claimed.id))
+        ).scalar_one_or_none()
+    return "gone" if status is None else status

@@ -35,6 +35,7 @@ async def receive_webhook(
             catalog,
             quotas,
             keyring=request.app.state.keyring,
+            space=request.app.state.space,
             token=token,
             method=request.method,
             headers=request.headers,

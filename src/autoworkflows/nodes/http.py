@@ -30,6 +30,9 @@ from autoworkflows.nodes.sdk import (
     OutboundBlocked,
     OutboundTransportError,
     StepContext,
+    credential_field,
+    expression_field,
+    template_field,
 )
 
 Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
@@ -37,18 +40,18 @@ Method = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
 
 class HttpConfig(BaseModel):
     method: Method = "GET"
-    url: str
+    url: str = template_field()
     headers: dict[str, str] = Field(default_factory=dict)
     # A dict or list is sent as JSON (with Content-Type application/json unless set). A string is
     # sent as it is. Null sends no body.
     body: Any = None
     # A JSONata Expression over {"response": {status, headers, body}}, applied to the output.
-    select: str | None = None
+    select: str | None = expression_field(default=None)
     fail_on_status: bool = True
     timeout_s: float = Field(default=30, ge=1, le=300)
     # A stored credential (spec "Secrets"). Its kind decides how it is sent: bearer and basic set
     # Authorization, header sets the named header, query appends the parameter to the URL.
-    credential_id: uuid.UUID | None = None
+    credential_id: uuid.UUID | None = credential_field(("bearer", "header", "basic", "query"))
 
 
 def _encode_body(body: Any, headers: dict[str, str]) -> bytes | None:

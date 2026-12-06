@@ -38,8 +38,9 @@ from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.crypto import DecryptionError, Keyring, credential_aad
 from autoworkflows.infra.rate_limits import take_token
 from autoworkflows.infra.schema import credentials, runs, triggers, workflows
+from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
-from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
+from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, StorageFull, create_run
 from autoworkflows.runs.quotas import QuotaExceeded
 from autoworkflows.triggers.signature import HmacConfig, SignatureRefused, verify_signature
 
@@ -368,6 +369,7 @@ async def accept_webhook(
     quotas: Quotas,
     *,
     keyring: Keyring,
+    space: SpaceGuard,
     token: str,
     method: str,
     headers: Mapping[str, str],
@@ -424,6 +426,7 @@ async def accept_webhook(
                     trigger_payload=payload,
                     catalog=catalog,
                     quotas=quotas,
+                    space=space,
                     idempotency_key=key,
                 )
                 await conn.execute(
@@ -434,6 +437,10 @@ async def accept_webhook(
         except ConcurrencyLimitReached as exc:
             raise WebhookError(
                 429, "concurrency_limit", "Concurrency limit reached", detail=exc.message
+            ) from exc
+        except StorageFull as exc:
+            raise WebhookError(
+                503, "storage_full", "The database is full", detail=exc.message
             ) from exc
         except QuotaExceeded as exc:
             raise WebhookError(

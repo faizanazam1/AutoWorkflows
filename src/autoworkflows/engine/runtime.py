@@ -17,6 +17,7 @@ completion. The input can contain a secret only when the author typed the value 
 import asyncio
 import json
 import logging
+import math
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
@@ -64,6 +65,7 @@ from autoworkflows.nodes.sdk import (
     RetryPolicy,
     SideEffectPort,
     StepContext,
+    Suspend,
 )
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext
 
@@ -88,6 +90,10 @@ class StepInputs:
     retry: RetrySpec | None = None
     # Seconds the executor may run before the Attempt times out (retryable).
     timeout_s: int = DEFAULT_TIMEOUT_S
+    # The Step's resume (None before a suspend, then {reason, payload}) and the state its suspend
+    # stored (ticket 48). Both are read under the claim's lease.
+    resume: dict[str, Any] | None = None
+    state: Any = None
 
 
 def retry_policy(spec: RetrySpec | None, node_cls: type[NodeType] | None) -> RetryPolicy:
@@ -143,12 +149,19 @@ async def load_step_inputs(conn: AsyncConnection, claimed: ClaimedStep) -> StepI
     data = build_expression_data(
         run.trigger_payload, outputs, [key for key, _status, _output, _handled in rows]
     )
+    step = (
+        await conn.execute(
+            select(step_runs.c.resume, step_runs.c.state).where(step_runs.c.id == claimed.id)
+        )
+    ).one()
     return StepInputs(
         raw_config=node.config,
         lineage_id=run.lineage_id,
         data=data,
         retry=node.retry,
         timeout_s=node.timeout_s if node.timeout_s is not None else DEFAULT_TIMEOUT_S,
+        resume=step.resume,
+        state=step.state,
     )
 
 
@@ -260,9 +273,9 @@ async def run_claimed_step(
             await flusher
             await logs.seal(engine)
         if result is None:
-            # The lease was recovered by another worker while this executor ran. Its result is
-            # dropped; the recovering worker owns the Step now.
-            logger.warning("step %s: result dropped after its lease was lost", claimed.id)
+            # The lease was revoked while this executor ran: recovered by another worker, or its
+            # Run cancelled. Its result is dropped, and the heartbeat has said why.
+            logger.info("step %s: result dropped after its lease was lost", claimed.id)
             return
         failpoint("after_executor_before_commit")
     if redactor.has_secrets:
@@ -444,6 +457,8 @@ async def _execute(
         credentials=credentials,
         side_effect=side_effects,
         email=mail,
+        resume=inputs.resume,
+        state=inputs.state,
     )
     try:
         async with asyncio.timeout(inputs.timeout_s):
@@ -458,6 +473,32 @@ async def _execute(
         return Fail("invalid_port", f"node emitted port {result.port!r}, which it does not declare")
     if isinstance(result, Complete):
         return _check_output_size(result)
+    if isinstance(result, Suspend):
+        return _check_suspend(result)
+    return result
+
+
+# The longest a Step may wait, the Delay Node's limit (30 days).
+MAX_SUSPEND_S = 30 * 24 * 60 * 60
+
+
+def _check_suspend(result: Suspend) -> NodeResult:
+    """A Suspend the engine can complete. Resume tokens and child Runs come with later tickets,
+    and a Step with no wake time would wait forever, so each of those fails the Step fatally."""
+    if result.resume_token is not None or result.spawn_children is not None:
+        return Fail(
+            "unsupported_suspend",
+            "resume tokens and child Runs are not supported by this engine yet",
+            retryable=False,
+        )
+    if result.wake_at_s is None:
+        return Fail("invalid_suspend", "a Suspend needs a wake time", retryable=False)
+    if not math.isfinite(result.wake_at_s) or not 0 <= result.wake_at_s <= MAX_SUSPEND_S:
+        return Fail(
+            "invalid_suspend",
+            f"wake_at_s must be between 0 and {MAX_SUSPEND_S} seconds, not {result.wake_at_s!r}",
+            retryable=False,
+        )
     return result
 
 

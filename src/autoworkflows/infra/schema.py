@@ -329,6 +329,15 @@ workflow_versions = Table(
     UniqueConstraint(
         "workflow_id", "kind", "version_no", name="workflow_versions_workflow_kind_no_key"
     ),
+    # Test Runs (ticket 46) dedupe their hidden Versions: one test Version per content hash.
+    Index(
+        "workflow_versions_test_content_hash_key",
+        "workflow_id",
+        "kind",
+        "content_hash",
+        unique=True,
+        postgresql_where=text("kind = 'test'"),
+    ),
     ForeignKeyConstraint(
         ["workspace_id", "workflow_id"],
         ["workflows.workspace_id", "workflows.id"],
@@ -400,7 +409,8 @@ runs = Table(
         nullable=False,
         server_default=text("0"),
     ),
-    # NULL while queued: the deadline starts at Admission (migration 0016).
+    # NULL while queued: the deadline starts at Admission (migration 0016). A Run cancelled while
+    # queued keeps it NULL (migration 0022).
     Column("deadline_at", TIMESTAMP(timezone=True), nullable=True),
     Column("output", JSONB, nullable=True),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
@@ -410,7 +420,10 @@ runs = Table(
     Column("event_seq", BigInteger, nullable=False, server_default=text("0")),
     UniqueConstraint("workspace_id", "id", name="runs_workspace_id_id_key"),
     UniqueConstraint("workflow_id", "idempotency_key", name="runs_workflow_idempotency_key"),
-    CheckConstraint("status = 'queued' OR deadline_at IS NOT NULL", name="runs_deadline_at_check"),
+    CheckConstraint(
+        "status IN ('queued', 'cancelled') OR deadline_at IS NOT NULL",
+        name="runs_deadline_at_check",
+    ),
     Index("runs_workspace_id_id_idx", "workspace_id", text("id DESC")),
     Index("runs_workflow_id_status_id_idx", "workflow_id", "status", "id"),
     ForeignKeyConstraint(
@@ -429,11 +442,13 @@ runs = Table(
         ["workspace_id", "replay_of_run_id"],
         ["runs.workspace_id", "runs.id"],
         name="runs_replay_of_fkey",
+        ondelete="SET NULL (replay_of_run_id)",
     ),
     ForeignKeyConstraint(
         ["workspace_id", "rerun_of_run_id"],
         ["runs.workspace_id", "runs.id"],
         name="runs_rerun_of_fkey",
+        ondelete="SET NULL (rerun_of_run_id)",
     ),
     ForeignKeyConstraint(
         ["workspace_id", "parent_run_id"],
@@ -495,6 +510,8 @@ step_runs = Table(
     Column("emitted_port", Text, nullable=True),
     Column("handled", Boolean, nullable=True),
     Column("state", JSONB, nullable=True),
+    # The resume the next Attempt receives (ticket 48, migration 0024). Null until a timer wake.
+    Column("resume", JSONB, nullable=True),
     Column("reused_from_step_id", UUID(as_uuid=True), nullable=True),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("started_at", TIMESTAMP(timezone=True), nullable=True),
@@ -522,6 +539,7 @@ step_runs = Table(
         ["workspace_id", "reused_from_step_id"],
         ["step_runs.workspace_id", "step_runs.id"],
         name="step_runs_reused_from_fkey",
+        ondelete="SET NULL (reused_from_step_id)",
     ),
 )
 
@@ -725,6 +743,67 @@ platform_usage_counters = Table(
     Column("count", Integer, nullable=False, server_default=text("0")),
     CheckConstraint("count >= 0", name="platform_usage_counters_count_check"),
     PrimaryKeyConstraint("metric", "window_start", name="platform_usage_counters_pkey"),
+)
+
+# Global table (migration 0023): system Jobs, the queue that Steps are drained ahead of. Not a
+# tenant table: system work spans Workspaces. workspace_id is set only for a Job about one
+# Workspace. dedupe_key makes an hourly singleton (`prune:<hour>`) insert once (ADR-0004).
+jobs = Table(
+    "jobs",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("kind", Text, nullable=False),
+    Column("payload", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column(
+        "status",
+        Text,
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed')", name="jobs_status_check"
+        ),
+        nullable=False,
+    ),
+    Column("available_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("lease_id", UUID(as_uuid=True), nullable=True),
+    Column("lease_expires_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("claimed_by", Text, nullable=True),
+    Column(
+        "attempt",
+        Integer,
+        CheckConstraint("attempt >= 0", name="jobs_attempt_check"),
+        nullable=False,
+        server_default=text("0"),
+    ),
+    Column("error", Text, nullable=True),
+    Column("dedupe_key", Text, nullable=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=True,
+    ),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("finished_at", TIMESTAMP(timezone=True), nullable=True),
+    UniqueConstraint("dedupe_key", name="jobs_dedupe_key_key"),
+    Index(
+        "jobs_available_at_idx",
+        "available_at",
+        postgresql_where=text("status = 'queued'"),
+    ),
+    Index(
+        "jobs_lease_expires_at_idx",
+        "lease_expires_at",
+        postgresql_where=text("status = 'running'"),
+    ),
+)
+
+# Global table (migration 0023): a small key/value row set. The space guard keeps its database
+# size measurement here, so requests do not measure per call (infra/storage.py).
+system_state = Table(
+    "system_state",
+    metadata,
+    Column("key", Text, primary_key=True),
+    Column("value", JSONB, nullable=False),
+    Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
 )
 
 # Tenant table. The secret is AES-256-GCM (infra/crypto.py). key_version names the keyring key

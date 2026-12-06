@@ -354,6 +354,17 @@
         "title": "SignupIn",
         "type": "object"
       },
+      "TestRunStart": {
+        "properties": {
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          }
+        },
+        "title": "TestRunStart",
+        "type": "object"
+      },
       "TokenIn": {
         "properties": {
           "token": {
@@ -1615,6 +1626,52 @@
         ]
       }
     },
+    "/api/v1/runs/{run_id}/cancel": {
+      "post": {
+        "description": "Cancel a queued or running Run at once (spec \"Cancellation, Replay and Re-run\"). The Run and\nits unfinished Steps become `cancelled` in this request; a worker running one of them stops it\nat its next heartbeat. A Run that is already cancelled answers 200 with the Run and changes\nnothing. Any other finished Run answers 409 `run_finished`.",
+        "operationId": "cancel_run_api_v1_runs__run_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Cancel Run Api V1 Runs  Run Id  Cancel Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Run",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
     "/api/v1/runs/{run_id}/events": {
       "get": {
         "operationId": "list_run_events_api_v1_runs__run_id__events_get",
@@ -2534,6 +2591,7 @@
     },
     "/api/v1/workflows/{workflow_id}/runs": {
       "get": {
+        "description": "Runs of a Workflow, newest first. Test Runs are included; `trigger_kind=test` lists only\nthem.",
         "operationId": "list_workflow_runs_api_v1_workflows__workflow_id__runs_get",
         "parameters": [
           {
@@ -2575,6 +2633,33 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "trigger_kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "manual",
+                    "webhook",
+                    "cron",
+                    "poll",
+                    "error_workflow",
+                    "child",
+                    "test",
+                    "replay",
+                    "rerun"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Trigger Kind"
             }
           }
         ],
@@ -2658,6 +2743,61 @@
         "summary": "Start Run",
         "tags": [
           "runs"
+        ]
+      }
+    },
+    "/api/v1/workflows/{workflow_id}/test-runs": {
+      "post": {
+        "operationId": "start_test_run_api_v1_workflows__workflow_id__test_runs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestRunStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Start Test Run Api V1 Workflows  Workflow Id  Test Runs Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Test Run",
+        "tags": [
+          "test runs"
         ]
       }
     },

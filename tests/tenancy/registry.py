@@ -42,6 +42,9 @@ TENANT_TABLE_ALLOWLIST: dict[str, str] = {
     "login_attempts": "global failed-login log for throttling: IP and email, no tenant data",
     "crypto_canary": "global encryption canary: one ciphertext that checks the keyring at startup",
     "platform_usage_counters": "global platform email budget per UTC day: metric and count only",
+    "jobs": "global system Jobs queue: system work spans Workspaces; workspace_id only names the "
+    "Workspace a Job is about, and holds no tenant rows",
+    "system_state": "global key/value state: the space guard's cached database size, no tenants",
 }
 
 RowFactory = Callable[[AsyncConnection, uuid.UUID], Awaitable[None]]

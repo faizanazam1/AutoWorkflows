@@ -26,19 +26,25 @@ from autoworkflows.runs.quotas import STEPS_METRIC, bump_daily
 # (engine/heartbeat.py). Recovery is the claim after that.
 LEASE_S = 30
 
+# A due `waiting` Step (its wake time passed) is claimed as a timer resume: its resume is set here,
+# and the executor is called with it. A Step recovered from a lapsed lease keeps the resume it had.
 _CLAIM_SQL = text(
     """
     WITH c AS (
-      SELECT id FROM step_runs
+      SELECT id, status FROM step_runs
       WHERE (status = 'queued' AND available_at <= app_now())
          OR (status = 'running' AND lease_expires_at <= app_now())
+         OR (status = 'waiting' AND available_at <= app_now())
       ORDER BY available_at, id
       LIMIT 1
       FOR UPDATE SKIP LOCKED
     )
     UPDATE step_runs s
     SET status = 'running', lease_id = :lease_id, claimed_by = :worker_id,
-        lease_expires_at = app_now() + make_interval(secs => :lease_s), updated_at = app_now()
+        lease_expires_at = app_now() + make_interval(secs => :lease_s), updated_at = app_now(),
+        resume = CASE WHEN c.status = 'waiting'
+                      THEN jsonb_build_object('reason', 'timer', 'payload', CAST(NULL AS jsonb))
+                      ELSE s.resume END
     FROM c WHERE s.id = c.id
     RETURNING s.id, s.run_id, s.workspace_id, s.node_key, s.node_type, s.type_version,
               s.lease_id
@@ -52,6 +58,27 @@ _NEXT_DUE_SQL = text(
     WHERE status IN ('queued', 'waiting') AND available_at > app_now()
     """
 )
+
+
+# The Attempt outcomes that spend retry budget (engine-design.md "Suspend and resume"). A succeeded
+# or suspended Attempt never does, so resuming a waiting Step is free. For a Step that never
+# suspends, these are exactly the Attempts before the last one.
+BUDGET_OUTCOMES = ("retry_scheduled", "failed", "timeout", "lease_expired")
+
+
+async def failed_attempts(conn: AsyncConnection, step_id: uuid.UUID) -> int:
+    """How many of the Step's Attempts spent retry budget (see BUDGET_OUTCOMES)."""
+    count = (
+        await conn.execute(
+            select(func.count())
+            .select_from(step_attempts)
+            .where(
+                step_attempts.c.step_id == step_id,
+                step_attempts.c.outcome.in_(BUDGET_OUTCOMES),
+            )
+        )
+    ).scalar_one()
+    return int(count)
 
 
 @dataclass(frozen=True)
@@ -167,7 +194,7 @@ async def begin_attempt(
             .returning(step_attempts.c.attempt_no)
         )
     ).scalar_one_or_none()
-    if current >= max_attempts:
+    if await failed_attempts(conn, claimed.id) >= max_attempts:
         return BegunAttempt(attempt=current, recovered_attempt=recovered, exhausted=True)
 
     attempt = (

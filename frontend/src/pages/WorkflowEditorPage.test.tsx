@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ValidationIssue } from "../api/client";
 import { createQueryClient } from "../api/queryClient";
 import type { Account, Draft, NodeTypeInfo, Workflow } from "../api/types";
+import realSchemas from "../editor/forms/fixtures/real-node-schemas.json";
 import { routes } from "../routes";
 import {
   type FetchCall,
@@ -36,7 +37,7 @@ const CATALOG: NodeTypeInfo[] = [
     type_version: 1,
     ports: ["main"],
     expression_fields: ["/expression"],
-    config_schema: {},
+    config_schema: realSchemas.transform,
   },
   {
     type: "condition",
@@ -50,7 +51,16 @@ const CATALOG: NodeTypeInfo[] = [
     type_version: 1,
     ports: ["main"],
     expression_fields: [],
-    config_schema: {},
+    config_schema: {
+      type: "object",
+      properties: {
+        message: {
+          type: "string",
+          title: "Message",
+          "x-aw-widget": "template",
+        },
+      },
+    },
   },
 ];
 
@@ -406,5 +416,123 @@ describe("renaming a Node key", () => {
       "already called b",
     );
     expect(patches(calls)).toHaveLength(0);
+  });
+});
+
+describe("config forms", () => {
+  it("saves an edit to a Node's config field after the quiet period", async () => {
+    const calls = stubEditor({});
+    const user = userEvent.setup();
+    renderEditor();
+    await screen.findByRole("heading", { name: "Nightly sync" });
+
+    selectNode("a");
+    const expression = await screen.findByLabelText(/Expression/);
+    await user.clear(expression);
+    await user.type(expression, "trigger.y");
+
+    await waitFor(() => expect(patches(calls).length).toBeGreaterThan(0), {
+      timeout: 3000,
+    });
+    const saved = patches(calls).at(-1);
+    expect(saved?.nodes.find((n) => n.key === "a")?.config).toEqual({
+      expression: "trigger.y",
+    });
+    expect(saved?.nodes.find((n) => n.key === "a")?.ui).toEqual({ x: 0, y: 0 });
+  });
+
+  it("does not save anything just by selecting a Node whose form has defaults", async () => {
+    const calls = stubEditor({});
+    renderEditor();
+    await screen.findByRole("heading", { name: "Nightly sync" });
+
+    selectNode("a");
+    await screen.findByLabelText(/Expression/);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+
+    expect(patches(calls)).toHaveLength(0);
+  });
+
+  it("autocompletes only the selected Node's ancestors", async () => {
+    stubEditor({});
+    const user = userEvent.setup();
+    renderEditor();
+    await screen.findByRole("heading", { name: "Nightly sync" });
+
+    selectNode("b");
+    const message = await screen.findByLabelText(/Message/);
+    await user.type(message, "{{{{ steps.");
+
+    const list = await screen.findByRole("listbox", { name: "Suggestions" });
+    const options = within(list).getAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(["steps.a.output"]);
+  });
+
+  it("shows an unknown Node type without a form, and says so", async () => {
+    stubEditor({
+      draft: {
+        ...DRAFT,
+        nodes: [
+          ...DRAFT.nodes,
+          { key: "x", type: "gone.type", type_version: 3, config: { a: 1 } },
+        ],
+      },
+    });
+    renderEditor();
+    await screen.findByRole("heading", { name: "Nightly sync" });
+
+    selectNode("x");
+
+    expect(
+      await screen.findByText(/this type is not available on the server/),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText(/Expression/)).toBeNull();
+  });
+});
+
+describe("continue on error", () => {
+  it("adds a node of the chosen type and draws the error Edge to it", async () => {
+    const calls = stubEditor({});
+    const user = userEvent.setup();
+    renderEditor();
+    await screen.findByRole("heading", { name: "Nightly sync" });
+
+    selectNode("a");
+    await user.click(
+      await screen.findByRole("button", { name: "Continue on error" }),
+    );
+
+    await waitFor(() => expect(patches(calls)).toHaveLength(1), {
+      timeout: 3000,
+    });
+    const [saved] = patches(calls);
+    expect(saved?.nodes.map((n) => n.key)).toContain("transform_1");
+    expect(saved?.edges).toContainEqual({
+      id: expect.any(String),
+      from: "a",
+      port: "error",
+      to: "transform_1",
+    });
+  });
+
+  it("is unavailable once the Node already continues on error", async () => {
+    stubEditor({
+      draft: {
+        ...DRAFT,
+        edges: [
+          ...DRAFT.edges,
+          { id: "e9", from: "a", port: "error", to: "c" },
+        ],
+      },
+    });
+    renderEditor();
+    await screen.findByRole("heading", { name: "Nightly sync" });
+
+    selectNode("a");
+
+    const button = await screen.findByRole("button", {
+      name: "Continue on error",
+    });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -21,6 +21,7 @@ from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog, validate_graph
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import runs, workflow_versions
+from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.runs.admission import (
     admit_queued,
     insert_steps,
@@ -57,6 +58,15 @@ class RunCreationError(Exception):
         self.errors = errors or []
 
 
+class StorageFull(Exception):
+    """The database is above 90 % of DB_STORAGE_BUDGET, so no Run is created (ticket 31, spec
+    "Data limits and storage"). The API maps it to 503 `storage_full`. Nothing was created."""
+
+    def __init__(self) -> None:
+        self.message = "The database is full: new Runs are refused until space is freed"
+        super().__init__(self.message)
+
+
 class ConcurrencyLimitReached(Exception):
     """The Workflow is at `max_concurrent_runs` and its `on_limit` is `drop` (ticket 30). The API
     maps it to 429 `concurrency_limit`. Nothing was created."""
@@ -71,6 +81,13 @@ class ConcurrencyLimitReached(Exception):
         super().__init__(self.message)
 
 
+def _is_test_run(trigger_kind: str, replay: ReplayRequest | None) -> bool:
+    """A Test Run, or a Replay of one, runs the hidden test Version (ticket 46)."""
+    if trigger_kind == "test":
+        return True
+    return replay is not None and replay.source.trigger_kind == "test"
+
+
 async def create_run(
     conn: AsyncConnection,
     *,
@@ -80,6 +97,7 @@ async def create_run(
     trigger_payload: dict[str, Any],
     catalog: NodeCatalog,
     quotas: Quotas,
+    space: SpaceGuard,
     idempotency_key: str | None = None,
     version_id: uuid.UUID | None = None,
     replay: ReplayRequest | None = None,
@@ -103,6 +121,7 @@ async def create_run(
     checked before Admission.
 
     Raises ConcurrencyLimitReached when the Workflow is at its cap and `on_limit` is `drop`.
+    Raises StorageFull above 90 % of the database budget (checked after the Graph, before quotas).
     """
     wf = await lock_workflow(conn, workflow_id)
     if wf is None:
@@ -115,12 +134,15 @@ async def create_run(
     if chosen is None:
         raise RunCreationError("not_published", "Publish the workflow before running it")
 
+    # A Test Run (ticket 46), and a Replay of one, run a hidden `kind=test` Version. Every other
+    # Run runs a published Version, so a test Version can never be the active one.
+    kind = "test" if _is_test_run(trigger_kind, replay) else "published"
     version = (
         await conn.execute(
             select(workflow_versions.c.id, workflow_versions.c.graph).where(
                 workflow_versions.c.id == chosen,
                 workflow_versions.c.workflow_id == workflow_id,
-                workflow_versions.c.kind == "published",
+                workflow_versions.c.kind == kind,
             )
         )
     ).one_or_none()
@@ -136,6 +158,8 @@ async def create_run(
             [error.to_dict() for error in errors],
         )
 
+    if (await space.state(conn)).level == "full":
+        raise StorageFull()
     if await daily_count(conn, workspace_id, STEPS_METRIC) >= quotas.steps_per_day:
         reset = await next_daily_reset(conn)
         raise QuotaExceeded(

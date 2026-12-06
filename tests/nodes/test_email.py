@@ -19,7 +19,7 @@ from tests.harness.auth import AsWorkspace, CreatedWorkspace, WorkspaceFactory
 from tests.harness.database import TestDatabase
 from tests.harness.engine import EngineHarness
 from tests.harness.http_server import Reply, ScriptedHttpServer
-from tests.harness.workflows import graph, node, publish_workflow
+from tests.harness.workflows import edge, graph, node, publish_workflow
 
 WORKFLOWS = "/api/v1/workflows"
 RUNS = "/api/v1/runs"
@@ -276,6 +276,44 @@ async def test_the_platform_workflow_budget_is_shared_by_all_workspaces(
     assert step["error"]["error_class"] == "quota_exceeded"
     assert "platform_workflow_emails" in step["error"]["message"]
     assert scripted_http.requests(SEND) == []
+
+
+# ---- side effects: a Replay never sends twice (spec "Idempotency and side effects") ------------
+
+
+async def test_a_replay_from_the_email_step_reuses_the_recorded_send(
+    owner_ws: CreatedWorkspace,
+    as_workspace: AsWorkspace,
+    engine_harness: EngineHarness,
+    scripted_http: ScriptedHttpServer,
+) -> None:
+    client = await as_workspace(owner_ws.id, "owner")
+    _accepted(scripted_http)
+    scripted_http.script("/flaky", Reply.text("down", 500), Reply.json({"ok": 1}))
+    flaky = node("after", "http", method="GET", url=scripted_http.url("/flaky"))
+    flaky["retry"] = {"max_attempts": 1, "base_delay_s": 1, "max_delay_s": 1}
+    workflow_id = await publish_workflow(
+        client, graph([_email_node(), flaky], [edge("e_mail", "mail", "after")])
+    )
+    started = await client.post(
+        f"{WORKFLOWS}/{workflow_id}/runs", json={"payload": {"name": "Ada"}}
+    )
+    run_id = started.json()["id"]
+    await engine_harness.run_until_idle()
+    assert (await client.get(f"{RUNS}/{run_id}")).json()["status"] == "failed"
+    assert len(scripted_http.requests(SEND)) == 1
+
+    replay = await client.post(f"{RUNS}/{run_id}/replay", json={"from_node_key": "mail"})
+    assert replay.status_code == 201, replay.text
+    await engine_harness.run_until_idle()
+
+    steps = (await client.get(f"{RUNS}/{replay.json()['id']}/steps")).json()["items"]
+    by_key = {step["node_key"]: step for step in steps}
+    assert by_key["mail"]["status"] == "succeeded"
+    assert by_key["mail"]["reused_from_step_id"] is None
+    assert by_key["mail"]["output"] == {"message_id": "<m-1@brevo>"}
+    assert by_key["after"]["status"] == "succeeded"
+    assert len(scripted_http.requests(SEND)) == 1
 
 
 def _json(raw: bytes) -> dict[str, Any]:

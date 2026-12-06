@@ -60,6 +60,7 @@ async def _run_worker(stop: asyncio.Event) -> None:
             email=email_service,
             quotas=settings.quotas(),
             public_base_url=settings.public_base_url,
+            settings=settings,
         )
         try:
             await worker.run_forever(stop)
