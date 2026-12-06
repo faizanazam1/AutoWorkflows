@@ -1,48 +1,510 @@
 # AutoWorkflows design doc
 
-Status: draft. Most sections are outlines with TODO bodies. Section 9 has the measured runtime numbers so far.
+Status: describes the code as built. Railway measurements are pending (ticket 02); section 9 marks them. Three statements describe the code after a fix in progress, and are not yet true of it: Child Runs do not take the body's concurrency slots (5.6), finished Jobs older than 7 days are pruned hourly (6.7), and outbound HTTP is limited per Workspace, not per host (5.1, 8.7). The quotas read their `AW_QUOTA_*` variables after the same fix.
+
+The spec is `.scratch/workflow-engine/spec.md`. Where the code differs from it, this doc describes the code and says so. Vocabulary follows [GLOSSARY.md](../GLOSSARY.md). Decisions are in [docs/adr/](adr/). Where the lead engineer's engine design and the code disagree, the code is stated here and the difference is listed in section 10.
+
+Reading path: sections 1 and 2 give the shape, 4 to 6 the mechanisms, 7 where the guarantees stop, and 11 what changes at 100× load.
 
 ## 1. Problem and Airflow mapping
 
-TODO. Problem statement, and the mapping from Airflow concepts (Workflow Version ≈ DAG, Run ≈ DAG run, Step ≈ task instance, Attempt ≈ try number, trigger rules, XCom, `catchup=False`, `max_active_runs`). See `.scratch/workflow-engine/spec.md`, "Airflow mapping".
+People who automate across web services (webhooks, schedules, HTTP APIs, Discord, email) need Workflows that do not silently drop or duplicate work when something crashes or a provider fails, that show what happened in each Step, and that can be replayed from the point of failure. AutoWorkflows is a hosted, multi-tenant engine that provides this. It runs on Postgres alone: the queue, the leases and the clock are all in the database ([ADR-0001](adr/0001-postgres-is-the-queue.md), [ADR-0008](adr/0008-database-owns-the-clock.md)). It is designed to run at $0 on free tiers ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)).
+
+The concepts map onto Airflow's, which the author uses as the reference point:
+
+| Airflow | AutoWorkflows | Where the analogy breaks |
+|---|---|---|
+| DAG | Workflow Version | A Version is immutable. Publish creates a new one, and a Run always uses one. An Airflow DAG is code that the scheduler re-parses. Body Workflows are pinned at publish ([ADR-0009](adr/0009-child-versions-pinned-at-publish.md)). |
+| DAG run | Run | A Run has an explicit lifecycle (`queued`, `running`, then finished). A queued Run waits for Admission under `max_concurrent_runs`. |
+| Task instance | Step | A Step is one Node in one Run. It is the row the queue holds (`step_runs`). |
+| Try number | Attempt | An Attempt begins when the executor is invoked. A Deferral (rate limit) begins none. A suspended Attempt (Delay, Wait) spends no retry budget. A lapsed lease spends one. |
+| Trigger rules | `trigger_rule` per Node | Evaluated over Edge states (`fired`, `skipped`, `upstream_failed`), not over upstream Step statuses. The default is `none_failed_min_one_success`, not `all_success` ([ADR-0003](adr/0003-trigger-rules-over-edge-states.md)). A merge after a Condition runs when one branch fired. |
+| XCom | Step output | There is no side channel. A Step's output (at most 256 KB) is read only through an explicit reference, `steps.<key>.output`, and only from ancestor Steps. |
+| `catchup=False` | Cron coalescing | A cron Trigger that is behind fires once, for the most recent missed time, if that time is within a 1-hour `misfire_grace`. Older missed times are skipped and logged. There is no backfill of each interval. |
+| `max_active_runs` | `max_concurrent_runs` with `on_limit: queue \| drop` | Per Workflow. The engine also caps Steps per Workspace (`max_running_steps`, default 3), which has no direct Airflow equivalent. |
+| Scheduler (singleton) | The scheduler loop runs in every worker | There is no singleton ([ADR-0004](adr/0004-no-scheduler-singleton.md)). Concurrent loops are safe because each row is taken with `FOR UPDATE SKIP LOCKED` and each action has a unique key. |
+
+Beyond the table, the differences that matter in practice:
+
+- **Failure is routed, not propagated.** A failed Step fails its Run only when no Error edge handles it (an Unhandled failure). There is no fail-fast: independent branches run to completion first.
+- **Skipped and upstream failed are different outcomes.** A Step skipped by an untaken branch and a Step whose input failed are recorded differently, so the timeline says why a Step did not run.
+- **Replay is not a clear.** A Replay copies the outputs of Steps upstream of the replay point into a new Run and executes the rest. A Re-run is a fresh Run on the current active version and reuses nothing.
 
 ## 2. Architecture
 
-TODO. One image, `AW_ROLE` set to `all`, `api` or `worker`. The React SPA is served from the same origin (ADR-0006). Modules and import rules. See `.scratch/workflow-engine/spec.md`, "Architecture and process model".
+### 2.1 Process model and deployment
+
+- **One image.** The Dockerfile's `CMD` runs `alembic upgrade head`, then uvicorn on `$PORT` (`Dockerfile`, [docs/deploy.md](deploy.md)). `AW_ROLE` selects the process's role:
+  - `all` (the production value): uvicorn runs one process. The API, the worker loop and the scheduler loop share one event loop (`src/autoworkflows/main.py`).
+  - `api`: HTTP only.
+  - `worker`: background loops only, with no HTTP routes.
+- **Same origin.** FastAPI serves the built React app from `frontend/dist`, on the same origin as `/api`, `/hooks` and the SSE streams ([ADR-0006](adr/0006-spa-served-same-origin.md)).
+- **Connections.** In `all` there are two SQLAlchemy engines, each with `pool_size=5` and `max_overflow=0` (`infra/db.py`). One is `aw_api`, for the request path and for executors that read tenant data. The other is `aw_engine`, for the queue and the scheduler. In addition, the worker holds one LISTEN connection for `step_ready`, and the API holds one for `run_events`, opened when the first stream starts. The total is at most 12 connections per `all` process, inside `max_connections=20` ([docs/deploy.md](deploy.md)). The spec's budget says "a pool of at most 5 plus 1 LISTEN", which does not match the code (section 10).
+- **Threads.** Expression evaluation runs in a pool of 4 threads, so it never blocks the event loop (`infra/expressions.py`).
+- **Worker.** `Worker.run_forever` keeps up to 4 Steps in flight (`engine/worker.py`, default concurrency). The scheduler tick runs once a second beside it (`SCHEDULER_INTERVAL_S = 1.0`).
+- **Shutdown.** SIGTERM sets the stop flag at once (`infra/shutdown.py`). The worker then claims nothing more and waits `SHUTDOWN_GRACE_S` (default 25 s) for running Steps. Steps still running at the deadline are abandoned without a write, so their leases lapse and another worker recovers them. The host's kill timeout must be longer than the grace (section 6.8).
+- **Memory.** An RSS watchdog logs a WARNING above `RSS_WARN_MB` (default 250). The budget is roughly 500 MB on Railway's free plan (section 9).
+
+### 2.2 Modules and import rules
+
+| Package | Responsibility | May not import |
+|---|---|---|
+| `domain` | Pure logic: graph model, validation, Edge-state and trigger-rule evaluation, retry math, error classes, cron, quotas, Template and Expression helpers. | Anything else in the project |
+| `runs` | Run lifecycle shared by API, triggers and engine: creation, Admission, `end_run`, Child Runs, Approvals, Replay, the error workflow | `api`, `engine`, `triggers` |
+| `engine` | Claim, Step transitions, the worker runtime, the scheduler loop, Jobs, heartbeat, retention, key rotation | `api` |
+| `nodes` | The 10 Node types, the registry and the Node SDK (`nodes/sdk.py`) | `api`, `engine`, `triggers`, `infra` |
+| `triggers` | Webhook intake and HMAC, resume URLs, cron, polling | `api`, `engine` |
+| `api` | FastAPI routers, SSE, CSRF, RFC 9457 problems, guest and sample Workflows. Uses `aw_api`. | `engine` |
+| `infra` | Database engines, the keyring and AES-GCM, the SSRF-guarded HTTP client, rate limits, the space guard, settings, Expressions, telemetry and metrics, failpoints | (none enforced) |
+| `ops` | Operator checks, such as key status by version | |
+| `migrations` | Alembic revisions `0001` to `0035` and the RLS helpers | |
+| `main.py` | Composition root. The only module that imports both `api` and `engine`. | |
+
+`pyproject.toml` declares five import-linter contracts, which CI runs (`uv run lint-imports`). All five were kept on 2026-12-06:
+
+1. `domain` imports nothing else from the project.
+2. `api` and `engine` are independent of each other.
+3. `nodes` depend only on `domain` and the SDK.
+4. `runs` imports none of `api`, `engine` or `triggers`.
+5. `triggers` may not import `api` or `engine`.
+
+The frontend is React with TypeScript, Vite, TanStack Query, React Flow, react-jsonschema-form and Biome. Its API types are generated from the OpenAPI schema, and CI fails if they are stale (`tests/test_openapi_fresh.py`).
 
 ## 3. Data model
 
-TODO. Tables, RLS with the two roles `aw_api` (RLS enforced) and `aw_engine` (BYPASSRLS) (ADR-0005).
+### 3.1 Tables
+
+| Group | Tables | What they hold |
+|---|---|---|
+| Tenancy and identity | `workspaces`, `users`, `memberships`, `sessions`, `email_tokens`, `login_attempts`, `audit_log`, `api_keys` | Workspace root and settings (including `max_running_steps`, `running_steps`, `last_claimed_at`, `error_workflow_id`). Users, memberships and roles (`owner`, `editor`, `viewer`). Login sessions, which store a token hash. One-time email tokens (hash only). Failed logins for throttling. Audit rows, written in the same transaction as the change. API keys, stored as SHA-256. |
+| Workflows | `workflows`, `workflow_versions`, `triggers`, `poll_seen_keys` | The mutable Workflow with its Draft and `active_version_id`. Immutable Versions (`kind` `published` or `test`, the graph, `body_versions`). Triggers (webhook, cron, poll), with webhook tokens and cron or poll state. Seen keys for polling. |
+| Runs | `runs`, `step_runs`, `step_attempts`, `run_events`, `approvals` | Runs (status, `pending_steps`, `unhandled_failures`, `deadline_at`, lineage columns). Steps: `step_runs` is the queue (lease, `available_at`, edge states, output). One row per Attempt. The append-only timeline and SSE source. Approval decisions. |
+| Engine and system | `jobs`, `system_state`, `rate_limit_buckets`, `usage_counters`, `platform_usage_counters`, `side_effects`, `credentials`, `crypto_canary` | System Jobs. Cached measurements for the space guard. Outbound token buckets. Daily quota counters. Platform email budget. Side-effect records written before a send. Encrypted credentials. The canary row that checks the keyring. |
+
+Notes:
+
+- `workflow_versions` rejects UPDATE through a trigger (`0009_workflow_versions.py`). `run_events` is append-only through a trigger (`0012_run_events.py`). `test_run_events_are_append_only` checks the second.
+- `runs` has a CHECK that a Run is `queued` or `cancelled`, or has a `deadline_at` (`infra/schema.py`). A queued Run has no deadline until Admission (section 4.3).
+- Time columns default to `app_now()`. The `aw_api` role cannot write `max_running_steps`, `running_steps` or `last_claimed_at`. It can update only `name, kind, settings, error_workflow_id, last_activity_at` on `workspaces` (`0033_fair_scheduling.py`, `test_the_api_role_cannot_raise_the_cap_or_move_the_counters`).
+
+### 3.2 Row-level security and roles
+
+- Every tenant table has a `workspace_id NOT NULL` column, `UNIQUE (workspace_id, id)`, RLS enabled and forced, and a `tenant_isolation` policy on `workspace_id = current_setting('app.workspace_id', true)` (`migrations/helpers.py`). A missing setting makes the comparison NULL, so no row matches: the check fails closed.
+- Request transactions set the tenant with `set_config('app.workspace_id', $1, true)` (`infra/tenancy.py`). The setting is transaction-local, so it is safe behind a transaction-mode pooler.
+- Two roles, neither of which owns the tables ([ADR-0005](adr/0005-rls-two-roles.md)):
+  - `aw_api`: `NOBYPASSRLS`. Used by request handlers, webhook intake, and executors that read credentials.
+  - `aw_engine`: `BYPASSRLS`. Used by the engine package (queue, transitions, scheduler, Jobs), and by the cron and polling Triggers, which the scheduler loop fires. Those set `workspace_id` explicitly on every row they write. Isolation on this path depends on application code and tests, not on RLS (section 8.1).
+- Every foreign key between tenant tables is composite: `(workspace_id, x_id) REFERENCES x (workspace_id, id)`. RLS stops a read across tenants, but not a reference, so this is what stops one.
+
+**Pre-tenant lookups.** Four SELECT-only policies exist so that a caller can find a row before its Workspace is known. Each matches only the value the caller set:
+
+| Policy | Table | Keyed on | Used for |
+|---|---|---|---|
+| `webhook_token_lookup` | `triggers` | `app.webhook_token` | Webhook intake by token |
+| `api_key_lookup` | `api_keys` | `app.api_key_prefix` | Bearer authentication |
+| `membership_self_read` | `memberships` | `app.user_id` | Login, to find the user's Workspace |
+| `resume_token_lookup` | `step_runs` | `app.resume_token_hash` | Wait resume by token hash |
+
+Sessions and the other global tables have no RLS at all. They are on an allowlist: `users`, `sessions`, `email_tokens`, `login_attempts`, `crypto_canary`, `platform_usage_counters`, `jobs`, `system_state`, and the migration bookkeeping table (`tests/tenancy/registry.py`). `jobs` holds no tenant rows; its `workspace_id` only names the Workspace a Job is about.
+
+**Tests.** `tests/tenancy/test_catalog.py` reads `pg_catalog` after migrations and fails on any non-allowlisted table that lacks the column, RLS, policy or composite keys. `tests/tenancy/test_cross_tenant.py` reads every tenant table as another Workspace and expects no rows.
 
 ## 4. State machines
 
-TODO. Step and Run statuses and transitions. See `.scratch/workflow-engine/spec.md`, "Step and Run state machines".
+### 4.1 Step statuses
+
+| Status | Meaning | Terminal |
+|---|---|---|
+| `pending` | Waiting for incoming Edges to settle | no |
+| `queued` | Due, or waiting to be due (`available_at`) | no |
+| `running` | Claimed, holding a lease | no |
+| `waiting` | Suspended: a timer, a webhook, an Approval, or child Runs | no |
+| `succeeded` | Completed on a port | yes |
+| `failed` | Completed as a failure (handled or unhandled, see 5.3) | yes |
+| `skipped` | Never ran, because its branch was not taken | yes |
+| `upstream_failed` | Never ran, because an input failed unhandled | yes |
+| `cancelled` | Ended by Cancellation, timeout or retention | yes |
+
+These are exactly the values in the `step_runs_status_check` CHECK constraint (`infra/schema.py`). The spec has no `dead` or `aggregating` status, and the code has neither.
+
+### 4.2 Step transitions
+
+Each change is taken under the Run row lock, and completion is fenced on `lease_id` ([ADR-0002](adr/0002-step-transitions-serialize-on-run-row.md)).
+
+| From | To | Trigger |
+|---|---|---|
+| `pending` | `queued` | The trigger rule, evaluated over settled Edge states, fires |
+| `pending` | `skipped` / `upstream_failed` | The trigger rule decides so |
+| `pending` | `cancelled` | Run ended (`runs/end.py`) |
+| `queued` | `running` | Claim, which takes a slot (fair claim, section 6.1) |
+| `queued` | `cancelled` | Run ended |
+| `running` | `succeeded` / `failed` | Completion, fenced on `lease_id` |
+| `running` | `queued` | Retry scheduled, or Deferral by an empty outbound bucket. The Attempt is not counted for a Deferral. |
+| `running` | `waiting` | Suspend (Delay, Wait, Approval, or child spawn) |
+| `running` | `running` | A lapsed lease: the claim re-takes the Step with a new `lease_id`, and the slot is kept |
+| `running` | `cancelled` | Run ended. The `lease_id` is cleared, so a late completion is fenced out. |
+| `waiting` | `queued` | Resume by webhook, Approval decision, or all child Runs finished |
+| `waiting` | `running` | A due timer or timeout is claimed directly, with `resume` set |
+| `waiting` | `cancelled` | Run ended |
+
+A Step whose budget is spent when its lease lapses is completed as `failed` with `error_class=lease_expired`, so an Error edge can take it (`begin_attempt` in `engine/queue.py`).
+
+```mermaid
+stateDiagram-v2
+    [*] --> queued : root Step
+    [*] --> pending : has incoming Edges
+    pending --> queued : trigger rule fires
+    pending --> skipped
+    pending --> upstream_failed
+    queued --> running : claim
+    running --> succeeded
+    running --> failed
+    running --> queued : retry or Deferral
+    running --> waiting : Suspend
+    waiting --> queued : resume
+    waiting --> running : timer claim
+    queued --> cancelled : Run ended
+    running --> cancelled : Run ended
+    waiting --> cancelled : Run ended
+    pending --> cancelled : Run ended
+    succeeded --> [*]
+    failed --> [*]
+    skipped --> [*]
+    upstream_failed --> [*]
+    cancelled --> [*]
+```
+
+The diagram omits the `running` to `running` edge for a lapsed lease. The spec says a lapsed lease goes back to `queued`. The code keeps it `running` under a new lease (section 10).
+
+### 4.3 Run statuses
+
+| Status | Set by |
+|---|---|
+| `queued` | Creation, when `max_concurrent_runs` is full and `on_limit` is `queue`. It has no Steps and no deadline. |
+| `running` | Creation, or Admission. The deadline is set here: `deadline_at = admitted_at + run_timeout_s`. |
+| `succeeded` | Finalize, when `pending_steps` reaches 0 and `unhandled_failures = 0` |
+| `failed` | Finalize with an unhandled failure (`failure_reason = step_failed`), a timeout (`timeout`), or an output that fails (`output_failed`) |
+| `cancelled` | Cancellation (`runs/end.py`). A cancelled Run never fires the error workflow. Admission skips a queued Run that another transaction has locked, such as one being cancelled, so that Run leaves the queue. |
+
+The spec starts the deadline at creation. The code starts it at Admission, so a Run held at the cap cannot time out before it runs (ticket 27). `engine-design.md` still describes the creation-time deadline; section 10 lists the mismatch.
+
+Run timeouts are checked by the scheduler tick, once a second. The spec says every 5 seconds.
+
+### 4.4 Attempt outcomes and other enumerations
+
+- `step_attempts.outcome` (CHECK): `succeeded`, `failed`, `retry_scheduled`, `lease_expired`, `suspended`, `cancelled`, `timeout`. Only the failure outcomes spend retry budget: `retry_scheduled`, `failed`, `timeout`, `lease_expired` (`engine/queue.py` `BUDGET_OUTCOMES`).
+- `run_events.kind` (CHECK): `run_status`, `step_status`, `log`. A log is capped at 200 lines per Attempt and 2,048 bytes per line.
+- `approvals.status` (CHECK): `pending`, `approved`, `rejected`, `timed_out`.
+- `jobs.status` (CHECK): `queued`, `running`, `succeeded`, `failed`.
+- `side_effects.status` (CHECK): `pending`, `done`.
 
 ## 5. Graph semantics
 
-TODO. Trigger rules (ADR-0003), Loop, Sub-workflow, child versions pinned at publish (ADR-0009).
+### 5.1 Nodes, ports and limits
+
+| Node | Ports | Notes |
+|---|---|---|
+| HTTP | `main`, `error` | Fails on non-2xx by default (`fail_on_status`). Outbound bucket: 30 per minute per Workspace. Response read capped at 5 MB. |
+| Transform | `main` | JSONata reshaping. One Attempt by default. |
+| Condition | `true`, `false` | A JSONata expression picks the port. |
+| Delay | `main` | Suspends for `duration_s` only. Its wake time is the only timer. |
+| Wait | `main` | Suspends with a one-time resume token. The token's hash is stored, and the raw URL is sealed. An optional timeout fails the Step as `wait_timeout`. |
+| Approval | `approved`, `rejected` | Suspends until an editor decides it in the UI. A timeout sets the approval `timed_out` and fails the Step as `approval_timeout`. |
+| Loop | `main` | Items come from an Expression: at most 100 items and 256 KB. K concurrent children, default 5, maximum 20. |
+| Sub-workflow | `main` | One Child Run, with its Workflow's output as the result. |
+| Email | `main` | Brevo's HTTPS API only. 10 per day per Workspace, to the verified owner address. |
+| Discord | `main` | Webhook URL is a credential. 20 per minute per Workspace. |
+
+Every Node also has an implicit `error` port (`nodes/sdk.py`, `ERROR_PORT`). An Error edge is how a failure is handled. The default retry policy is 4 attempts, a 2 s base, a 5 min cap and full jitter, computed in SQL (`engine/transitions.py`). A Node may declare up to 10 attempts. Transform, Condition, Delay, Wait, Approval, Loop and Sub-workflow default to one Attempt. For the suspending Nodes (Delay, Wait, Approval, Loop, Sub-workflow), a crash during their resumed Attempt therefore fails the Step as `lease_expired`, and an Error edge can take it.
+
+### 5.2 Edges and trigger rules
+
+When a Step settles, it emits one port. Each outgoing Edge then becomes a state: the Edges from the emitted port become `fired`, and the rest become `skipped`. An unhandled failure makes every outgoing Edge `upstream_failed`. For each Edge, the target's `pending_deps` is decremented and its state is stored in `edge_states`. When `pending_deps` is 0, the target's trigger rule is evaluated (`domain/trigger_rules.py`):
+
+| Rule | Queued when | `upstream_failed` when | Otherwise |
+|---|---|---|---|
+| `none_failed_min_one_success` (default) | at least one `fired` and none `upstream_failed` | any `upstream_failed` | `skipped` |
+| `all_success` | all `fired` | any `upstream_failed` | `skipped` |
+| `all_done` | always | never | never |
+| `one_success` | at least one `fired` | no `fired` and any `upstream_failed` | `skipped` |
+
+`skipped` and `upstream_failed` spread through the same propagation. The tests cover every rule over every mix of states (`tests/domain/test_trigger_rules.py::test_every_rule_over_every_state_mix_matches_the_table`), and the merge behaviour through the engine (`tests/engine/test_edge_states.py::test_trigger_rule_decides_the_merge_for_each_input_combination`).
+
+### 5.3 Failures: Unhandled and handled
+
+- **Handled.** A failed Step whose Node has an Error edge emits `error` with `{error_class, message, attempt}`. The Edge fires, and the Run still succeeds (`tests/engine/test_error_edges.py::test_handled_failure_routes_the_error_and_the_run_succeeds`).
+- **Unhandled.** A failed Step with no Error edge increments `runs.unhandled_failures`. Its Run finalizes as `failed` once every Step is terminal. Independent branches finish first (`test_independent_branch_finishes_and_the_run_fails_only_when_everything_is_terminal`).
+- The editor's "Continue on error" only draws the Error edge. It is not an engine mode ([ADR-0003](adr/0003-trigger-rules-over-edge-states.md)).
+
+### 5.4 Validation
+
+A graph is checked at save, at Publish and again at Run creation. The rules are in `domain/validation.py`:
+
+1. 1 to 100 Nodes, and within the Workspace's Node quota (30).
+2. Keys unique and matching `[a-z0-9_]{1,40}`.
+3. `(type, type_version)` known, and config valid against the Node's Pydantic model.
+4. Every Edge targets an existing Node through a valid port.
+5. No duplicate Edges and no self-loops.
+6. Acyclic.
+7. Every Template parses and references only ancestors. Rule 7 is AST-based (ticket 11).
+8. Every Body Workflow exists in the same Workspace, has no reference cycle, and nests at most three levels.
+9. The JSON is at most 512 KB.
+
+Errors are returned together, as `[{node_key?, edge_id?, path, code, message}]`.
+
+### 5.5 Versions, Drafts and pinning
+
+- A Workflow has a mutable Draft. Publish creates an immutable Version (`kind=published`) and sets it active. A Test Run snapshots the Draft into a hidden `kind=test` Version, deduplicated by content hash.
+- Rollback re-points `active_version_id` at an older Version and creates no new row (ticket 55).
+- Publish resolves each Body Workflow reference to that Workflow's active Version and stores the pins in `body_versions` ([ADR-0009](adr/0009-child-versions-pinned-at-publish.md)). Runs read the pins and never resolve again. A Replay therefore runs the same child code as the original.
+- A Draft can be saved while invalid (ticket 43). Publish and Run creation validate it again.
+
+### 5.6 Child Runs: Loop and Sub-workflow
+
+- A Loop or Sub-workflow Step suspends with `spawn_children`. In the same transaction it becomes `waiting` and its Child Runs are created on the pinned Versions (`runs/children.py`). Each Child has `trigger_kind=child`, `parent_run_id`, `parent_step_id`, `item_index`, and `depth + 1`. Depth counts from the Root Run (depth 0).
+- A Child's trigger payload is `{item, index, input}`. It sees nothing of its parent's Steps, and returns a value through its Workflow's output Expression.
+- The Child's deadline is the earlier of its body's timeout and the parent's deadline.
+- A Child Run does not take a slot of its body Workflow's concurrency cap, and it is not counted in Runs per day. Its Steps count toward Steps per day.
+- A Workflow's output Expression is evaluated when its Run finalizes. If it fails, the Run is marked `failed` with `output_failed`, even though every Step succeeded.
+- **Loop.** A finishing child inserts the next child, so no more than K are open. A `loop_refill` Job takes the parent Run lock and counts open children, so K is never exceeded (`tests/engine/test_loop.py::test_at_most_k_children_are_open_at_once_and_each_finished_child_starts_the_next`). `collect: true` returns the results in item order. `collect: false` returns counts. The failure policy is `continue` (default) or `fail_fast`, which cancels this Step's open children through Jobs.
+- **Lineage keys.** A Child's Lineage is `uuid5(parent lineage, item_index)`, so a Replay of a Loop gives its children the same idempotency keys (`tests/engine/test_loop.py::test_a_replay_that_reruns_a_loop_gives_its_children_the_same_lineage_keys`).
+
+### 5.7 Replay, Re-run and the error workflow
+
+- **Replay** is a new Run on the original Version, with `replay_of_run_id` and the same `lineage_id`. Steps not downstream of the replay point are copied as the same terminal status, with their outputs, Edge states and `reused_from_step_id`. A handled failure is copied as a handled failure. The Steps downstream of the point run again, with the same idempotency keys (`test_replay_reuses_upstream_steps_and_runs_the_failed_step_again`). Replay is allowed for failed and cancelled Runs.
+- **Re-run** is a fresh Run on the current active Version, with the original trigger payload and a new Lineage. It reuses nothing.
+- **Error workflow.** When a Root Run finalizes as failed, its transaction creates a Run of the Workspace's error Workflow. The payload is `{run_id, workflow{id, name, version}, failure_reason, failed_steps[{key, error_class, message}], run_url}`. It never fires for a Run of the error Workflow itself, nor for a cancelled Run. If the error Workflow is disabled, archived or unpublished, or a quota refuses, a warning event is written on the failed Run (ticket 29).
+- **Dead-letter queue.** A view: Unhandled failures in failed Runs that have not been replayed (`GET /dead-letter`).
 
 ## 6. Queue and leases
 
-TODO. Postgres as the queue (ADR-0001), lease and claim, fenced completion (ADR-0002), no scheduler singleton (ADR-0004), database clock (ADR-0008).
+### 6.1 The claim
+
+`step_runs` is the queue ([ADR-0001](adr/0001-postgres-is-the-queue.md)). A claim takes one Step, in a single statement (`_CLAIM_SQL` in `engine/queue.py`):
+
+- **Round-robin across Workspaces.** A `MATERIALIZED` CTE sorts Workspaces by `last_claimed_at NULLS FIRST, id`. A `LATERAL` subquery probes each Workspace in that order for one due Step with `FOR UPDATE OF s SKIP LOCKED`, and the outer `LIMIT 1` stops at the first Workspace that has work. The spike is in [docs/agents/spike-lateral-skip-locked.md](agents/spike-lateral-skip-locked.md). The naive form, with the sort above the LATERAL, locks one Step per Workspace. It is kept as a test that expects failure.
+- **Eligible Steps.** A `queued` or `waiting` Step whose `available_at` has passed, in a Workspace where `running_steps < max_running_steps`. Or a `running` Step whose `lease_expires_at` has passed. A lapsed Step is always eligible, because it already holds its slot.
+- **The counter rule.** The Workspace row is updated in the same statement, with the cap checked under its lock. A claim from `queued` or `waiting` adds one to `running_steps`. A recovery of a lapsed `running` Step adds none. Each exit from `running` gives its slot back exactly once, and the scheduler recounts all Workspaces once a minute to correct drift (`engine/fairness.py`).
+- **Timers.** A due `waiting` Step is claimed with `resume = {reason: timer, payload: null}`, and its executor is called again.
+- **No Run lock.** The claim takes Step rows and the Workspace row, never the Run row ([ADR-0002](adr/0002-step-transitions-serialize-on-run-row.md)). The claim and the heartbeat therefore do not wait on a completion.
+
+Measured: a claim on an otherwise idle database takes about 1.3 ms with four busy Workspaces (section 9).
+
+### 6.2 Leases and the heartbeat
+
+- A claim sets `lease_id` (a new UUID), `claimed_by` and `lease_expires_at = app_now() + 30 s` (`LEASE_S`).
+- While an executor runs, a per-Step task renews the lease every 10 s (`engine/heartbeat.py`, `HEARTBEAT_INTERVAL_S`). The renewal updates only the Step row and is fenced on `lease_id`. A renewal that touches zero rows means the lease was recovered: the executor is cancelled and its result is dropped.
+- Node execution timeouts are separate. `timeout_s` (1 to 300 s, default 30) bounds the executor with `asyncio.timeout`, in real time. A timeout is retryable, and its Attempt closes as `timeout`.
+
+### 6.3 Begin an Attempt
+
+After the claim, and after the outbound rate-limit check, `begin_attempt` runs in a short fenced transaction (`engine/queue.py`):
+
+1. Lock the Run row.
+2. Read the Step under its `lease_id`. No row means the lease is gone, so stop.
+3. Close any dangling `step_attempts` row as `lease_expired`. That row is an Attempt that began and never completed.
+4. If `failed_attempts >= max_attempts`, the Step is completed as `failed` with `lease_expired`, and no executor runs.
+5. Otherwise increment `attempt`, insert the `step_attempts` row, write the `running` Run event, and return. Templates were resolved before this, so the stored input is the one the executor used.
+
+A worker that crashed before any Attempt began spends no budget, and the Step runs as its first Attempt.
+
+### 6.4 Completion (fenced)
+
+The completion transaction, in order (`engine/transitions.py`):
+
+1. Lock the Run row (`SELECT ... FOR UPDATE`).
+2. Update the Step with `WHERE id = :id AND lease_id = :lease_id AND status = 'running'`. Zero rows means fenced: roll back and drop the result.
+3. Close the Attempt. Its outcome is `succeeded`, `failed`, `retry_scheduled`, `timeout` or `suspended`.
+4. Propagate Edge states to the downstream Steps (section 5.2).
+5. Decrement `pending_steps` by the number of Steps that became terminal. At 0, finalize the Run: `failed` if `unhandled_failures > 0`, else `succeeded`.
+6. If any Step became `queued`, `NOTIFY step_ready`.
+
+Each Run's transitions are serialized on its row lock. Across Runs, locks are taken child → parent only. Cancellation reaches children through Jobs, never through the parent's transaction.
+
+Measured: the Steps behind the throughput numbers in section 9 are `test.echo` Steps, which do no I/O.
+
+### 6.5 Retry, Deferral, Suspend and resume
+
+- **Retry.** A retryable failure schedules `queued` with `available_at = app_now() + backoff`, where the backoff is full jitter, `random() * min(max_delay, base * 2^(n-1))`, and a `Retry-After` larger than the backoff wins. A `Retry-After` above 15 minutes fails the Step as `rate_limited_too_long`. An HTTP-date `Retry-After` is ignored, because executors have no clock.
+- **Deferral.** An empty token bucket (`rate_limit_buckets`) puts the Step back to `queued` at the refill time, with `deferrals + 1`. It is not an Attempt, its outcome is not recorded, and it uses no budget. A `step_status` event with `deferred: true` is written.
+- **Suspend.** An executor returns `Suspend(wake_at_s, resume_token, spawn_children, state)`. The Step goes `waiting` with `available_at` set, and its Attempt closes as `suspended`. A suspended Attempt spends no budget. A token with no timeout leaves `available_at` NULL, so only the resume wakes the Step.
+- **Resume.** A webhook resume (`POST /hooks/resume/{token}`) takes the Run lock, then the Step, then queues the Step with `resume = {reason: webhook, payload: body}`. A second call gets 409 `already_resumed`, a Step that left `waiting` gets 409 `not_waiting`, and an unknown hash gets 404. The body limit is 1 MB (413).
+
+### 6.6 Scheduling and wake-up
+
+- **Wake-up.** Every commit that queues a Step sends `NOTIFY step_ready`. Each worker LISTENs on a dedicated connection. When idle, it sleeps until the earlier of the next known `available_at` and 5 s (`FALLBACK_POLL_S`).
+- **The scheduler loop.** Every worker runs it every second (`SCHEDULER_INTERVAL_S`, ADR-0004), beside its Step loop. Each tick:
+  - ends overdue Runs, one transaction per Run, locking each Run with `FOR UPDATE SKIP LOCKED` (`engine/scheduler.py`);
+  - enqueues the hourly `prune` Job, with a dedupe key for the hour;
+  - returns the slots of Steps that the API ended (`pending_slot_release`), so they are released within about a second;
+  - once a minute, recounts `running_steps` from the Steps that are running or flagged, under a `jobs` row keyed by the minute, so exactly one worker recounts a minute (`engine/fairness.py`);
+  - reports queue depth every 30 s.
+- **Cron and polling** are fired from the same scheduler loop, with unique keys (`(trigger_id, fire_time)` for cron, `poll:{trigger_id}:{key_hash}` for polling) so that a second worker cannot start the same fire.
+- **The cron parser** is in `domain/cron.py`: five fields, lists, ranges and steps, no names. A DST gap is skipped, and a repeated local time fires once, at fold 0.
+
+### 6.7 Jobs
+
+The `jobs` table holds system work that is not a Step. A Job has a status (CHECK above), a dedupe key, and a `workspace_id` that names the Workspace it is about. Workers run Steps before Jobs (`tests/engine/test_jobs.py::test_a_worker_drains_steps_before_it_claims_a_job`). There are five kinds, and a kind not listed fails its Job (`engine/worker.py`, `_JOB_HANDLERS`):
+
+| Kind | Purpose |
+|---|---|
+| `cancel_run` | Ends one Child Run. Enqueued once per open child, with dedupe key `cancel_run:{child_id}`. |
+| `poll_trigger` | Makes one poll request, then starts Runs for new keys. |
+| `reencrypt_credentials` | Moves rows to the newest key, in batches of `prune_batch_size`. |
+| `prune` | Retention and Guest cleanup, in batches of 1,000. |
+| `loop_refill` | Starts the next Loop child, under the parent's Run lock. |
+
+A Job handler error marks that Job `failed`, with no retry (ticket 31). A failed `loop_refill` therefore leaves its Loop waiting until the Run's deadline. Finished Jobs older than 7 days are pruned by the hourly `prune` Job, so the table does not grow without limit. The spec describes the `fair_drift` minute marker as a Job, but in the code it is a `jobs` row with status `succeeded`, used as a claim (`engine/fairness.py`).
+
+### 6.8 Shutdown
+
+On SIGTERM, the stop flag is set at once, before uvicorn drains HTTP connections (`infra/shutdown.py`; uvicorn alone waits for open SSE streams, which can stay open for minutes). The worker claims nothing more and waits `SHUTDOWN_GRACE_S`. Steps still running at the deadline are cancelled without a write, and their leases lapse. Another worker then recovers them under the budget (`tests/faults/test_graceful_shutdown.py::test_sigterm_abandons_a_step_past_the_grace_and_another_worker_recovers_it`). The host's stop timeout must exceed the grace (`docs/deploy.md`).
+
+### 6.9 The clock
+
+Every time comparison in SQL uses `app_now()`, which is `clock_timestamp()` unless a connection sets `app.fake_now` (tests only). Leases, `available_at`, deadlines, backoff and cron all use it, so one clock controls them ([ADR-0008](adr/0008-database-owns-the-clock.md)). `scripts/lint_no_now.py` runs in CI and rejects `now()` and `CURRENT_TIMESTAMP`, and `tests/test_lint_no_now.py::test_source_tree_is_clean` checks the tree. The lint matches text only (section 7).
+
+### 6.10 Lock order
+
+- Run → Workflow → queued Run, for Admission. Admission takes queued Runs with `SKIP LOCKED`, so a Run that another transaction holds (for example, one being cancelled) is skipped. Run creation and a cap change lock only the Workflow row.
+- Every Workflow and Workspace row lock is `FOR NO KEY UPDATE`. That mode does not conflict with the `KEY SHARE` locks that foreign-key checks take, so inserts that reference a row never wait on an admission or a claim.
+- Run → Workspace → Step, for any transaction that ends Steps. The Workspace update is last.
+- The claim locks Steps (`SKIP LOCKED`) and then the Workspace row. Nothing that holds a Workspace row waits on a Step, so there is no cycle.
+- Child → parent, across Runs ([ADR-0002](adr/0002-step-transitions-serialize-on-run-row.md)). A child never locks its parent through a path the parent holds.
+- The heartbeat locks only its Step row.
+
+The full list is in [docs/agents/engine-design.md](agents/engine-design.md) ("Lock order"). The deadlock that the test `test_concurrent_finalizes_of_one_workflow_admit_without_deadlock` covers came from a `FOR KEY SHARE` taken by a foreign-key check, and it was fixed by locking the Workflow row `FOR NO KEY UPDATE` everywhere (ticket 27). The lead's later change extended the same mode to Workspace rows.
 
 ## 7. Guarantees and where they stop
 
-TODO. Table of guarantee, mechanism, gap and test for each guarantee.
+Each row gives the guarantee, the mechanism, the gap that remains, and the test that proves the mechanism. Test paths are relative to the repository root. Each test named here exists; `grep` confirms it.
+
+| Guarantee | Mechanism | Gap | Test |
+|---|---|---|---|
+| A Step commits exactly once when its worker dies at any failpoint | Completion fenced on `lease_id` under the Run lock; lease recovery in `begin_attempt` | Execution is at-least-once: an executor killed after an external call and before commit runs again. Its idempotency key is the same, but only the provider can honour it. | `tests/faults/test_crash_recovery.py::test_a_worker_killed_at_a_failpoint_leaves_each_step_committed_exactly_once` |
+| A late completion from a lapsed lease changes nothing | Zero-row fenced `UPDATE` on `lease_id` | The fenced Attempt's log lines can still be written (ticket 14) | `tests/engine/test_leases.py::test_a_completion_from_a_lapsed_lease_is_fenced_out` |
+| A lapsed lease is recovered under the retry budget and fails when the budget is spent | Claim takes lapsed `running` Steps; `begin_attempt` closes the dangling Attempt | A crashed Attempt's external side effect may happen twice (see the first row) | `tests/engine/test_leases.py::test_a_lapsed_lease_with_no_attempts_left_fails_the_step_and_the_late_result_is_dropped`; `tests/faults/test_crash_recovery.py::test_a_recovered_step_reruns_under_the_retry_budget_and_fails_when_it_is_spent` |
+| A slow executor keeps its lease | Heartbeat every 10 s, on the Step row only | A renewal and a completion of the same Step can queue for one short `UPDATE` | `tests/engine/test_leases.py::test_a_heartbeat_renews_the_lease_so_a_slow_executor_is_not_recovered` |
+| Every Step is terminal and every Run finalizes exactly once | `pending_steps` counter taken to 0 under the Run lock; Edge-state propagation | The property test runs 25 derandomized examples, each with an oracle written in the test. It has not been mutation-tested (ticket 22). | `tests/engine/test_graph_invariants.py::test_random_graphs_hold_the_engine_invariants`; `tests/engine/test_edge_states.py::test_merge_after_twenty_parallel_branches_runs_exactly_once_under_concurrent_drains` |
+| A merge runs once when four workers race on its branches | Run lock serializes completions; one `pending_deps` decrement per Edge | The test uses 25 Runs per batch, not the spec's 200 (ticket 24) | `tests/faults/test_concurrency.py::test_four_workers_enqueue_the_merge_exactly_once_per_run` |
+| Trigger rules decide merges, and skips do not spread through a merge | Edge states; the rule is a pure function over them (ADR-0003) | None known. The default rule lets a merge run after one branch fired, by design. | `tests/domain/test_trigger_rules.py::test_every_rule_over_every_state_mix_matches_the_table`; `tests/engine/test_edge_states.py::test_trigger_rule_decides_the_merge_for_each_input_combination` |
+| Retries back off, and the error class decides whether a failure is retried | Full-jitter backoff in SQL; `domain/retries.py` classification | A read timeout on a POST is retried, so the request can be sent twice if the provider ignores `Idempotency-Key`. `Retry-After` as an HTTP-date is ignored (ticket 23). | `tests/engine/test_retries.py::test_the_backoff_doubles_up_to_the_node_max_delay`; `tests/engine/test_retries.py::test_by_default_a_step_makes_four_attempts_and_then_fails_the_run`; `tests/nodes/test_http_classification.py::test_retry_after_over_fifteen_minutes_fails_as_rate_limited_too_long` |
+| A failure fails the Run only if no Error edge handles it | Unhandled-failure count on the Run; Error port in propagation | None known | `tests/engine/test_error_edges.py::test_handled_failure_routes_the_error_and_the_run_succeeds`; `tests/engine/test_error_edges.py::test_unhandled_failure_without_an_error_edge_fails_the_run` |
+| A Deferral is not an Attempt and uses no budget | Deferral writes `queued` with `deferrals + 1` and no `step_attempts` row | Poll requests skip the per-Workspace outbound HTTP bucket (ticket 54) | `tests/engine/test_rate_limits.py::test_deferrals_do_not_spend_the_retry_budget` |
+| No Workspace runs more than its cap of Steps | Cap checked under the Workspace row lock in the claim | A claim can return nothing when another claim takes the last slot; the worker then waits up to 5 s (ticket 41) | `tests/engine/test_fair_scheduling.py::test_a_workspace_never_runs_more_than_its_cap_of_steps` |
+| A quiet Workspace is claimed within bounded rounds behind a flood | Round-robin claim ordered by `last_claimed_at` | The sort runs on every claim across all Workspaces (section 11) | `tests/engine/test_fair_scheduling.py::test_a_quiet_workspace_is_claimed_within_a_bounded_number_of_rounds`; `tests/faults/test_fair_concurrency.py::test_four_workers_over_three_workspaces_claim_each_step_once` |
+| Each exit from `running` gives the slot back exactly once | Fenced updates; `pending_slot_release` for API-ended Runs; minute recount | API-ended Steps free their slot on the next tick, about a second later. Drift is corrected once a minute. | `tests/engine/test_fair_scheduling.py::test_every_exit_from_running_gives_its_slot_back_exactly_once`; `tests/engine/test_fair_scheduling.py::test_the_scheduler_recounts_the_slots_once_a_minute` |
+| Two claims never take the same Step | `FOR UPDATE ... SKIP LOCKED` in the LATERAL pick | None known | `tests/engine/test_lateral_skip_locked.py::test_concurrent_picks_never_return_the_same_step` |
+| Admission never exceeds `max_concurrent_runs` | Admission under the Workflow lock | The finalize-versus-create race has no deterministic test (ticket 30) | `tests/engine/test_admission.py::test_concurrent_starts_cannot_both_take_the_last_slot` |
+| A Run ends at its deadline, once, even with two scheduler loops | `FOR UPDATE SKIP LOCKED` per Run; deadline set at Admission | The deadline starts at Admission, not creation (ticket 27). Ends happen within one tick (about 1 s). | `tests/engine/test_run_timeouts.py::test_an_overdue_run_fails_with_timeout_and_its_steps_are_cancelled`; `tests/engine/test_run_timeouts.py::test_two_concurrent_scheduler_loops_end_each_overdue_run_exactly_once` |
+| Cancellation stops a Run at once, and a late completion changes nothing | `end_run` under the Run lock; `lease_id` cleared; late completion fenced | A side effect already in flight may still happen. An Approval stays `pending` after its Run is cancelled (ticket 50), though the pending list hides it. The root span is not emitted (ticket 56). | `tests/engine/test_cancellation.py::test_cancelling_a_running_run_ends_it_and_its_steps_at_once`; `tests/engine/test_cancellation.py::test_a_late_completion_after_cancel_changes_nothing` |
+| Cancelling a parent ends its Child Runs and grandchildren | `cancel_run` Jobs, one per open child, under each child's own lock | Fan-out is asynchronous: a child runs until its Job does. A child that cannot be locked is still ended by its Job. | `tests/engine/test_cascading_cancel.py::test_cancelling_a_parent_enqueues_a_cancel_job_and_drains_to_its_child_and_grandchild`; `tests/faults/test_cancel_cascade_concurrency.py::test_cancels_racing_child_completions_never_deadlock_and_write_each_step_once` |
+| A Replay reuses upstream outputs and keeps the Lineage's idempotency keys | Copied Steps with `reused_from_step_id`; keys from `lineage_id` | Replaying a handled failure, and replaying after a cancel, are untested (ticket 28) | `tests/engine/test_replay_rerun.py::test_replay_reuses_upstream_steps_and_runs_the_failed_step_again`; `tests/engine/test_replay_rerun.py::test_the_idempotency_key_is_the_same_across_attempts` |
+| A duplicate webhook delivery is accepted once, and a changed body with the same key is refused | Unique `(workflow_id, idempotency_key)`; body hash compared | Keys live as long as the Run, and only for the Workflow they arrived on | `tests/triggers/test_webhook.py::test_idempotency_key_with_a_different_body_is_409`; `tests/triggers/test_webhook_hmac.py::test_a_refused_delivery_does_not_record_its_idempotency_key` |
+| A cron fire creates one Run | `(trigger_id, fire_time)` unique key, inserted with the `next_fire_at` advance | A refused fire (quota or concurrency) is logged and skipped, and that path has no integration test (ticket 36) | `tests/triggers/test_cron_triggers.py::test_two_concurrent_ticks_create_exactly_one_run`; `tests/triggers/test_cron_triggers.py::test_dst_end_to_end_skips_the_gap_and_fires_once_on_the_next_day` |
+| A polled item starts one Run | Seen-key insert with `ON CONFLICT DO NOTHING RETURNING`, in the Run's transaction | At most 50 Runs per poll; the rest wait for the next poll (by design). Poll requests skip the per-Workspace outbound HTTP limit (ticket 54). | `tests/triggers/test_polling_triggers.py::test_a_new_item_starts_exactly_one_run_keyed_by_its_dedupe_key`; `tests/triggers/test_polling_triggers.py::test_the_baseline_poll_records_existing_items_and_starts_no_runs` |
+| An email or Discord Step is not re-sent on Replay | `side_effects` row written before the send and marked `done` after; a done row returns the recorded result | A crash between the send and the update can send twice. Brevo and Discord do not take a key that stops this (tickets 39, 40). | `tests/nodes/test_email.py::test_a_replay_from_the_email_step_reuses_the_recorded_send`; `tests/nodes/test_discord.py::test_a_replay_from_the_discord_step_reuses_the_recorded_post` |
+| A Workspace cannot read or write another Workspace's rows | RLS `tenant_isolation`, forced; composite foreign keys; the `aw_api` role | The engine's `aw_engine` role bypasses RLS, so its isolation is the code and its tests (ADR-0005). Global tables have no RLS. | `tests/tenancy/test_cross_tenant.py::test_workspace_a_rows_are_invisible_to_workspace_b`; `tests/tenancy/test_cross_tenant.py::test_missing_tenant_setting_reads_nothing`; `tests/tenancy/test_catalog.py::test_every_non_allowlisted_table_is_a_complete_tenant_table` |
+| A pre-tenant lookup finds only the row whose key the caller set | SELECT-only policies keyed on `app.*` settings | None known | `tests/tenancy/test_resume_lookup.py::test_the_lookup_policy_finds_a_wait_in_another_workspace_only_by_its_hash`; `tests/test_api_keys.py::test_key_acts_only_in_its_own_workspace` |
+| An API key's secret is not stored, and a revoked key stops at once | SHA-256 stored, full key shown once; revocation checked per request | Keys do not expire | `tests/test_api_keys.py::test_database_holds_only_the_sha256_of_the_key`; `tests/test_api_keys.py::test_revoked_key_is_rejected_immediately` |
+| A credential's ciphertext is bound to its Workspace and row | AES-256-GCM, fresh 96-bit nonce, AAD `workspace_id \|\| credential_id` | A rotation needs an operator to run the job and check it (section 8.4) | `tests/infra/test_crypto.py::test_wrong_workspace_in_the_aad_fails`; `tests/infra/test_crypto.py::test_the_first_key_encrypts_and_older_keys_still_decrypt`; `tests/engine/test_key_rotation.py::test_the_job_moves_every_credential_and_the_canary_to_the_current_key` |
+| A secret does not appear in API responses, audit rows or logs | Per-Step redactor for raw, base64 and URL-encoded forms; write-only credential API | A secret written as a bare JSON number is not scrubbed. A secret in a trigger payload is unknown to the redactor until a credential fetch registers it. Values under four characters are not registered (ticket 32). | `tests/engine/test_redaction.py::test_every_raw_and_encoded_form_is_replaced`; `tests/test_credentials.py::test_no_response_or_audit_row_or_stored_column_holds_the_secret`; `tests/nodes/test_http_credentials.py::test_a_response_carrying_the_secret_in_other_encodings_is_scrubbed` |
+| Outbound HTTP cannot reach a blocked address, including through a redirect | The guard resolves DNS itself, checks every address, and connects to the checked IP with the original Host and SNI. Redirects are followed by hand and each is re-checked. | HTTPS end to end is not tested, since there is no TLS fixture. The IPv4-translated, 6to4 and Teredo forms are not covered (ticket 16). | `tests/infra/test_ssrf.py::test_blocked_ranges`; `tests/nodes/test_http.py::test_a_redirect_to_the_metadata_address_is_blocked_before_connecting`; `tests/nodes/test_http.py::test_six_redirects_fail_with_too_many_redirects` |
+| A signed webhook is accepted only if its signature matches, and the signature is checked before the body is parsed | Constant-time `compare_digest`; checked before intake (`triggers/signature.py`) | Generic signing with a timestamp header does not enforce freshness (ticket 35). Webhook tokens are stored in plaintext (ticket 34). | `tests/triggers/test_webhook_hmac.py::test_the_signature_is_checked_before_the_body_is_parsed`; `tests/triggers/test_webhook_hmac.py::test_stripe_style_signature_with_a_stale_timestamp_is_refused` |
+| Quotas refuse the Run that exceeds them, and the next day resets them | Daily counters in `usage_counters` | Discord's 20 per minute is a constant in the node, not the quota setting (ticket 40) | `tests/test_quotas.py::test_fourth_manual_run_in_a_day_is_refused_and_resets_at_midnight` |
+| New Runs stop before the database fills | `pg_database_size` measured and cached for 60 s; 503 `storage_full` above 90% | The budget is only as good as the measurement. No backups (ADR-0010). | `tests/api/test_storage_guard.py::test_runs_are_refused_above_ninety_percent_and_create_nothing` |
+| Old data is deleted | Hourly `prune` Job, in batches of 1,000; Guest Workspaces deleted after 24 h idle | Deletion is the only recovery. There are no backups, and no partitioning. A Guest Workspace whose Triggers keep starting Runs can have its deletion delayed. | `tests/engine/test_retention.py::test_prune_deletes_finished_root_runs_older_than_seven_days`; `tests/engine/test_retention.py::test_a_guest_idle_for_a_day_is_cancelled_then_deleted_on_a_later_pass` |
+| Every change to a Workspace's settings or credentials is in the audit log | Audit row in the same transaction as the change | The audit row is written even if the request later fails (it is rolled back with the change, as tested) | `tests/test_audit.py::test_settings_change_is_audited_with_flat_field_names`; `tests/test_audit.py::test_name_too_long_is_rejected_and_audit_entry_rolls_back` |
+| A worker that receives SIGTERM claims nothing more and recovers its Steps through their leases | `stop` flag set first; `SHUTDOWN_GRACE_S`; leases lapse | Steps still running at the deadline are re-run, so their side effects may repeat. The host's kill timeout must be longer than the grace. | `tests/engine/test_graceful_shutdown.py::test_after_stop_no_new_step_is_claimed_even_when_some_are_queued`; `tests/faults/test_graceful_shutdown.py::test_sigterm_abandons_a_step_past_the_grace_and_another_worker_recovers_it` |
+| A durable wait survives the worker that started it | Suspended state in the database; any worker resumes a due Step | The resume token is one-time, and a Wait without a timeout never times out | `tests/faults/test_suspend_across_restarts.py::test_a_delay_suspended_by_a_worker_that_exited_is_resumed_by_another`; `tests/triggers/test_wait_resume.py::test_a_second_resume_returns_409` |
+| A Loop never runs more than K children, and its items are bounded | Refill under the parent's Run lock; items capped at 100 and 256 KB | Items larger than the cap are refused, not paged (out of scope). A failed `loop_refill` Job is not retried, so its Loop waits until the Run's deadline. No test covers that consequence. | `tests/engine/test_loop.py::test_at_most_k_children_are_open_at_once_and_each_finished_child_starts_the_next`; `tests/engine/test_loop.py::test_more_than_one_hundred_items_fail_the_step_and_no_child_starts` |
+| A Sub-workflow is pinned to the version it was published with | Pins in `body_versions` (ADR-0009) | A new Body version applies only when the parent is published again. The editor shows a banner (ticket 55). | `tests/engine/test_subworkflow.py::test_a_published_parent_keeps_the_body_version_it_pinned` |
+| JSONata evaluation is bounded, and it agrees with the JS library on the shared corpus | Guardrails: stack 200, sequence 10,000, 200 ms timeout, RE2; one `Expressions` interface (ADR-0007) | Nine known divergences, pinned on each side in `tests/corpus/known_divergences.json`. The Python engine is authoritative, so an editor preview can differ from a Run in those cases. | `tests/infra/test_expressions.py::test_endless_loop_times_out_within_a_second`; `tests/infra/test_expression_corpus.py::test_corpus_case` |
+| Metrics carry no Workspace or Workflow label | Label set in `infra/metrics.py` | The `now()` lint matches text only, so another spelling of the clock is not caught | `tests/engine/test_observability.py::test_metrics_count_a_run_and_carry_only_the_allowed_labels`; `tests/test_lint_no_now.py::test_source_tree_is_clean` |
+| A Run's trace has one root and one span per Attempt | Trace id is the Run id; root span id derived from it (`infra/tracing.py`) | A timed-out or cancelled Run has no root span (ticket 56). A child Run starts its own trace rather than joining its parent's. An Attempt whose worker crashed is exported only when its lease lapses. | `tests/engine/test_tracing.py::test_three_step_run_is_one_trace_parented_to_the_derived_root`; `tests/engine/test_tracing.py::test_an_attempt_whose_lease_lapsed_is_exported_as_a_lease_expired_span` |
+| A reconnecting client resumes its stream without a gap | Event ids are `run_events.seq`, bumped under the Run lock, so resume is in commit order | Five streams per Workspace per process, not per cluster (section 11). A stream closes after 4 minutes. | `tests/api/test_sse.py::test_reconnect_resumes_after_last_event_id`; `tests/api/test_sse.py::test_stream_closes_itself_after_max_stream_s` |
+| A Run's output is set only when its output Expression succeeds | The output Expression is evaluated at finalize, and a failure fails the Run as `output_failed` | A Run whose Steps all succeeded still ends `failed` when its output Expression fails | `tests/engine/test_subworkflow.py::test_an_output_expression_that_fails_to_evaluate_fails_the_run` |
+| A suspending Node's resumed Attempt is retried only within its budget | Only failure Attempts count against the budget. A lapsed resumed Attempt is a `lease_expired` Attempt. | Delay, Wait, Approval, Loop and Sub-workflow default to one Attempt, so a crash during their resumed Attempt fails the Step as `lease_expired` (an Error edge can take it) | `tests/engine/test_suspend.py::test_a_resumed_attempt_that_lapses_counts_against_the_budget` |
+| Run history is append-only | Trigger on `run_events` (`0012_run_events.py`) | None known | `tests/engine/test_run_events.py::test_run_events_are_append_only` |
 
 ## 8. Tenancy and security
 
-TODO. Workspace isolation through RLS, SSRF guard, credentials, rate limits. Deployment context from ADR-0010.
+### 8.1 Isolation
+
+Section 3.2 covers RLS, the roles and the pre-tenant lookups. Three points matter for the claim of isolation:
+
+- Tenant isolation through RLS covers the request path (`aw_api`). The scheduling core (`aw_engine`) bypasses RLS, so isolation there is the code's scoping (every query names a Workspace or a Run) and its tests. ADR-0005 says so.
+- Composite foreign keys mean a row in one Workspace cannot reference a row in another, even though RLS does not stop a reference.
+- The catalog test and the cross-tenant test (section 3.2) run on every CI build.
+
+### 8.2 Sessions, passwords and API keys
+
+- **Sessions.** An opaque cookie (`HttpOnly`, `Secure`, `SameSite=Lax`) names a `sessions` row, by the hash of the token. It lasts 14 days and renews on use. Password change and "log out everywhere" delete the user's sessions.
+- **CSRF.** Every mutation needs `X-Requested-With`, with `SameSite=Lax` as the second layer. Bearer requests are exempt, since they carry no cookie. `/hooks/` is outside `/api/`, so the header does not apply there.
+- **Passwords.** argon2id. Login failures are counted per (IP, email); five in 15 minutes is a throttle, and the response does not say whether the email exists.
+- **Password reset.** A hashed one-time token, valid 30 minutes. Reset kills every session of the user.
+- **API keys.** The format is `aw_live_<8 hex prefix>_<secret>`. Only the SHA-256 of the secret is stored, and the full key is shown once. Roles are `editor` or `viewer`, scoped to one Workspace, for the REST API only. An API key cannot reach `/api/v1/auth/*` or manage keys (`api/context.py`).
+
+### 8.3 Guest Workspaces
+
+A guest is a user with `is_guest=true` and no email or password, and a session only. Its Workspace is seeded with four sample Workflows (Hello, Order router, Slow and steady, Parent and child), validated and published as a real publish would be. Claiming the guest by signing up converts the same user and Workspace in place, so the data is kept. A Guest Workspace is cancelled after 24 hours idle, and deleted on a later prune pass (`tests/engine/test_retention.py`). Email is never sent to a guest Workspace (`tests/nodes/test_email.py::test_a_guest_workspace_cannot_send_email`). A Guest Workspace whose Triggers keep starting Runs can have its deletion delayed.
+
+### 8.4 Credentials, keyring and rotation
+
+- **Encryption.** AES-256-GCM with a fresh 96-bit nonce for each write. The AAD is `workspace_id || credential_id` (`infra/crypto.py`), so a ciphertext moved to another row or Workspace fails to decrypt.
+- **Keyring.** `SECRET_KEYS` is `vN:<base64 32 bytes>,...`. The first entry encrypts, and every entry decrypts. There is no default: an unset value stops the process. A canary row is decrypted at startup, and the process refuses to serve if it cannot be read.
+- **Rotation.** Prepend a key. The `reencrypt_credentials` Job moves rows to it in batches. `ops/key_status.py` prints the rows per key version, and an old key is removed only after it reports zero rows on that key. A process that still runs the old keyring during a rolling deploy can write an old-key row after the Job has finished. The Job is not re-armed for the same version, so the status check is the safeguard (ticket 33, [docs/deploy.md](deploy.md)).
+- **Binding.** A credential is referenced only through a typed field (`x-aw-widget: credential_field`). A Template cannot reach it (`tests/nodes/test_http_credentials.py::test_a_template_cannot_reach_a_credential`). A secret of the wrong kind is refused before any request (for example, a Discord credential used by HTTP). The API returns metadata only, and never the secret.
+- **Engine reads.** Executors that need a credential read it through the `aw_api` path, with the Step's Workspace set (ADR-0005).
+
+### 8.5 Redaction
+
+A per-Step redactor registers each secret that the Step resolves, in its raw, base64 and URL-encoded forms, and replaces those in logs, error messages, stored input and output. A value under four characters is not registered, since it cannot be found reliably. The longest matching form wins (`engine/redaction.py`). Executor exceptions are logged as their type and a scrubbed message, without a traceback.
+
+### 8.6 Outbound protection
+
+- **SSRF guard.** Only `http` and `https`, on ports 80 and 443. The guard resolves the name itself, rejects the name if any answer is in a blocked range, and connects to the checked address with the original Host and SNI. So the address it checked is the one it uses, and there is no rebinding window between check and connect. Blocked ranges are listed in the spec; `tests/infra/test_ssrf.py::test_blocked_ranges` covers them, and IPv4-mapped IPv6 addresses are unwrapped and checked. Redirects are followed by hand, at most five, and each is checked again. The HTTP client has no cookie jar, so one Workspace's cookies cannot reach another (`tests/nodes/test_http.py::test_one_workers_cookies_are_never_sent_to_another_request`).
+- **Policy.** The production policy is the strict one, and no configuration can change it. Only test fixtures inject an allowlist (ADR-0010; `tests/infra/test_ssrf_policy_only_in_tests.py`).
+- **Email.** Brevo's HTTPS API only. The platform budget is 250 Workflow emails and 50 account emails per UTC day, counted in `platform_usage_counters`. A Workflow email goes only to the owner's verified address.
+- **Webhook intake.** A per-Trigger bucket, `webhook:{trigger_id}`, allows 60 deliveries, then refills at one a second. It is checked before the body is read or the HMAC verified, and a refused delivery takes no token and creates no Run. Payloads are at most 1 MB. HMAC supports `generic`, `stripe` and `slack` schemes, with `sha256` or `sha1`, hex or base64, and an optional timestamp with a ±5 minute tolerance.
+
+### 8.7 Quotas and rate limits
+
+Each quota is set by an env var named `AW_QUOTA_<NAME>` (for example `AW_QUOTA_RUNS_PER_DAY`), and none can be unlimited (`infra/settings.py`, `_quota`: at most 10× the default):
+
+| Limit | Default | Where it is enforced |
+|---|---|---|
+| Workflows per Workspace | 10 | Draft save |
+| Nodes per Workflow | 30 | Draft save and Publish |
+| Runs per day | 200 | Run creation |
+| Steps per day | 2,000 | First Attempt of each Step |
+| Outbound HTTP | 30 per minute per Workspace | Token bucket, Deferral |
+| Emails per day | 10, verified address only | Email Step |
+| Discord per minute | 20 | Node bucket (see section 7) |
+| Webhook intake per minute | 60 per Trigger | Token bucket |
+| Cron and polling minimum interval | 5 min | Trigger save |
+| Loop items | 100 | Loop Step |
+| Run timeout | 7 d maximum, 1 s minimum | Workflow save |
+
+An exhausted daily quota refuses a new Run with 429 and names the quota and the reset time. Steps already running finish.
+
+### 8.8 The space guard
+
+`infra/storage.py` measures `pg_database_size` and caches it for 60 seconds. Above 70% of `DB_STORAGE_BUDGET` (500 MB by default), retention drops to 2 days, and new Guest Workspaces are refused. Above 90%, new Runs get 503 `storage_full`. The thresholds are in the spec, and the tests (`tests/engine/test_retention.py`, `tests/api/test_storage_guard.py`) check the boundaries.
+
+### 8.9 Deployment context
+
+The only deployment is the author's free hosted demo ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)). There is no demo mode and no self-host configuration, so the limits above are the only limits. There are no backups: losing the database resets the demo, and the README says so.
 
 ## 9. Measured limits
 
-Planned values come from the spec. Measured values are recorded from runs of the app. Railway numbers are still to be measured, because the Railway deploy has not happened yet.
+Planned values come from the spec. Measured values are recorded from runs of the app. Railway numbers are still to be measured, because the Railway deploy has not happened yet (ticket 02).
 
 | Metric | Planned | Measured |
 |---|---|---|
-| App idle RSS (`AW_ROLE=all`, no traffic) | Whole app within about 500 MB (spec, user story 101). Watchdog warns above 250 MB (`RSS_WARN_MB`). | TBD (needs Railway deploy). Local, idle: 86.5 MB (Linux, Python 3.12, uvicorn, one process, Postgres 17 container with the production flags). |
-| App loaded RSS (under light load) | Same as above. | TBD (needs Railway deploy). Local, after 3,000 `GET /api/v1/health` requests at concurrency 20: 86.6 MB. This is the health endpoint only, not a workflow load. |
-| Postgres RSS (Railway service) | No figure in the spec. It shares the roughly 500 MB Railway budget with the app. Production settings: `max_connections=20`, `shared_buffers=64MB`, `work_mem=2MB`. | TBD (needs Railway deploy). Local container memory (`docker stats`, Postgres 17 with the production flags): 27.7 MiB idle, 36.4 MiB after the same load as above. |
+| App idle RSS (`AW_ROLE=all`, no traffic) | Whole app within about 500 MB (spec, user story 101). Watchdog warns above 250 MB (`RSS_WARN_MB`). | Railway (pending, ticket 02). Local, idle: 86.5 MB (Linux, Python 3.12, uvicorn, one process, Postgres 17 container with the production flags). |
+| App loaded RSS (under light load) | Same as above. | Railway (pending, ticket 02). Local, after 3,000 `GET /api/v1/health` requests at concurrency 20: 86.6 MB. This is the health endpoint only, not a workflow load. |
+| Postgres RSS (Railway service) | No figure in the spec. It shares the roughly 500 MB Railway budget with the app. Production settings: `max_connections=20`, `shared_buffers=64MB`, `work_mem=2MB`. | Railway (pending, ticket 02). Local container memory (`docker stats`, Postgres 17 with the production flags): 27.7 MiB idle, 36.4 MiB after the same load as above. |
 
 Notes on the measurements:
 
@@ -82,8 +544,67 @@ Notes on the measurements:
 
 ## 10. Trade-offs, linking the ADRs
 
-TODO. Link each trade-off to its ADR in `docs/adr/`: ADR-0001 through ADR-0010.
+Each ADR is a file in [docs/adr/](adr/). The trade-off is the one the ADR accepts.
+
+| ADR | Decision | Trade-off accepted |
+|---|---|---|
+| [0001](adr/0001-postgres-is-the-queue.md) | Postgres is the queue (`step_runs`, `SKIP LOCKED`), with no broker | A lower throughput ceiling than a dedicated broker. Measured in section 9. Timed wake-ups and lease recovery come from the same claim query. |
+| [0002](adr/0002-step-transitions-serialize-on-run-row.md) | Step transitions lock the Run row; locks go child → parent; completion is fenced on `lease_id` | Completions within one Run are serialized. Claims are not, so throughput is kept. |
+| [0003](adr/0003-trigger-rules-over-edge-states.md) | Trigger rules over Edge states; the default is `none_failed_min_one_success` | Users must learn that failure is routed through Error edges, not propagated. |
+| [0004](adr/0004-no-scheduler-singleton.md) | Every worker runs the scheduler loop; no advisory-lock singleton | Concurrent loops need unique keys and `SKIP LOCKED`, and each worker runs the tick. Advisory locks would not work behind a transaction-mode pooler. |
+| [0005](adr/0005-rls-two-roles.md) | RLS enforced for `aw_api`; `aw_engine` bypasses it; composite tenant foreign keys | The engine's tenant safety is its code and tests, not the database. |
+| [0006](adr/0006-spa-served-same-origin.md) | FastAPI serves the SPA on the API's origin | No separate frontend host or CDN. A custom domain would need a proxy in front, not a split. |
+| [0007](adr/0007-jsonata-expressions.md) | JSONata for Templates, Conditions and Transform | Single-maintainer Python port, nine divergences pinned in the corpus, and the Python engine is authoritative. |
+| [0008](adr/0008-database-owns-the-clock.md) | All time comparisons use `app_now()` | A lint that matches only the text `now()` and `CURRENT_TIMESTAMP`. |
+| [0009](adr/0009-child-versions-pinned-at-publish.md) | Body Workflow versions pinned at publish | A new body version applies only when the parent is published again. The editor shows a banner. |
+| [0010](adr/0010-hosted-only-no-self-hosting.md) | Hosted demo only; no self-hosting; no backups; no demo mode | No second configuration surface to build and test. Losing the database resets the demo. |
+
+Notable decisions from the ticket record, which the ADRs do not cover:
+
+- **The run deadline starts at Admission** (ticket 27). A Run held at the cap would otherwise time out before it ran. `engine-design.md` still describes the creation-time deadline.
+- **Drafts save even when invalid** (ticket 43). Publish and Run creation still validate.
+- **A failed root Run's error workflow that cannot fire leaves a warning on the failed Run,** rather than dropping silently (ticket 29).
+- **Guest claim converts the user and Workspace in place** (ticket 08), so data is kept.
+- **Own cron parser** (`domain/cron.py`), with no dependency (ticket 36).
+- **Webhook tokens are stored in plaintext** (ticket 34), because they are URL capabilities and they are hidden from viewers. The trade-off is a readable token in the database.
+- **Lineage keys are `uuid5(parent lineage, item_index)`** for Loop and Sub-workflow children, so a Replay reproduces them (ticket 52).
+- **Child depth counts from the Root Run** (ticket 51). Bodies nest up to three levels.
+- **The Workflow lock is `FOR NO KEY UPDATE`** everywhere, to avoid a deadlock with foreign-key checks (ticket 27).
+
+### Where the code differs from the spec or from `engine-design.md`
+
+These are the differences found while writing this doc. Each was checked against the code on 2026-12-06.
+
+- **Run deadline.** The spec starts it at creation. The code starts it at Admission (ticket 27). `engine-design.md` ("Run creation") still says `deadline_at = now + run_timeout_s` at creation, and that its `deadline_at` is `NOT NULL`. The migration made it nullable (`0016_admission.py`).
+- **Scheduler interval.** The spec enforces timeouts every 5 s. The code runs the tick every 1 s (`SCHEDULER_INTERVAL_S`).
+- **Lapsed lease.** The spec moves a lapsed `running` Step to `queued`. The claim re-takes it as `running` under a new lease, keeping its slot (`_CLAIM_SQL`).
+- **Waiting Steps.** The spec's transitions show `waiting` to `queued` only. A due timer is claimed directly from `waiting` to `running`.
+- **Connection budget.** The spec says "a pool of at most 5 plus 1 LISTEN". The code opens two engines of 5 in `all`, and up to two LISTEN connections. Section 2.1 gives the count.
+- **Job kinds.** The spec lists four Job kinds. The code has five: it adds `loop_refill`.
+- **SSE streams.** The spec says five per Workspace. The code's limit is per process (`sse_max_streams_per_workspace`), so a cluster allows five per process.
 
 ## 11. What changes at 100× scale
 
-TODO. Which parts of the single-process production budget stop working first (connection pool, LISTEN connection, the single-process worker) and what replaces them.
+The numbers in this section are arithmetic on the measurements in section 9, not new measurements. The 100× figures are projections.
+
+**The first limit is the per-process worker, then the shared host.** One worker measured 63 to 77 Steps per second. At 100× that is roughly 6,300 to 7,700 Steps per second, which is about 100 worker processes at the measured per-worker rate. The 4-worker rows already flatten at about 120 to 130 Steps per second on 4 CPUs shared with Postgres, so the database and the CPUs would be the limit before the worker is. What replaces the single `all` process is `AW_ROLE=worker` replicas with their own pools, behind a database that has the CPU for the writes.
+
+**Each Step writes many rows, and the Run row is the hot spot.** A Step's claim updates `step_runs` and the Workspace row, and begin_attempt, completion and propagation each lock the Run row and write `step_attempts` and `run_events`. Completions of one Run serialize on its lock (ADR-0002). For a single large Run this is the limit, and it is independent of how many Workspaces there are. The Workspace row is updated on every claim, so claims for one Workspace also serialize on it. The per-Workspace cap of three Steps (section 9) is what keeps that from mattering in a single-Workspace load today.
+
+**The claim with many Workspaces.** The claim sorts all Workspaces on every call (O(W log W)), and Workspaces that have never been claimed are probed first. Measured: 1.34 ms with four busy Workspaces, 1.68 ms with 200 idle ones. The cost grows with the number of Workspaces, not the number of due Steps. At 100× the Workspaces (tens of thousands), the sort and the probes dominate. The fix is to keep a candidate list of Workspaces with due work, maintained by the enqueue path, or a partial index on due Steps grouped by Workspace. Section 9 records this as a follow-up.
+
+**Postgres as the queue.** This is the design's deliberate ceiling ([ADR-0001](adr/0001-postgres-is-the-queue.md)). Two costs grow with load: vacuum and index maintenance on `step_runs`, which is updated several times per Step, and the partial indexes on `queued`, `waiting` and `running`. A broker would move the queue out of these tables. The design keeps the queue in Postgres because it removes the dual write, and it accepts this cost.
+
+**LISTEN and NOTIFY.** `step_ready` is one channel with an empty payload. Each commit that queues a Step wakes every idle worker, and each woken worker tries a claim. At 100× the wake-ups multiply by the number of workers. The fallback poll (5 s) bounds the delay when a notification is lost, but it does not reduce the storm. Two more constraints apply. LISTEN needs a session connection, so it cannot sit behind a transaction-mode pooler, and each process holds one such connection. The fix is to keep LISTEN on direct connections and batch wake-ups per Workspace or per tick.
+
+**Event log growth.** `run_events` gets one row per Step status change, plus up to 200 log lines per Attempt of 2 KB each. Retention deletes finished Runs after 7 days, in batches of 1,000. At 100× the event volume, the table, its indexes and the vacuum work grow in proportion. The space guard would reach 70% and then 90% of the 500 MB budget much sooner, and then refuse Guest Workspaces and new Runs with 503. Partitioning `run_events` by time is the fix, and it is out of scope in the spec. Moving the timeline out of Postgres is the other option.
+
+**The Jobs table.** Every cancelled Child Run, Loop refill and poll adds a Job row. Finished Jobs older than 7 days are pruned hourly (section 6.7), which keeps the table bounded by the rate of recent work rather than its total. At 100× the Job rate, the prune batch size (1,000 rows per transaction) becomes the limit on how fast old Jobs are removed.
+
+**Webhook intake.** The per-Trigger bucket allows a burst of 60 and then one delivery a second (section 9). That protects one Trigger, not the database. Intake is limited by the API process's pool of 5: at 100 Triggers and 32 clients the measured p50 was 392 ms, which is queueing in the pool (Little's law). At 100× the intake needs more API processes, each with its own pool, and the per-Trigger bucket does not limit the total. A global intake limit, or a queue in front of the API, would.
+
+**SSE connections per process.** Each stream is an open HTTP connection and a task. The API process holds one LISTEN connection on `run_events` and fans each notification out to its streams. The per-Workspace limit of five streams applies per process, so a cluster of N API processes allows 5N per Workspace. At 100× the number of streams, that limit has to become a shared count, or the streams have to move to a gateway. Each process's memory also grows with its open streams, which the 500 MB budget does not allow for at scale.
+
+**Connections.** A single `all` process uses up to 12 connections of `max_connections=20`. Each additional process needs its own pools, and a second process does not fit that budget. Request traffic can go through a transaction-mode pooler, because the tenant setting is transaction-local (ADR-0005). The LISTEN connections and the advisory-lock-like patterns cannot.
+
+**Summary of what to change first.** In order: split `all` into API and worker processes with their own pools, keep LISTEN on direct connections, add a Workspace candidate list for the claim, and partition `run_events`. Each step is independent, and each is a change the design already allows: the claim, the roles and the `AW_ROLE` split are in place.

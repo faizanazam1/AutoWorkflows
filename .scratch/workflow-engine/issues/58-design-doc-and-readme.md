@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] The design doc has all 11 sections in the spec's outline
-- [ ] The "Guarantees and where they stop" table links each guarantee to its mechanism, its gap and the test that proves it
-- [ ] The README covers the demo link, the local quickstart (`docker compose up`, `make test`), "hosted demo only; local running for evaluation", and that no license is granted
-- [ ] The Airflow concept mapping is included
+- [x] The design doc has all 11 sections in the spec's outline
+- [x] The "Guarantees and where they stop" table links each guarantee to its mechanism, its gap and the test that proves it
+- [x] The README covers the demo link, the local quickstart (`docker compose up`, `make test`), "hosted demo only; local running for evaluation", and that no license is granted
+- [x] The Airflow concept mapping is included

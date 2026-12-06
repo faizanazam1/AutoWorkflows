@@ -18,7 +18,7 @@ Binding design for the engine tickets (12, 13, 14, 19, 21, 23, 24, 26, 30, 48, 5
 - `idempotency_key text NULL`, `UNIQUE (workflow_id, idempotency_key)`
 - `lineage_id uuid NOT NULL` (= own id for a fresh Run), `replay_of_run_id`, `rerun_of_run_id`, `parent_run_id`, `parent_step_id`, `item_index int`, `depth int NOT NULL DEFAULT 0` (all NULL-able, added by their tickets)
 - `pending_steps int NOT NULL DEFAULT 0` (non-terminal Steps; the transaction taking it to 0 finalizes), `unhandled_failures int NOT NULL DEFAULT 0`
-- `deadline_at timestamptz NOT NULL` (= created_at + workflow.run_timeout_s)
+- `deadline_at timestamptz NULL` (= started_at + workflow.run_timeout_s, set when the Run starts or is admitted; NULL while queued, ticket 27)
 - `output jsonb NULL`, `created_at`, `started_at`, `finished_at`
 - Index `(workspace_id, id DESC)`, `(workflow_id, status)`.
 
