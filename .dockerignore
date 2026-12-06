@@ -6,5 +6,6 @@
 .claude
 docs
 tests
+!tests/corpus
 frontend/node_modules
 frontend/dist

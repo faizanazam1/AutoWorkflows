@@ -5,6 +5,8 @@ WORKDIR /build/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+# The expression corpus test (type-checked by the build) reads the shared corpus from tests/.
+COPY tests/corpus /build/tests/corpus
 RUN npm run build
 
 FROM python:3.12-slim AS app
