@@ -106,7 +106,8 @@ async def fire_error_workflow(
                 workflows.c.active_version_id,
             )
             .where(workflows.c.id == error_workflow_id)
-            .with_for_update()
+            # Same mode as admission's lock_workflow (see its docstring).
+            .with_for_update(key_share=True)
         )
     ).one_or_none()
     if (

@@ -24,6 +24,7 @@ CREDENTIAL_KINDS_KEY = "x-aw-credential-kinds"
 WIDGET_TEMPLATE = "template"
 WIDGET_EXPRESSION = "expression"
 WIDGET_CREDENTIAL = "credential"
+WIDGET_WORKFLOW = "workflow"
 
 
 def template_field(*, default: Any = ..., **kwargs: Any) -> Any:
@@ -40,6 +41,12 @@ def credential_field(kinds: tuple[str, ...], *, default: Any = None, **kwargs: A
     """A credential id field. The editor offers the Workspace's credentials of these kinds only."""
     extra = {WIDGET_KEY: WIDGET_CREDENTIAL, CREDENTIAL_KINDS_KEY: list(kinds)}
     return Field(default, json_schema_extra=extra, **kwargs)
+
+
+def body_workflow_field(*, default: Any = ..., **kwargs: Any) -> Any:
+    """A Workflow id field: a Body Workflow the editor offers as a picker (ticket 44). The id is
+    a literal, never a Template, and the publish pins its active version (ADR-0009)."""
+    return Field(default, json_schema_extra={WIDGET_KEY: WIDGET_WORKFLOW}, **kwargs)
 
 
 # Alias for the config model class. NodeType has a class variable named `type`, which shadows
@@ -93,12 +100,17 @@ class ExpressionFailed(Exception):
 class Suspend:
     """The Step waits (ticket 48). `wake_at_s` is seconds from now on the database clock; the
     Step is claimed again then, and the executor is called with `ctx.resume` set to the timer
-    reason. `state` is stored with the Step and handed back as `ctx.state`. A Suspend needs a
-    wake time: with none, the Step fails as invalid_suspend. `resume_token` and `spawn_children`
-    belong to later tickets (Wait, Loop) and fail the Step as unsupported_suspend for now."""
+    reason. `state` is stored with the Step and handed back as `ctx.state`.
+
+    `resume_token` (ticket 49) asks the engine for a one-time resume URL: it generates the token,
+    stores only its hash, and wakes the Step when POST /hooks/resume/{token} arrives, with
+    `ctx.resume` set to the webhook reason and the body. With a token, `wake_at_s` is an optional
+    timeout. Without one, a Suspend needs a wake time, or the Step fails as invalid_suspend.
+    `spawn_children` belongs to a later ticket (Loop, Sub-workflow) and fails the Step as
+    unsupported_suspend."""
 
     wake_at_s: float | None = None
-    resume_token: str | None = None
+    resume_token: bool = False
     spawn_children: Any = None
     state: Any = None
 
@@ -351,6 +363,9 @@ class NodeType(ABC):
     # JSON pointers of config fields that hold a credential id. The API scans the Workflows'
     # graphs with these to show what uses a credential (spec story 86).
     credential_fields: ClassVar[tuple[str, ...]] = ()
+    # JSON pointers of config fields holding the id of a Body Workflow (ADR-0009). Publish pins
+    # each one to that Workflow's active version, and checks for cycles and depth.
+    body_workflow_fields: ClassVar[tuple[str, ...]] = ()
     # Expression fields evaluated against data the Node builds itself, not the Run's Steps:
     # pointer -> the root that data sits under. The HTTP Node's "/select" maps to "response",
     # so its references are checked against that root alone. Keys must also be in expression_fields.

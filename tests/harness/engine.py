@@ -62,16 +62,21 @@ class EngineHarness:
         return self._worker
 
     def new_worker(
-        self, name: str, *, heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S
+        self,
+        name: str,
+        *,
+        heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
+        keyring: Keyring | None = None,
     ) -> Worker:
         """A separate worker on the same engine and registry, for concurrency tests. A test can
-        shorten the heartbeat interval (ticket 24); production's is 10 s."""
+        shorten the heartbeat interval (ticket 24); production's is 10 s. `keyring` restarts the
+        worker with another keyring (ticket 33); the default is the harness's own."""
         worker = Worker(
             self._db.engine_engine,
             self._db.api_engine,
             self._registry,
             self._expressions,
-            self._keyring,
+            keyring if keyring is not None else self._keyring,
             worker_id=name,
             http_policy=self._http_policy,
             tracer_provider=self._tracer_provider,
@@ -91,13 +96,21 @@ class EngineHarness:
 
     async def run_until_idle(self, max_steps: int = MAX_STEPS) -> int:
         """Drain every claimable Step and Job (Steps first, as the worker does). Returns how many
-        were processed. Jobs are only enqueued by enqueue_scheduled_jobs, as an idle worker does."""
+        were processed. Each iteration runs one scheduler tick first, as the worker's loop does, so
+        overdue Runs are ended as time moves. Jobs are only enqueued by enqueue_scheduled_jobs."""
         processed = 0
-        while await self._worker.run_once():
+        while True:
+            await self._worker.scheduler_tick()
+            if not await self._worker.run_once():
+                break
             processed += 1
             if processed > max_steps:
                 raise AssertionError(f"more than {max_steps} steps: a graph is not terminating")
         return processed
+
+    async def scheduler_tick(self) -> int:
+        """One scheduler tick on the harness's worker: ends the overdue Runs. Returns how many."""
+        return await self._worker.scheduler_tick()
 
     async def run_jobs_until_idle(self, max_jobs: int = MAX_STEPS) -> int:
         """Drain every claimable Job and leave Steps alone. A test uses it to run prune while a

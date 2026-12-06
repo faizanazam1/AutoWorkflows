@@ -48,6 +48,9 @@ function run(status: Run["status"]): Run {
     failure_reason: null,
     trigger_kind: "test",
     trigger_payload: { order: 7 },
+    lineage_id: "lin-r1",
+    replay_of_run_id: null,
+    rerun_of_run_id: null,
     created_at: "2026-12-06T00:00:00Z",
     started_at: "2026-12-06T00:00:00Z",
     finished_at: status === "running" ? null : "2026-12-06T00:00:01Z",
@@ -62,8 +65,13 @@ function step(key: string, status: string): RunStep {
     node_type: "test.echo",
     status,
     attempt: 1,
+    input: null,
     output: status === "succeeded" ? { said: key } : null,
     error: null,
+    emitted_port: null,
+    handled: false,
+    started_at: null,
+    finished_at: null,
   };
 }
 

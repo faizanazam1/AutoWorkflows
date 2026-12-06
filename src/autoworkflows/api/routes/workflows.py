@@ -29,7 +29,7 @@ from autoworkflows.api.problems import ProblemError, quota_problem
 from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import validate_graph
 from autoworkflows.infra.expression_references import JsonataReferences
-from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.expressions import ExpressionError, Expressions
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, workflows, workspaces
 from autoworkflows.infra.settings import Settings
@@ -59,6 +59,7 @@ _COLUMNS = (
     workflows.c.max_concurrent_runs,
     workflows.c.on_limit,
     workflows.c.run_timeout_s,
+    workflows.c.output_expression,
     workflows.c.created_at,
     workflows.c.updated_at,
 )
@@ -70,6 +71,7 @@ _PATCHABLE_COLUMNS = {
     "max_concurrent_runs": "max_concurrent_runs",
     "on_limit": "on_limit",
     "run_timeout_s": "run_timeout_s",
+    "output_expression": "output_expression",
 }
 
 
@@ -84,6 +86,9 @@ class WorkflowUpdate(BaseModel):
     max_concurrent_runs: PositiveInt | None = None
     on_limit: OnLimit | None = None
     run_timeout_s: RunTimeoutSeconds | None = None
+    # The Workflow's output Expression (JSONata over {trigger, steps}); null clears it. It becomes
+    # the Run's output when the Run succeeds, and a Child Run's output for its parent (ticket 51).
+    output_expression: str | None = None
 
 
 def _default_draft() -> dict[str, Any]:
@@ -158,6 +163,23 @@ def _validate_draft(request: Request, draft: Any) -> None:
             "The workflow draft is invalid",
             errors=issues,
         )
+
+
+def _check_output_expression(request: Request, expression: str) -> None:
+    """The output Expression must parse. Its references are not checked here: it runs against the
+    Run's own Steps, which a Draft may not have yet."""
+    expressions: Expressions = request.app.state.expressions
+    try:
+        expressions.parse(expression)
+    except ExpressionError as exc:
+        raise ProblemError(
+            422,
+            "graph_invalid",
+            "The workflow output expression is invalid",
+            errors=[
+                {"path": "/output_expression", "code": exc.code, "message": exc.message},
+            ],
+        ) from exc
 
 
 def _reject_explicit_nulls(body: WorkflowUpdate) -> None:
@@ -261,6 +283,8 @@ async def update_workflow(
     engine: EngineDep,
 ) -> dict[str, Any]:
     _reject_explicit_nulls(body)
+    if body.output_expression is not None:
+        _check_output_expression(request, body.output_expression)
     draft_issues: list[dict[str, str]] | None = None
     if "draft" in body.model_fields_set:
         draft_issues = _store_draft(request, body.draft)
@@ -279,7 +303,8 @@ async def update_workflow(
             await conn.execute(
                 select(workflows.c.archived_at)
                 .where(workflows.c.id == workflow_id)
-                .with_for_update()
+                # NO KEY UPDATE, the mode admission uses (runs/admission.py lock_workflow).
+                .with_for_update(key_share=True)
             )
         ).one_or_none()
         if current is not None and current.archived_at is not None:

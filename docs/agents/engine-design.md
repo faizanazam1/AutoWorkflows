@@ -90,6 +90,13 @@ After the claim (and, from ticket 38, after the outbound rate-limit check), a sh
 - **Cancellation.** Waiting is non-terminal. Run cancellation (ticket 26) moves a `waiting` Step to `cancelled` like any other non-terminal Step.
 - Migration `0024_suspend` adds only `step_runs.resume`. `waiting`, `available_at`, `state` and the `suspended` outcome already existed.
 
+## Wait tokens (ticket 49)
+- **Token.** A Suspend with `resume_token=True` asks the engine for a one-time token (`domain/resume_tokens.py`: 32 random bytes, base64url). The engine generates it in `run_claimed_step`, not the executor. The Step stores `resume_token_hash` (sha256 hex, UNIQUE), so the raw token is kept nowhere in the database except sealed inside the resume URL.
+- **Resume URL.** `{public_base_url}/hooks/resume/{token}` is sealed with the keyring (AES-GCM, AAD `wait-resume-url:{workspace}:{step}`) in `resume_url_*` columns. While the Step is `waiting`, the engine opens it into `steps.<key>.resume_url` for Steps that run meanwhile (`domain/expression_data.py`). Completion, resume and timer claim leave the URL sealed only while waiting, and completion clears it.
+- **Timeout is optional.** A token with no `wake_at_s` leaves `available_at` NULL, so the claim never picks the Step by timer. Only the resume wakes it. A Run's own deadline still ends it.
+- **Resume** (`triggers/resume.py`, `POST /hooks/resume/{token}`). Lookup by hash through the SELECT-only `resume_token_lookup` policy (keyed on `app.resume_token_hash`, migration 0027), then one tenant transaction: lock the Run, then the Step. A used token is 409 `already_resumed`, a Step that left `waiting` is 409 `not_waiting`, an unknown hash is 404. The Step is queued with `resume = {reason: "webhook", payload: body}` and `resume_token_used_at` set. The body is at most 1 MiB (413).
+- **Timer.** The claim sets `resume = {reason: "timer"}`, and the Wait Node fails as `wait_timeout` (non-retryable), so an Error edge can take it.
+
 ## Completion transaction (fenced, ADR-0002)
 1. `SELECT … FROM runs WHERE id = :run_id FOR UPDATE` — every Step transition takes the Run lock first.
 2. `UPDATE step_runs SET status=…, output/error, emitted_port, lease_id = NULL, finished_at = app_now() WHERE id = :id AND lease_id = :lease_id AND status = 'running' RETURNING …`. Zero rows → fenced out: roll back, log, drop the result.
@@ -110,6 +117,14 @@ For the finished source Step:
 
 ## Node SDK
 `nodes.sdk`: `Complete(output, port="main")`, `Fail(error_class, message, retryable)`, `Suspend(wake_at_s=None, resume_token=None, spawn_children=None, state=None)`; `StepContext` (protocol): `run_id`, `step_id`, `workspace_id`, `node_key`, `attempt`, `idempotency_key` (`f"{lineage_id}:{node_key}"`), `resume` (None, or `{reason: "timer", payload: null}` once a timer wake claimed the Step; see "Suspend and resume"), `state` (what the suspending call stored, ticket 48), `log` (→ Run events from ticket 14), `http` (SSRF-guarded client from ticket 16), `credentials` (ticket 32), `side_effect(key)` (ticket 39). Executors never touch the database or the clock. The engine resolves Templates in config before `execute(ctx, config)` and passes a validated `Config` instance.
+
+## Child Runs and Body Workflows (ticket 51, ADR-0009)
+- **Pinning.** Publish and test Versions resolve each Body Workflow reference to its active version (`api/bodies.py`) and store `body_versions` (node_key → version id). Cycles, depth over 3 body levels, archived, unpublished and missing references are refused with 422 `graph_invalid`. Runs read the pins and never resolve again.
+- **Spawn.** A Suspend with `spawn_children` (`[{item, index, input}]`) has no timer and no token. In the parent's completion transaction, under the parent Run lock: the Step goes `waiting` with `available_at` NULL, then `runs/children.py` creates each Child Run on the pinned version (`trigger_kind child`, `parent_run_id`, `parent_step_id`, `item_index`, `depth + 1`, deadline = least(body timeout, parent deadline)). A refused creation rolls back to a savepoint and fails the Step as `child_refused`.
+- **Wake.** A finalizing Child Run (complete_step or end_run) takes the parent Run lock, then the parent Step, and when no sibling is open it queues the Step with `resume = {reason: children_done, payload: {results}}`. This runs before the child's own Workflow admission.
+- **Lock order.** Child Run → parent Run → Workflow. Parent → Body Workflow (creation) is safe because nothing holds a Workflow while waiting for a Run lock.
+- **Output.** A Run's `output` is its Workflow's output Expression over {trigger, steps}, set at finalize on success. A failing Expression fails the Run as `output_failed`.
+- **Limits.** Child Runs skip the Runs-per-day count and the concurrency cap. Their Steps count toward Steps per day at each Step's first Attempt.
 
 ## Leases, heartbeat and timeouts (ticket 24)
 

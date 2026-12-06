@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     PrimaryKeyConstraint,
     SmallInteger,
@@ -426,6 +427,18 @@ runs = Table(
     ),
     Index("runs_workspace_id_id_idx", "workspace_id", text("id DESC")),
     Index("runs_workflow_id_status_id_idx", "workflow_id", "status", "id"),
+    # The Child Runs of one Sub-workflow or Loop Step, found when the Step resumes (ticket 51).
+    Index(
+        "runs_parent_step_id_idx",
+        "parent_step_id",
+        postgresql_where=text("parent_step_id IS NOT NULL"),
+    ),
+    # The scheduler's timeout scan (engine/scheduler.py): running Runs by deadline (migration 0026).
+    Index(
+        "runs_deadline_at_idx",
+        "deadline_at",
+        postgresql_where=text("status = 'running'"),
+    ),
     ForeignKeyConstraint(
         ["workspace_id", "workflow_id"],
         ["workflows.workspace_id", "workflows.id"],
@@ -512,6 +525,14 @@ step_runs = Table(
     Column("state", JSONB, nullable=True),
     # The resume the next Attempt receives (ticket 48, migration 0024). Null until a timer wake.
     Column("resume", JSONB, nullable=True),
+    # A Wait's resume token (ticket 49, migration 0027): the sha256 hex of the token, UNIQUE, the
+    # lookup key of POST /hooks/resume/{token}; the time it resumed the Step; and the resume URL,
+    # sealed with the keyring while the Step waits (cleared when it leaves waiting).
+    Column("resume_token_hash", Text, nullable=True),
+    Column("resume_token_used_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("resume_url_key_version", Text, nullable=True),
+    Column("resume_url_nonce", LargeBinary, nullable=True),
+    Column("resume_url_ciphertext", LargeBinary, nullable=True),
     Column("reused_from_step_id", UUID(as_uuid=True), nullable=True),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("started_at", TIMESTAMP(timezone=True), nullable=True),
@@ -519,6 +540,7 @@ step_runs = Table(
     Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     UniqueConstraint("workspace_id", "id", name="step_runs_workspace_id_id_key"),
     UniqueConstraint("run_id", "node_key", name="step_runs_run_node_key_key"),
+    UniqueConstraint("resume_token_hash", name="step_runs_resume_token_hash_key"),
     Index(
         "step_runs_available_at_idx",
         "available_at",

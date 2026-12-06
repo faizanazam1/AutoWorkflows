@@ -152,13 +152,13 @@ async def _check_workflow_available(
     conn: AsyncConnection, workflow_id: uuid.UUID, *, lock: bool
 ) -> None:
     """Refuse (410) unless the Workflow is live, enabled and published. `lock` takes FOR UPDATE,
-    so a concurrent disable or archive waits until the Run is created. It is FOR UPDATE, not
-    FOR SHARE, because create_run takes the same lock in this transaction (ticket 30)."""
+    so a concurrent disable or archive waits until the Run is created. It is FOR NO KEY UPDATE,
+    not FOR SHARE, because create_run takes the same lock in this transaction (ticket 30)."""
     query = select(
         workflows.c.enabled, workflows.c.archived_at, workflows.c.active_version_id
     ).where(workflows.c.id == workflow_id)
     if lock:
-        query = query.with_for_update()
+        query = query.with_for_update(key_share=True)
     row = (await conn.execute(query)).one_or_none()
     if (
         row is None

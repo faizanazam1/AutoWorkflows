@@ -51,6 +51,10 @@ class _NodeTypeInfo:
         return self._node_cls.expression_fields
 
     @property
+    def body_workflow_fields(self) -> tuple[str, ...]:
+        return self._node_cls.body_workflow_fields
+
+    @property
     def local_expression_roots(self) -> Mapping[str, str]:
         return self._node_cls.local_expression_roots
 

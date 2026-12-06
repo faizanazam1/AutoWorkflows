@@ -75,6 +75,7 @@ async def test_create_without_draft_stores_the_default_empty_draft(
         "max_concurrent_runs",
         "on_limit",
         "run_timeout_s",
+        "output_expression",
         "created_at",
         "updated_at",
         "draft_issues",

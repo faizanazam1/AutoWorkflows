@@ -75,6 +75,9 @@ export interface Page<T> {
   next_cursor: string | null;
 }
 
+/** A Run's status. Test Runs have `trigger_kind: "test"`. */
+export type RunStatus = Run["status"];
+
 /**
  * A Run, as the run routes return it (api/routes/runs.py `_RUN_COLUMNS`). Test Runs have
  * `trigger_kind: "test"`. Hand-written: the run routes return a dict.
@@ -87,19 +90,73 @@ export interface Run {
   failure_reason: string | null;
   trigger_kind: string;
   trigger_payload: Record<string, unknown>;
+  lineage_id: string;
+  /** The Run this one replays, when `trigger_kind` is "replay". */
+  replay_of_run_id: string | null;
+  /** The Run this one re-runs, when `trigger_kind` is "rerun". */
+  rerun_of_run_id: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
   pending_steps: number;
 }
 
-/** One Step of a Run (api/routes/runs.py `_STEP_COLUMNS`). */
+/** A row of GET /runs: a Run with the name of its Workflow. */
+export interface RunListItem extends Run {
+  workflow_name: string;
+}
+
+/** One Step of a Run (api/routes/runs.py `_STEP_COLUMNS`). Input and output are already scrubbed. */
 export interface RunStep {
   id: string;
   node_key: string;
   node_type: string;
   status: string;
   attempt: number;
+  input: unknown;
   output: unknown;
   error: unknown;
+  emitted_port: string | null;
+  handled: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+/** One Attempt of a Step (api/routes/runs.py `_ATTEMPT_COLUMNS`). */
+export interface StepAttempt {
+  attempt_no: number;
+  started_at: string | null;
+  finished_at: string | null;
+  outcome: string | null;
+  error_class: string | null;
+  message: string | null;
+}
+
+/**
+ * One entry of a Run's timeline, as the SSE stream and GET /runs/{id}/events send it. `seq` is
+ * the cursor. `data` holds the kind's payload: `{status}` for run_status and step_status, and the
+ * log fields for log.
+ */
+export interface RunEvent {
+  seq: number;
+  kind: "run_status" | "step_status" | "log";
+  step_id: string | null;
+  node_key: string | null;
+  attempt: number | null;
+  data: Record<string, unknown>;
+  created_at: string;
+}
+
+/** One item of the Dead-letter queue (api/routes/dead_letter.py). */
+export interface DeadLetterItem {
+  step_id: string;
+  run_id: string;
+  workflow_id: string;
+  workflow_name: string;
+  node_key: string;
+  node_type: string;
+  error: unknown;
+  attempt: number;
+  failed_at: string | null;
+  run_created_at: string;
 }

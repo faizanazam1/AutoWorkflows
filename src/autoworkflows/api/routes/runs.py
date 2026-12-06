@@ -22,7 +22,7 @@ from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError, quota_problem
 from autoworkflows.infra.audit import diff_summary, write_audit
-from autoworkflows.infra.schema import runs, step_attempts, step_runs
+from autoworkflows.infra.schema import runs, step_attempts, step_runs, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import RegistryCatalog
 from autoworkflows.runs import (
@@ -58,6 +58,13 @@ _RUN_COLUMNS = (
     runs.c.deadline_at,
     runs.c.finished_at,
     runs.c.pending_steps,
+    runs.c.output,
+    # A Child Run's place in its parent (ticket 51): the parent Run, its Sub-workflow or Loop Step,
+    # the item index, and the depth (0 for a root Run).
+    runs.c.parent_run_id,
+    runs.c.parent_step_id,
+    runs.c.item_index,
+    runs.c.depth,
 )
 
 _STEP_COLUMNS = (
@@ -424,6 +431,8 @@ async def list_step_attempts(
     return {"items": rows, "next_cursor": None}
 
 
+RunStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+
 TriggerKind = Literal[
     "manual", "webhook", "cron", "poll", "error_workflow", "child", "test", "replay", "rerun"
 ]
@@ -448,6 +457,34 @@ async def list_workflow_runs(
     )
     if trigger_kind is not None:
         query = query.where(runs.c.trigger_kind == trigger_kind)
+    if cursor is not None:
+        query = query.where(runs.c.id < cursor)
+    async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        rows = [dict(row) for row in (await conn.execute(query)).mappings().all()]
+    return page(rows, limit, lambda row: row["id"])
+
+
+@router.get("/runs")
+async def list_runs(
+    ctx: RequestContextDep,
+    engine: EngineDep,
+    cursor: CursorParam = None,
+    limit: LimitParam = DEFAULT_LIMIT,
+    status: RunStatus | None = None,
+    workflow_id: uuid.UUID | None = None,
+) -> dict[str, Any]:
+    """Runs of every Workflow in the Workspace, newest first, each with its Workflow's name. Test
+    Runs are included. `status` and `workflow_id` narrow the list."""
+    query = (
+        select(*_RUN_COLUMNS, workflows.c.name.label("workflow_name"))
+        .select_from(runs.join(workflows, workflows.c.id == runs.c.workflow_id))
+        .order_by(runs.c.id.desc())
+        .limit(limit + 1)
+    )
+    if status is not None:
+        query = query.where(runs.c.status == status)
+    if workflow_id is not None:
+        query = query.where(runs.c.workflow_id == workflow_id)
     if cursor is not None:
         query = query.where(runs.c.id < cursor)
     async with tenant_transaction(engine, ctx.workspace_id) as conn:

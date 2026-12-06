@@ -18,15 +18,18 @@ from pydantic import BaseModel
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from autoworkflows.api.bodies import pin_bodies
 from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError
 from autoworkflows.api.routes.workflows import _COLUMNS, _validate_draft
+from autoworkflows.domain.graph import Graph
 from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, workflow_versions, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
+from autoworkflows.nodes.registry import RegistryCatalog
 
 router = APIRouter(tags=["workflow versions"])
 
@@ -50,13 +53,16 @@ class RollbackRequest(BaseModel):
     version_id: uuid.UUID
 
 
-def content_hash(graph: Any, output_expression: str | None) -> str:
-    """sha256 hex of the canonical JSON of the graph and output expression."""
-    canonical = json.dumps(
-        {"graph": graph, "output_expression": output_expression},
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+def content_hash(
+    graph: Any, output_expression: str | None, body_versions: dict[str, str] | None = None
+) -> str:
+    """sha256 hex of the canonical JSON of the graph, output expression and pinned Body versions.
+    The pins are part of the hash only when there are some, so a Workflow without Body Workflows
+    keeps the hash it always had. A test Version is deduplicated by this hash (ticket 46)."""
+    content: dict[str, Any] = {"graph": graph, "output_expression": output_expression}
+    if body_versions:
+        content["body_versions"] = body_versions
+    canonical = json.dumps(content, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -138,6 +144,14 @@ async def publish_workflow(
         wf = await _lock_workflow(conn, workflow_id)
         # Same validation as the save path. A failing Draft writes nothing.
         _validate_draft(request, wf["draft"])
+        # Pin every Body Workflow to its active version (ADR-0009). A refused reference writes
+        # nothing: the 422 rolls the transaction back.
+        body_versions = await pin_bodies(
+            conn,
+            root_workflow_id=workflow_id,
+            graph=Graph.model_validate(wf["draft"]),
+            catalog=RegistryCatalog(request.app.state.node_registry),
+        )
 
         version_no = (
             await conn.execute(
@@ -159,8 +173,11 @@ async def publish_workflow(
                         version_no=version_no,
                         kind="published",
                         graph=wf["draft"],
-                        content_hash=content_hash(wf["draft"], wf["output_expression"]),
+                        content_hash=content_hash(
+                            wf["draft"], wf["output_expression"], body_versions
+                        ),
                         output_expression=wf["output_expression"],
+                        body_versions=body_versions,
                         created_by=ctx.user_id,
                     )
                     .returning(*_VERSION_FULL)

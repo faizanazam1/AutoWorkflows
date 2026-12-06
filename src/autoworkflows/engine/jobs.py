@@ -19,6 +19,7 @@ from sqlalchemy import func, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.engine.queue import LEASE_S
+from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, jobs
 from autoworkflows.infra.storage import SpaceGuard
@@ -96,6 +97,7 @@ class JobContext:
     space: SpaceGuard
     batch_size: int
     renew: Callable[[], Awaitable[None]]
+    keyring: Keyring
 
 
 async def claim_job(conn: AsyncConnection, worker_id: str) -> ClaimedJob | None:

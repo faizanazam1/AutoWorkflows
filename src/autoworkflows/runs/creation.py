@@ -12,6 +12,8 @@ creates nothing.
 
 import json
 import uuid
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
 from sqlalchemy import insert, select, text
@@ -58,6 +60,18 @@ class RunCreationError(Exception):
         self.errors = errors or []
 
 
+@dataclass(frozen=True)
+class ChildLink:
+    """Where a Child Run sits under its parent Step (ticket 51). `deadline_cap` is the parent's
+    deadline: the Child Run's own deadline is no later than it."""
+
+    parent_run_id: uuid.UUID
+    parent_step_id: uuid.UUID
+    item_index: int
+    depth: int
+    deadline_cap: datetime | None
+
+
 class StorageFull(Exception):
     """The database is above 90 % of DB_STORAGE_BUDGET, so no Run is created (ticket 31, spec
     "Data limits and storage"). The API maps it to 503 `storage_full`. Nothing was created."""
@@ -102,6 +116,7 @@ async def create_run(
     version_id: uuid.UUID | None = None,
     replay: ReplayRequest | None = None,
     rerun_of_run_id: uuid.UUID | None = None,
+    child: ChildLink | None = None,
 ) -> uuid.UUID:
     """Create a Run of a Workflow Version and its Steps, or a queued Run. Returns the Run id.
 
@@ -207,7 +222,7 @@ async def create_run(
         raise ConcurrencyLimitReached(limit=limit, running=running)
 
     # The database owns the clock (ADR-0008). One statement gives both instants so they agree.
-    clock = await run_clock(conn, wf.run_timeout_s)
+    clock = await run_clock(conn, wf.run_timeout_s, child.deadline_cap if child else None)
     run_id = new_id()
     common: dict[str, Any] = {
         "id": run_id,
@@ -223,6 +238,10 @@ async def create_run(
         "replay_of_run_id": replay.source.id if replay is not None else None,
         "rerun_of_run_id": rerun_of_run_id,
         "replay_points": stored_points,
+        "parent_run_id": child.parent_run_id if child is not None else None,
+        "parent_step_id": child.parent_step_id if child is not None else None,
+        "item_index": child.item_index if child is not None else None,
+        "depth": child.depth if child is not None else 0,
         "created_at": clock.now,
     }
     if at_limit:

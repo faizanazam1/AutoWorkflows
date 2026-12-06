@@ -29,9 +29,12 @@ from autoworkflows.infra.schema import runs, step_runs, workflow_versions, workf
 from autoworkflows.runs.events import NewEvent, append_events, run_status_event, step_status_event
 from autoworkflows.runs.replay import ReplayInsert, build_replay
 
+# The deadline is the Workflow's timeout from now, and no later than `cap` when one is given (a
+# Child Run's deadline is the earlier of its body's timeout and its parent's deadline, ticket 51).
 _CLOCK_SQL = text(
     "WITH t AS (SELECT app_now() AS now) "
-    "SELECT now, now + make_interval(secs => :run_timeout_s) AS deadline FROM t"
+    "SELECT now, LEAST(now + make_interval(secs => :run_timeout_s), "
+    "COALESCE(CAST(:cap AS timestamptz), CAST('infinity' AS timestamptz))) AS deadline FROM t"
 )
 
 
@@ -44,15 +47,23 @@ class RunClock:
     deadline: datetime
 
 
-async def run_clock(conn: AsyncConnection, run_timeout_s: int) -> RunClock:
-    row = (await conn.execute(_CLOCK_SQL, {"run_timeout_s": run_timeout_s})).one()
+async def run_clock(
+    conn: AsyncConnection, run_timeout_s: int, cap: datetime | None = None
+) -> RunClock:
+    row = (await conn.execute(_CLOCK_SQL, {"run_timeout_s": run_timeout_s, "cap": cap})).one()
     return RunClock(now=row.now, deadline=row.deadline)
 
 
 async def lock_workflow(
     conn: AsyncConnection, workflow_id: uuid.UUID
 ) -> Row[Any, Any, Any, Any, Any] | None:
-    """Lock the Workflow row FOR UPDATE and read what admission needs. None if it does not exist."""
+    """Lock the Workflow row FOR NO KEY UPDATE and read what admission needs. None if it does not
+    exist.
+
+    NO KEY UPDATE, not UPDATE: it excludes every other admission and every Workflow edit, but not
+    the FOR KEY SHARE locks Postgres takes for foreign-key checks on rows that reference the
+    Workflow. A transaction that already holds such a share lock (a finalize does) would otherwise
+    have to upgrade it, and two finalizes of one Workflow upgrading together deadlock."""
     return (
         await conn.execute(
             select(
@@ -63,7 +74,7 @@ async def lock_workflow(
                 workflows.c.run_timeout_s,
             )
             .where(workflows.c.id == workflow_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
     ).one_or_none()
 
@@ -209,7 +220,7 @@ async def admit_queued(
                 .where(runs.c.workflow_id == workflow_id, runs.c.status == "queued")
                 .order_by(runs.c.id)
                 .limit(1)
-                .with_for_update()
+                .with_for_update(skip_locked=True)
             )
         ).one_or_none()
         if head is None:

@@ -20,6 +20,7 @@ from typing import Any, Literal
 from sqlalchemy import Float, Integer, cast, func, literal_column, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from autoworkflows.domain.expression_data import build_expression_data
 from autoworkflows.domain.graph import ERROR_PORT, Graph
 from autoworkflows.domain.retries import retry_after_within_limit
 from autoworkflows.domain.trigger_rules import (
@@ -29,10 +30,14 @@ from autoworkflows.domain.trigger_rules import (
     outgoing_edge_states,
 )
 from autoworkflows.engine.queue import ClaimedStep, failed_attempts
+from autoworkflows.engine.waits import WaitToken
+from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.failpoints import failpoint
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
 from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, RetryPolicy, Suspend
 from autoworkflows.runs.admission import admit_queued, lock_workflow
+from autoworkflows.runs.children import spawn_child_runs, wake_parent
+from autoworkflows.runs.creation import ConcurrencyLimitReached, RunCreationError, StorageFull
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext, fire_error_workflow
 from autoworkflows.runs.events import (
     NewEvent,
@@ -40,6 +45,7 @@ from autoworkflows.runs.events import (
     run_status_event,
     step_status_event,
 )
+from autoworkflows.runs.quotas import QuotaExceeded
 
 # "completed": the Step's result is recorded and the Run is still going. "finalized": the same
 # transaction also finalized the Run (the trace root is emitted for that one). "fenced": nothing
@@ -69,6 +75,8 @@ async def complete_step(
     retry: RetryPolicy,
     *,
     error_workflow: ErrorWorkflowContext,
+    expressions: Expressions,
+    wait_token: WaitToken | None = None,
 ) -> CompletionResult:
     """Record the result of a claimed Step and advance the Run. Returns "fenced" if the lease
     no longer matches, in which case nothing else is changed. A retryable failure with Attempts
@@ -83,8 +91,15 @@ async def complete_step(
         )
     ).one()
 
-    if isinstance(result, Suspend):
-        return await _suspend(conn, claimed, result)
+    if isinstance(result, Suspend) and result.spawn_children is not None:
+        # Child Runs (ticket 51): the Step waits for them. A refusal to create one fails the Step,
+        # and the failure goes on below like any other (its Error edge, or unhandled).
+        waited = await _wait_for_children(conn, claimed, result, error_workflow)
+        if isinstance(waited, str):
+            return waited
+        result = waited
+    elif isinstance(result, Suspend):
+        return await _suspend(conn, claimed, result, wait_token)
 
     # The version graph is immutable, so it can be read before the Step is completed.
     graph_json = (
@@ -119,6 +134,10 @@ async def complete_step(
         "updated_at": APP_NOW,
         "resume": None,
         "state": None,
+        # A Wait's sealed resume URL is only for expression data while the Step waits.
+        "resume_url_key_version": None,
+        "resume_url_nonce": None,
+        "resume_url_ciphertext": None,
     }
     error_class: str | None = None
     message: str | None = None
@@ -228,19 +247,34 @@ async def complete_step(
     run_failed = False
     if finalized:
         failed = counters.unhandled_failures > 0
+        reason: str | None = "step_failed" if failed else None
+        run_output: Any = None
+        if not failed:
+            # The Workflow's output Expression (ticket 51) becomes the Run's output. A failing
+            # Expression fails the Run, so the error workflow hears about it too.
+            run_output, output_error = await _run_output(
+                conn, expressions, run_row.workflow_version_id, claimed.run_id
+            )
+            if output_error is not None:
+                failed, reason = True, "output_failed"
         run_failed = failed
         await conn.execute(
             update(runs)
             .where(runs.c.id == claimed.run_id, runs.c.status == "running")
             .values(
                 status="failed" if failed else "succeeded",
-                failure_reason="step_failed" if failed else None,
+                failure_reason=reason,
+                output=None if failed else run_output,
                 finished_at=APP_NOW,
             )
         )
         events.append(
-            run_status_event("failed", "step_failed") if failed else run_status_event("succeeded")
+            run_status_event("failed", reason) if failed else run_status_event("succeeded")
         )
+
+    # A finished Child Run wakes its parent Step (child -> parent, ticket 51). It runs before the
+    # Workflow admission below, so the lock order is child Run -> parent Run -> Workflow.
+    woke_parent = finalized and await wake_parent(conn, child_run_id=claimed.run_id)
 
     failpoint("mid_completion_tx")
     # 6. Timeline first (its NOTIFY carries the Run id), then wake idle workers.
@@ -269,7 +303,7 @@ async def complete_step(
         )
         if refusal is not None:
             await append_events(conn, claimed.run_id, claimed.workspace_id, [refusal])
-    if any_queued:
+    if any_queued or woke_parent:
         await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return "finalized" if finalized else "completed"
 
@@ -305,8 +339,138 @@ def _apply_rate_limit(result: Fail) -> Fail:
     )
 
 
+async def _wait_for_children(
+    conn: AsyncConnection,
+    claimed: ClaimedStep,
+    result: Suspend,
+    error_workflow: ErrorWorkflowContext,
+) -> CompletionResult | Fail:
+    """The Step waits for its Child Runs (ticket 51). Returns the completion result ("completed",
+    or "fenced" when the lease is gone), or the Fail the Step takes when a child could not be
+    created. A refused creation rolls back the whole savepoint, so nothing is half written.
+
+    The Step's row is updated first, fenced on the lease, which holds its row lock for the rest
+    of the savepoint. The Run lock was taken by complete_step. Children are created on the
+    parent's pinned Body version (runs/children.py)."""
+    try:
+        async with conn.begin_nested():
+            fenced = (
+                await conn.execute(
+                    update(step_runs)
+                    .where(
+                        step_runs.c.id == claimed.id,
+                        step_runs.c.lease_id == claimed.lease_id,
+                        step_runs.c.status == "running",
+                    )
+                    .values(
+                        status="waiting",
+                        lease_id=None,
+                        lease_expires_at=None,
+                        available_at=None,
+                        state=result.state,
+                        resume=None,
+                        updated_at=APP_NOW,
+                    )
+                    .returning(step_runs.c.node_key)
+                )
+            ).first()
+            if fenced is None:
+                return "fenced"
+            await spawn_child_runs(
+                conn,
+                parent_run_id=claimed.run_id,
+                parent_step_id=claimed.id,
+                node_key=claimed.node_key,
+                children=result.spawn_children,
+                catalog=error_workflow.catalog,
+                quotas=error_workflow.quotas,
+                space=error_workflow.space,
+            )
+    except (RunCreationError, QuotaExceeded, StorageFull, ConcurrencyLimitReached) as exc:
+        message = exc.title() if isinstance(exc, QuotaExceeded) else exc.message
+        return Fail("child_refused", f"a Child Run could not be started: {message}")
+
+    await conn.execute(
+        update(step_attempts)
+        .where(
+            step_attempts.c.step_id == claimed.id,
+            step_attempts.c.attempt_no == claimed.attempt,
+        )
+        .values(finished_at=APP_NOW, outcome="suspended")
+    )
+    await append_events(
+        conn,
+        claimed.run_id,
+        claimed.workspace_id,
+        [
+            step_status_event(
+                step_id=claimed.id,
+                node_key=claimed.node_key,
+                status="waiting",
+                attempt=claimed.attempt,
+            )
+        ],
+    )
+    return "completed"
+
+
+async def _run_output(
+    conn: AsyncConnection,
+    expressions: Expressions,
+    version_id: uuid.UUID,
+    run_id: uuid.UUID,
+) -> tuple[Any, str | None]:
+    """The Run's output: the Workflow's output Expression over {trigger, steps}, evaluated on the
+    Steps as they are now. Returns (output, None), or (None, error code) when it does not evaluate.
+    A Version without an output Expression gives (None, None)."""
+    expression = (
+        await conn.execute(
+            select(workflow_versions.c.output_expression).where(
+                workflow_versions.c.id == version_id
+            )
+        )
+    ).scalar_one()
+    if expression is None:
+        return None, None
+    run = (
+        await conn.execute(select(runs.c.trigger_payload).where(runs.c.id == run_id))
+    ).scalar_one()
+    rows = (
+        await conn.execute(
+            select(
+                step_runs.c.node_key,
+                step_runs.c.status,
+                step_runs.c.output,
+                step_runs.c.handled,
+            ).where(step_runs.c.run_id == run_id)
+        )
+    ).all()
+    outputs = {
+        key: output
+        for key, status, output, handled in rows
+        if status == "succeeded" or (status == "failed" and handled)
+    }
+    data = build_expression_data(run, outputs, [row.node_key for row in rows])
+    try:
+        value = await expressions.evaluate(expression, data)
+    except ExpressionError as exc:
+        return None, exc.code
+    return (None if value is UNDEFINED else value), None
+
+
+def _wake_time(wake_at_s: float | None) -> Any:
+    """The database time a waiting Step is due: app_now() plus the seconds, or NULL for none."""
+    if wake_at_s is None:
+        return None
+    interval: Any = func.make_interval(0, 0, 0, 0, 0, 0, cast(wake_at_s, Float))
+    return literal_column("app_now()") + interval
+
+
 async def _suspend(
-    conn: AsyncConnection, claimed: ClaimedStep, result: Suspend
+    conn: AsyncConnection,
+    claimed: ClaimedStep,
+    result: Suspend,
+    wait_token: WaitToken | None,
 ) -> CompletionResult:
     """The Step waits (ticket 48). It goes to `waiting`, due `wake_at_s` seconds of the database
     clock from now, with its lease cleared and `state` stored. The Attempt closes as `suspended`.
@@ -314,8 +478,21 @@ async def _suspend(
     Nothing else moves: pending_steps and the Edge states are unchanged, so the Run stays running
     and no downstream Step is touched. The Run lock was taken by complete_step, and the update is
     fenced on the lease. The runtime has already rejected a Suspend with no wake time."""
-    if result.wake_at_s is None:
-        raise ValueError("a Suspend reaches the completion with no wake time")
+    if result.wake_at_s is None and wait_token is None:
+        raise ValueError("a Suspend reaches the completion with no wake time or resume token")
+    # With no wake time (a Wait without a timeout) available_at stays NULL: the claim and the
+    # next-due query only pick up a waiting Step whose available_at has passed, so it waits for
+    # its resume.
+    wake_at = _wake_time(result.wake_at_s)
+    token_values: dict[str, Any] = {}
+    if wait_token is not None:
+        token_values = {
+            "resume_token_hash": wait_token.token_hash,
+            "resume_token_used_at": None,
+            "resume_url_key_version": wait_token.sealed.key_version,
+            "resume_url_nonce": wait_token.sealed.nonce,
+            "resume_url_ciphertext": wait_token.sealed.ciphertext,
+        }
     fenced = (
         await conn.execute(
             update(step_runs)
@@ -328,11 +505,11 @@ async def _suspend(
                 status="waiting",
                 lease_id=None,
                 lease_expires_at=None,
-                available_at=literal_column("app_now()")
-                + func.make_interval(0, 0, 0, 0, 0, 0, cast(result.wake_at_s, Float)),
+                available_at=wake_at,
                 state=result.state,
                 resume=None,
                 updated_at=APP_NOW,
+                **token_values,
             )
             .returning(step_runs.c.node_key)
         )

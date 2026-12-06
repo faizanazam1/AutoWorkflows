@@ -29,7 +29,9 @@ from autoworkflows.nodes.discord import DiscordNode
 from autoworkflows.nodes.email import EmailNode
 from autoworkflows.nodes.http import HttpNode
 from autoworkflows.nodes.registry import NodeRegistry
+from autoworkflows.nodes.subworkflow import SubworkflowNode
 from autoworkflows.nodes.transform import TransformNode
+from autoworkflows.nodes.wait import WaitNode
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import (
     TEMPLATE_DB,
@@ -128,6 +130,8 @@ def node_registry() -> NodeRegistry:
     registry.register(EmailNode)
     registry.register(DiscordNode)
     registry.register(DelayNode)
+    registry.register(WaitNode)
+    registry.register(SubworkflowNode)
     registry.register(RateLimitedNode)
     registry.register(HookNode)
     return registry

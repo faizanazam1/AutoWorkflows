@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from autoworkflows.api.bodies import pin_bodies
 from autoworkflows.api.context import EditorContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.problems import quota_problem
@@ -31,6 +32,7 @@ from autoworkflows.api.routes.runs import (
 )
 from autoworkflows.api.routes.workflow_versions import _lock_workflow, content_hash
 from autoworkflows.api.routes.workflows import _validate_draft
+from autoworkflows.domain.graph import Graph
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import runs, workflow_versions
 from autoworkflows.infra.tenancy import tenant_transaction
@@ -58,6 +60,7 @@ async def _test_version_id(
     digest: str,
     graph: Any,
     output_expression: str | None,
+    body_versions: dict[str, str],
 ) -> uuid.UUID:
     """The hidden test Version with this content hash, created if there is none. Called with the
     Workflow row locked, so the lookup and the insert cannot race."""
@@ -91,6 +94,7 @@ async def _test_version_id(
             graph=graph,
             content_hash=digest,
             output_expression=output_expression,
+            body_versions=body_versions,
         )
     )
     return version_id
@@ -109,7 +113,14 @@ async def start_test_run(
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         wf = await _lock_workflow(conn, workflow_id)
         _validate_draft(request, wf["draft"])
-        digest = content_hash(wf["draft"], wf["output_expression"])
+        # Test Versions pin their Body Workflows as published ones do (ticket 51, ADR-0009).
+        body_versions = await pin_bodies(
+            conn,
+            root_workflow_id=workflow_id,
+            graph=Graph.model_validate(wf["draft"]),
+            catalog=catalog,
+        )
+        digest = content_hash(wf["draft"], wf["output_expression"], body_versions)
         version_id = await _test_version_id(
             conn,
             workspace_id=ctx.workspace_id,
@@ -117,6 +128,7 @@ async def start_test_run(
             digest=digest,
             graph=wf["draft"],
             output_expression=wf["output_expression"],
+            body_versions=body_versions,
         )
         try:
             run_id = await create_run(

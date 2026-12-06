@@ -1,4 +1,5 @@
 import {
+  type QueryClient,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -15,6 +16,15 @@ import {
 } from "./auth";
 import { listCredentials } from "./credentials";
 import { listNodeTypes } from "./nodeTypes";
+import {
+  cancelRun,
+  listDeadLetter,
+  listRuns,
+  listStepAttempts,
+  type RunFilters,
+  replayRun,
+  rerunRun,
+} from "./runs";
 import type { Account, Draft, Run, RunStep, Workflow } from "./types";
 import {
   archiveWorkflow,
@@ -216,5 +226,96 @@ export function useRunSnapshotQuery(runId: string | null) {
         ? false
         : TEST_RUN_POLL_MS;
     },
+  });
+}
+
+export const runHistoryKey = ["run-history"] as const;
+export const deadLetterKey = ["dead-letter"] as const;
+
+export function runViewKey(runId: string) {
+  return ["run-view", runId] as const;
+}
+
+export function runTimelineKey(runId: string) {
+  return ["run-timeline", runId] as const;
+}
+
+export function stepAttemptsKey(runId: string, stepId: string) {
+  return ["run-attempts", runId, stepId] as const;
+}
+
+/** A Run with its Steps, read once per visit. The live view keeps it current over SSE. */
+export function useRunViewQuery(runId: string) {
+  return useQuery({
+    queryKey: runViewKey(runId),
+    queryFn: async (): Promise<RunSnapshot> => {
+      const run = await getRun(runId);
+      const { items } = await listRunSteps(runId);
+      return { run, steps: items };
+    },
+  });
+}
+
+/** The Run history across Workflows, newest first, one page at a time. */
+export function useRunHistoryQuery(filters: RunFilters) {
+  return useInfiniteQuery({
+    queryKey: [...runHistoryKey, filters] as const,
+    queryFn: ({ pageParam }) => listRuns(filters, pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.next_cursor,
+  });
+}
+
+/** The Attempts of one Step. Read only when the Step is opened, so a Run's list stays small. */
+export function useStepAttemptsQuery(
+  runId: string,
+  stepId: string,
+  enabled: boolean,
+) {
+  return useQuery({
+    queryKey: stepAttemptsKey(runId, stepId),
+    queryFn: async () => (await listStepAttempts(runId, stepId)).items,
+    enabled,
+  });
+}
+
+export function useDeadLetterQuery() {
+  return useInfiniteQuery({
+    queryKey: deadLetterKey,
+    queryFn: ({ pageParam }) => listDeadLetter(pageParam),
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.next_cursor,
+  });
+}
+
+/** Refreshes what a Run action changed: the history, the Run's own view and the dead-letter queue. */
+function invalidateRunState(queryClient: QueryClient, runId: string) {
+  void queryClient.invalidateQueries({ queryKey: runHistoryKey });
+  void queryClient.invalidateQueries({ queryKey: runViewKey(runId) });
+  void queryClient.invalidateQueries({ queryKey: deadLetterKey });
+}
+
+export function useCancelRunMutation(runId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => cancelRun(runId),
+    onSettled: () => invalidateRunState(queryClient, runId),
+  });
+}
+
+/** Replay and Re-run answer with the new Run; the page navigates to it. */
+export function useReplayRunMutation(runId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (fromNodeKey: string | null) => replayRun(runId, fromNodeKey),
+    onSettled: () => invalidateRunState(queryClient, runId),
+  });
+}
+
+export function useRerunRunMutation(runId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => rerunRun(runId),
+    onSettled: () => invalidateRunState(queryClient, runId),
   });
 }

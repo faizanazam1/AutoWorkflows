@@ -6,6 +6,7 @@ polling every 5 s, or sooner when a waiting Step comes due.
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
@@ -16,6 +17,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.domain.quotas import Quotas
+from autoworkflows.engine import reencrypt, scheduler
 from autoworkflows.engine.email import EmailService
 from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S
 from autoworkflows.engine.jobs import (
@@ -44,11 +46,16 @@ logger = logging.getLogger("autoworkflows.engine.worker")
 
 STEP_READY_CHANNEL = "step_ready"
 FALLBACK_POLL_S = 5.0
+# How often every worker runs the scheduler loop (ADR-0004): timeouts, and enqueueing Jobs.
+SCHEDULER_INTERVAL_S = 1.0
 # Floor for a sleep computed from a due time, so a due-now Step cannot spin the loop.
 MIN_SLEEP_S = 0.01
 
 # The system Job kinds this worker runs. A kind not listed here fails its Job.
-_JOB_HANDLERS: dict[str, Callable[[JobContext], Awaitable[None]]] = {"prune": prune}
+_JOB_HANDLERS: dict[str, Callable[[JobContext], Awaitable[None]]] = {
+    "prune": prune,
+    reencrypt.KIND: reencrypt.reencrypt_credentials,
+}
 # Only used when a caller builds a Worker without settings (tests of the Worker alone).
 _UNUSED_DATABASE_URL = "postgresql+asyncpg://unused/unused"
 
@@ -119,6 +126,7 @@ class Worker:
         self._tracing = RunTracing(tracer_provider) if tracer_provider is not None else None
         self._email = email
         self._heartbeat_interval_s = heartbeat_interval_s
+        self._public_base_url = public_base_url
         self._error_workflow = ErrorWorkflowContext(
             catalog=RegistryCatalog(registry),
             quotas=quotas,
@@ -156,23 +164,52 @@ class Worker:
 
     async def enqueue_scheduled_jobs(self) -> bool:
         """Insert this hour's `prune` Job if it is not queued yet (ADR-0004: any worker may). True
-        when this call inserted it. The loop calls it when idle; the harness calls it directly."""
+        when this call inserted it. The scheduler loop calls it every tick; the harness calls it
+        directly."""
         async with self._engine.begin() as conn:
             return await enqueue_hourly_prune(conn)
 
+    async def scheduler_tick(self) -> int:
+        """End the overdue Runs this worker can lock (ticket 27). Returns how many it ended."""
+        return await scheduler.scheduler_tick(self._engine, error_workflow=self._error_workflow)
+
+    async def enqueue_credential_reencryption(self) -> bool:
+        """Insert the `reencrypt_credentials` Job when a credential or the canary is on an older
+        key version (ticket 33). True when this call inserted it. run_forever calls it at start."""
+        async with self._engine.begin() as conn:
+            return await reencrypt.enqueue_if_needed(conn, self._keyring)
+
     async def run_forever(self, stop: asyncio.Event) -> None:
+        await self.enqueue_credential_reencryption()
         listener = await _open_listener(self._engine.url)
         wake = asyncio.Event()
 
         def _on_notify(*_args: object) -> None:
             wake.set()
 
+        # The scheduler loop runs beside the step loop in every worker process (ADR-0004). Each
+        # tick is one transaction per Run, so cancelling it at shutdown rolls back at most one.
+        scheduler_task = asyncio.create_task(self._scheduler_loop(stop), name="scheduler")
         try:
             await listener.add_listener(STEP_READY_CHANNEL, _on_notify)  # pyright: ignore[reportUnknownMemberType]
             self.listening.set()
             await self._loop(stop, wake)
         finally:
+            scheduler_task.cancel()
+            await asyncio.gather(scheduler_task, return_exceptions=True)
             await listener.close()  # pyright: ignore[reportUnknownMemberType]
+
+    async def _scheduler_loop(self, stop: asyncio.Event) -> None:
+        """Every SCHEDULER_INTERVAL_S: end overdue Runs, and make sure this hour's prune Job
+        exists. A failed tick is logged and the loop carries on."""
+        while not stop.is_set():
+            try:
+                await self.scheduler_tick()
+                await self.enqueue_scheduled_jobs()
+            except Exception:
+                logger.exception("worker %s scheduler tick failed", self._worker_id)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), timeout=SCHEDULER_INTERVAL_S)
 
     async def _loop(self, stop: asyncio.Event, wake: asyncio.Event) -> None:
         in_flight: set[asyncio.Task[None]] = set()
@@ -191,10 +228,7 @@ class Worker:
                     in_flight.add(asyncio.create_task(self._process(claimed)))
 
                 if idle:
-                    # Idle: make sure this hour's prune Job exists, then wait for work. A Job
-                    # just inserted is claimable at once, so the loop does not sleep.
-                    scheduled = await self.enqueue_scheduled_jobs()
-                    timeout = 0.0 if scheduled else await self._sleep_for()
+                    timeout = await self._sleep_for()
                 else:
                     timeout = FALLBACK_POLL_S
                 wake_wait = asyncio.ensure_future(wake.wait())
@@ -240,6 +274,7 @@ class Worker:
                         space=self._space,
                         batch_size=self._settings.prune_batch_size,
                         renew=lambda: self._renew_job(job),
+                        keyring=self._keyring,
                     )
                 )
         except LostLease:
@@ -269,6 +304,7 @@ class Worker:
             email=self._email,
             heartbeat_interval_s=self._heartbeat_interval_s,
             error_workflow=self._error_workflow,
+            public_base_url=self._public_base_url,
         )
 
     async def _process(self, claimed: ClaimedStep | ClaimedJob) -> None:

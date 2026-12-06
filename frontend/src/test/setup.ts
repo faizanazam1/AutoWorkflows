@@ -1,9 +1,17 @@
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
+import { FakeEventSource } from "./eventSource";
 
 // Vitest does not auto-clean rendered trees (no globals), so unmount after every test here.
 afterEach(() => {
   cleanup();
+});
+
+// Run timelines read Server-Sent Events. jsdom has no EventSource, so every test gets the fake,
+// and no stream outlives its test.
+globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+afterEach(() => {
+  FakeEventSource.reset();
 });
 
 // React Flow measures the canvas with these browser APIs, which jsdom does not provide.

@@ -1,6 +1,8 @@
 """Key rotation job (ticket 33).
 
-Placeholder in the migration chain, filled in by its ticket. A no-op until then.
+No schema change. `credentials.key_version` and the nonce already exist, and the
+`reencrypt_credentials` Job uses the `jobs` table as it is. The revision stays in the chain so
+the head assertion in tests/test_migrations.py and the revision ids stay stable.
 
 Revision ID: 0029_key_rotation
 Revises: 0028_child_runs

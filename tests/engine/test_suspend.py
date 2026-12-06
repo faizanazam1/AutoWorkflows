@@ -300,14 +300,17 @@ async def test_a_suspend_the_engine_cannot_complete_fails_the_step(
     as_workspace: AsWorkspace,
     engine_harness: EngineHarness,
 ) -> None:
-    """Resume tokens and child Runs belong to later tickets; a wake time past 30 days is refused
-    rather than waited for. Each fails the Step fatally, with no Attempt retried."""
+    """A wake time past 30 days is refused rather than waited for, and a Suspend with neither a
+    wake time nor a resume token would wait forever. A Suspend that names Child Runs needs a list of
+    `{index}` specs and no timer (ticket 51). Each bad one fails the Step fatally, with no Attempt
+    retried. (A resume token is supported: ticket 49.)"""
     client = await _client(workspace_factory, as_workspace)
     cases: list[tuple[Suspend, str]] = [
-        (Suspend(wake_at_s=60, resume_token="tok"), "unsupported_suspend"),
-        (Suspend(wake_at_s=60, spawn_children=[1]), "unsupported_suspend"),
+        (Suspend(wake_at_s=60, spawn_children=[{"index": 0}]), "invalid_suspend"),
+        (Suspend(spawn_children=[1]), "invalid_suspend"),
         (Suspend(wake_at_s=31 * 24 * 3600), "invalid_suspend"),
         (Suspend(wake_at_s=-1), "invalid_suspend"),
+        (Suspend(resume_token=False), "invalid_suspend"),
     ]
     for result, error_class in cases:
         run_id = await _start(client, await publish_workflow(client, graph([hook_node("a")])))

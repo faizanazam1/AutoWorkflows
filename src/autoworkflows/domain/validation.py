@@ -65,6 +65,11 @@ class NodeTypeInfo(Protocol):
         """Expression fields evaluated against the Node's own data: pointer -> that data's root."""
         ...
 
+    @property
+    def body_workflow_fields(self) -> tuple[str, ...]:
+        """JSON pointers of config fields holding a Body Workflow id (ADR-0009)."""
+        ...
+
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
         """Return (path, code, message) per config error. Path is a JSON pointer relative to
         the config object: "" for the config root, "/field/sub" otherwise."""

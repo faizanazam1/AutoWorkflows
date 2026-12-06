@@ -4,8 +4,12 @@
 
 **Blocked by:** 48 (Suspend and resume, and the Delay Node), 34 (Webhook Trigger and intake idempotency)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] The Wait Node suspends with a one-time Resume token (32 bytes, stored hashed) and exposes `steps.<key>.resume_url`
-- [ ] `POST /hooks/resume/{token}` with a body of up to 1 MB resumes the Step, and the body becomes its output; a second call returns 409
-- [ ] An optional timeout resumes the Step with `reason = timeout`, and it fails with `wait_timeout`, routable through the Error edge
+- [x] The Wait Node suspends with a one-time Resume token (32 bytes, stored hashed) and exposes `steps.<key>.resume_url`
+- [x] `POST /hooks/resume/{token}` with a body of up to 1 MB resumes the Step, and the body becomes its output; a second call returns 409
+- [x] An optional timeout resumes the Step with `reason = timeout`, and it fails with `wait_timeout`, routable through the Error edge
+
+## Comments
+
+- Lead: the resume URL is sealed with the keyring while the Step waits, so `steps.<key>.resume_url` can be shown to the author without storing the raw token. Only the hash is used for lookup. The timeout goes through the scheduler with `reason = timeout`.

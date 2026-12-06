@@ -21,7 +21,7 @@ import math
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select, update
@@ -42,6 +42,7 @@ from autoworkflows.engine.queue import ClaimedStep, begin_attempt, defer_step
 from autoworkflows.engine.redaction import Redactor
 from autoworkflows.engine.trace_export import export_attempt, export_run
 from autoworkflows.engine.transitions import complete_step
+from autoworkflows.engine.waits import SealedUrl, WaitToken, new_wait_token, open_resume_url
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.failpoints import failpoint
@@ -114,7 +115,9 @@ class _Ready:
     config: BaseModel
 
 
-async def load_step_inputs(conn: AsyncConnection, claimed: ClaimedStep) -> StepInputs:
+async def load_step_inputs(
+    conn: AsyncConnection, claimed: ClaimedStep, keyring: Keyring
+) -> StepInputs:
     run = (
         await conn.execute(
             select(runs.c.trigger_payload, runs.c.lineage_id, runs.c.workflow_version_id).where(
@@ -136,18 +139,41 @@ async def load_step_inputs(conn: AsyncConnection, claimed: ClaimedStep) -> StepI
     rows = (
         await conn.execute(
             select(
-                step_runs.c.node_key, step_runs.c.status, step_runs.c.output, step_runs.c.handled
+                step_runs.c.id,
+                step_runs.c.node_key,
+                step_runs.c.status,
+                step_runs.c.output,
+                step_runs.c.handled,
+                step_runs.c.resume_url_key_version,
+                step_runs.c.resume_url_nonce,
+                step_runs.c.resume_url_ciphertext,
             ).where(step_runs.c.run_id == claimed.run_id)
         )
     ).all()
     # A handled failure's output is its error object (ticket 21), so downstream Nodes can read it.
     outputs = {
         key: output
-        for key, status, output, handled in rows
+        for _id, key, status, output, handled, *_sealed in rows
         if status == "succeeded" or (status == "failed" and handled)
     }
+    # A waiting Wait exposes its resume URL to Steps that run meanwhile (ticket 49).
+    resume_urls: dict[str, str] = {}
+    for step_id, key, status, _output, _handled, key_version, nonce, ciphertext in rows:
+        if status != "waiting" or key_version is None or nonce is None or ciphertext is None:
+            continue
+        url = open_resume_url(
+            keyring,
+            claimed.workspace_id,
+            step_id,
+            SealedUrl(key_version=key_version, nonce=nonce, ciphertext=ciphertext),
+        )
+        if url is not None:
+            resume_urls[key] = url
     data = build_expression_data(
-        run.trigger_payload, outputs, [key for key, _status, _output, _handled in rows]
+        run.trigger_payload,
+        outputs,
+        [row[1] for row in rows],
+        resume_urls,
     )
     step = (
         await conn.execute(
@@ -178,6 +204,7 @@ async def run_claimed_step(
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
     email: EmailService | None = None,
     error_workflow: ErrorWorkflowContext,
+    public_base_url: str,
 ) -> None:
     """Run one Step from its claim to its completion. Fenced-out Steps are dropped silently.
 
@@ -192,7 +219,7 @@ async def run_claimed_step(
     """
     failpoint("after_claim")
     async with engine.begin() as conn:
-        inputs = await load_step_inputs(conn, claimed)
+        inputs = await load_step_inputs(conn, claimed, keyring)
 
     node_cls = registry.get(claimed.node_type, claimed.type_version)
     retry = retry_policy(inputs.retry, node_cls)
@@ -282,6 +309,10 @@ async def run_claimed_step(
         scrubbed_input = redactor.scrub(stored_input)
         if scrubbed_input != stored_input:
             await _store_scrubbed_input(engine, claimed, scrubbed_input)
+    # A Wait's one-time token is generated here, by the engine, so executors stay pure (ticket 49).
+    wait_token: WaitToken | None = None
+    if isinstance(result, Suspend) and result.resume_token:
+        wait_token = new_wait_token(public_base_url, keyring, claimed.workspace_id, claimed.id)
     async with engine.begin() as conn:
         completion = await complete_step(
             conn,
@@ -289,6 +320,8 @@ async def run_claimed_step(
             _scrub_result(redactor, result),
             retry,
             error_workflow=error_workflow,
+            expressions=expressions,
+            wait_token=wait_token,
         )
     if tracing is not None and completion != "fenced":
         await export_attempt(engine, tracing, claimed)
@@ -482,17 +515,41 @@ async def _execute(
 MAX_SUSPEND_S = 30 * 24 * 60 * 60
 
 
+def _is_child_spec(child: object) -> bool:
+    """A child is `{item, index, input}` with an integer index (ticket 51)."""
+    if not isinstance(child, dict):
+        return False
+    index = cast("dict[str, object]", child).get("index")
+    return isinstance(index, int) and not isinstance(index, bool)
+
+
 def _check_suspend(result: Suspend) -> NodeResult:
-    """A Suspend the engine can complete. Resume tokens and child Runs come with later tickets,
-    and a Step with no wake time would wait forever, so each of those fails the Step fatally."""
-    if result.resume_token is not None or result.spawn_children is not None:
+    """A Suspend the engine can complete. A resume token (ticket 49) makes the wake time optional:
+    with no timeout the Step waits for its resume. Without a token a Step needs a wake time, or it
+    would wait forever. A Suspend that spawns Child Runs (ticket 51) waits for them, so it takes no
+    timer and no token; it needs at least one child."""
+    if result.spawn_children is not None:
+        children = cast("list[object]", result.spawn_children)
+        if (
+            not children
+            or not all(_is_child_spec(child) for child in children)
+            or result.wake_at_s is not None
+            or result.resume_token
+        ):
+            return Fail(
+                "invalid_suspend",
+                "a Suspend with Child Runs needs children and no timer or token",
+                retryable=False,
+            )
+        return result
+    if result.wake_at_s is None and not result.resume_token:
         return Fail(
-            "unsupported_suspend",
-            "resume tokens and child Runs are not supported by this engine yet",
+            "invalid_suspend",
+            "a Suspend needs a wake time or a resume token",
             retryable=False,
         )
     if result.wake_at_s is None:
-        return Fail("invalid_suspend", "a Suspend needs a wake time", retryable=False)
+        return result
     if not math.isfinite(result.wake_at_s) or not 0 <= result.wake_at_s <= MAX_SUSPEND_S:
         return Fail(
             "invalid_suspend",

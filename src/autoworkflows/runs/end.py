@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs
 from autoworkflows.runs.admission import admit_queued, lock_workflow
+from autoworkflows.runs.children import wake_parent
 from autoworkflows.runs.events import append_events, run_status_event, step_status_event
 
 # The statuses a Run can be ended as here. `succeeded` is only ever reached by finishing Steps.
@@ -53,7 +54,7 @@ async def end_run(
     """End the Run as `status` (see the module docstring). None when no such Run is visible."""
     row = (
         await conn.execute(
-            select(runs.c.workspace_id, runs.c.workflow_id, runs.c.status)
+            select(runs.c.workspace_id, runs.c.workflow_id, runs.c.status, runs.c.parent_run_id)
             .where(runs.c.id == run_id)
             .with_for_update()
         )
@@ -63,6 +64,12 @@ async def end_run(
     if row.status not in ("queued", "running"):
         return EndedRun(prior_status=row.status, ended=False)
 
+    # A Root Run locks its Workflow before it writes (Run -> Workflow, engine-design.md "Lock
+    # order"). Locking it after the writes let two Runs of one Workflow that end together each hold
+    # the Workflow lock while waiting for rows the other had written (a deadlock, found by
+    # tests/engine/test_run_timeouts.py). A Child Run locks it after waking its parent, below.
+    is_root = row.parent_run_id is None
+    workflow = await lock_workflow(conn, row.workflow_id) if is_root else None
     # Steps first (their Attempts too), then the Run, then the timeline in that order.
     step_rows = (
         await conn.execute(
@@ -103,9 +110,13 @@ async def end_run(
     events.append(run_status_event(status, failure_reason))
     await append_events(conn, run_id, row.workspace_id, events)
 
-    # The ended Run may have held a slot of its Workflow: lock the Workflow (Run → Workflow),
-    # then admit the oldest queued Runs that now fit.
-    workflow = await lock_workflow(conn, row.workflow_id)
+    # A Child Run that ends wakes its parent Step (child -> parent, ticket 51). It comes before the
+    # Child's Workflow lock, so the order stays child Run -> parent Run -> Workflow.
+    await wake_parent(conn, child_run_id=run_id)
+    if not is_root:
+        workflow = await lock_workflow(conn, row.workflow_id)
+
+    # The ended Run may have held a slot of its Workflow: admit the oldest queued Runs that fit.
     if workflow is not None:
         await admit_queued(
             conn,

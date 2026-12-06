@@ -16,7 +16,7 @@ from httpx import AsyncClient
 
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import TestDatabase
-from tests.harness.engine import EngineHarness
+from tests.harness.engine import EngineHarness, drain
 from tests.harness.workflows import edge, graph, node, publish_workflow
 
 WORKFLOWS = "/api/v1/workflows"
@@ -294,3 +294,24 @@ async def test_a_queued_run_starts_its_deadline_when_admitted(
     started = datetime.fromisoformat(row["started_at"])
     assert started == T0 + timedelta(hours=1)
     assert datetime.fromisoformat(row["deadline_at"]) == started + timedelta(seconds=RUN_TIMEOUT_S)
+
+
+async def test_concurrent_finalizes_of_one_workflow_admit_without_deadlock(
+    workspace_factory: WorkspaceFactory,
+    as_workspace: AsWorkspace,
+    engine_harness: EngineHarness,
+) -> None:
+    """Four workers finish Runs of one capped Workflow at the same time. Each finalize takes its
+    Run lock, then the Workflow lock, and admits the next queued Run. A lock-order cycle would
+    surface here as a deadlock error; every Run must instead finish exactly once."""
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    workflow_id = await _capped(client, cap=3)
+    run_ids = [await _started(client, workflow_id) for _ in range(8)]
+
+    workers = [engine_harness.new_worker(f"finalizer-{index}") for index in range(4)]
+    for _ in range(10):
+        await asyncio.gather(*(drain(worker) for worker in workers))
+
+    statuses = [(await _run(client, run_id))["status"] for run_id in run_ids]
+    assert statuses == ["succeeded"] * len(run_ids)

@@ -11,6 +11,7 @@ import { useAccount } from "./RequireAccount";
 const NAV = [
   { to: "/workflows", label: "Workflows" },
   { to: "/runs", label: "Runs" },
+  { to: "/dead-letter", label: "Dead letter" },
   { to: "/credentials", label: "Credentials" },
   { to: "/settings", label: "Settings" },
 ];

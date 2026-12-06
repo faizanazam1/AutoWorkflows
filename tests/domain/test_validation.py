@@ -21,6 +21,7 @@ class _EchoInfo:
     ports: tuple[str, ...] = ("main", "alt")
     expression_fields: tuple[str, ...] = ()
     local_expression_roots: dict[str, str] = field(default_factory=dict)
+    body_workflow_fields: tuple[str, ...] = ()
 
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
         try:
