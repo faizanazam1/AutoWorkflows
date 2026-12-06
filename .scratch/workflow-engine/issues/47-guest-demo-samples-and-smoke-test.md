@@ -14,4 +14,4 @@
 ## Comments
 
 - Lead: four samples seeded into every Guest Workspace (Hello, Order router, Slow and steady, Parent and child), validated and published like a real publish. The Playwright smoke test passed locally against uvicorn and the compose database. The Docker image could not be built in this sandbox (proxy CA). The first CI run failed: the image build lacked `tests/corpus` for the corpus test; fixed in the Dockerfile, and the `smoke` job then passed.
-- Held for the human: the deployed-demo check and the README link need the Railway deployment (ticket 02).
+- Held for the human: the deployed-demo check and the README link need the deployment (ticket 02, now an Oracle Cloud VM, ADR-0011).

@@ -1,6 +1,6 @@
 # AutoWorkflows design doc
 
-Status: describes the code as built. Railway measurements are pending (ticket 02); section 9 marks them.
+Status: describes the code as built. Measurements on the hosted VM are pending (ticket 02); section 9 marks them.
 
 The spec is `.scratch/workflow-engine/spec.md`. Where the code differs from it, this doc describes the code and says so. Vocabulary follows [GLOSSARY.md](../GLOSSARY.md). Decisions are in [docs/adr/](adr/). Where the lead engineer's engine design and the code disagree, the code is stated here and the difference is listed in section 10.
 
@@ -8,7 +8,7 @@ Reading path: sections 1 and 2 give the shape, 4 to 6 the mechanisms, 7 where th
 
 ## 1. Problem and Airflow mapping
 
-People who automate across web services (webhooks, schedules, HTTP APIs, Discord, email) need Workflows that do not silently drop or duplicate work when something crashes or a provider fails, that show what happened in each Step, and that can be replayed from the point of failure. AutoWorkflows is a hosted, multi-tenant engine that provides this. It runs on Postgres alone: the queue, the leases and the clock are all in the database ([ADR-0001](adr/0001-postgres-is-the-queue.md), [ADR-0008](adr/0008-database-owns-the-clock.md)). It is designed to run at $0 on free tiers ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)).
+People who automate across web services (webhooks, schedules, HTTP APIs, Discord, email) need Workflows that do not silently drop or duplicate work when something crashes or a provider fails, that show what happened in each Step, and that can be replayed from the point of failure. AutoWorkflows is a hosted, multi-tenant engine that provides this. It runs on Postgres alone: the queue, the leases and the clock are all in the database ([ADR-0001](adr/0001-postgres-is-the-queue.md), [ADR-0008](adr/0008-database-owns-the-clock.md)). It is designed to run at $0 on free tiers ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)): the demo runs on one Oracle Cloud Always Free VM ([ADR-0011](adr/0011-host-on-an-always-free-vm.md)).
 
 The concepts map onto Airflow's, which the author uses as the reference point:
 
@@ -43,7 +43,7 @@ Beyond the table, the differences that matter in practice:
 - **Threads.** Expression evaluation runs in a pool of 4 threads, so it never blocks the event loop (`infra/expressions.py`).
 - **Worker.** `Worker.run_forever` keeps up to 4 Steps in flight (`engine/worker.py`, default concurrency). The scheduler tick runs once a second beside it (`SCHEDULER_INTERVAL_S = 1.0`).
 - **Shutdown.** SIGTERM sets the stop flag at once (`infra/shutdown.py`). The worker then claims nothing more and waits `SHUTDOWN_GRACE_S` (default 25 s) for running Steps. Steps still running at the deadline are abandoned without a write, so their leases lapse and another worker recovers them. The host's kill timeout must be longer than the grace (section 6.8).
-- **Memory.** An RSS watchdog logs a WARNING above `RSS_WARN_MB` (default 250). The budget is roughly 500 MB on Railway's free plan (section 9).
+- **Memory.** An RSS watchdog logs a WARNING above `RSS_WARN_MB` (default 250). The budget of roughly 500 MB for app plus Postgres was set for Railway's free plan, and is kept on the VM to keep the demo small (section 9, ADR-0011).
 
 ### 2.2 Modules and import rules
 
@@ -494,23 +494,23 @@ An exhausted daily quota refuses a new Run with 429 and names the quota and the 
 
 ### 8.9 Deployment context
 
-The only deployment is the author's free hosted demo ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)). There is no demo mode and no self-host configuration, so the limits above are the only limits. There are no backups: losing the database resets the demo, and the README says so.
+The only deployment is the author's free hosted demo ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)): one Oracle Cloud Always Free VM running the image, Postgres and Caddy from `deploy/compose.prod.yml` ([ADR-0011](adr/0011-host-on-an-always-free-vm.md)). Only Caddy publishes ports; the app, which trusts `X-Forwarded-For`, is reachable only through it. There is no demo mode and no self-host configuration, so the limits above are the only limits. There are no backups: losing the database resets the demo, and the README says so.
 
 ## 9. Measured limits
 
-Planned values come from the spec. Measured values are recorded from runs of the app. Railway numbers are still to be measured, because the Railway deploy has not happened yet (ticket 02).
+Planned values come from the spec. Measured values are recorded from runs of the app. Numbers on the hosted VM are still to be measured, because the deploy has not happened yet (ticket 02).
 
 | Metric | Planned | Measured |
 |---|---|---|
-| App idle RSS (`AW_ROLE=all`, no traffic) | Whole app within about 500 MB (spec, user story 101). Watchdog warns above 250 MB (`RSS_WARN_MB`). | Railway (pending, ticket 02). Local, idle: 86.5 MB (Linux, Python 3.12, uvicorn, one process, Postgres 17 container with the production flags). |
-| App loaded RSS (under light load) | Same as above. | Railway (pending, ticket 02). Local, after 3,000 `GET /api/v1/health` requests at concurrency 20: 86.6 MB. This is the health endpoint only, not a workflow load. |
-| Postgres RSS (Railway service) | No figure in the spec. It shares the roughly 500 MB Railway budget with the app. Production settings: `max_connections=20`, `shared_buffers=64MB`, `work_mem=2MB`. | Railway (pending, ticket 02). Local container memory (`docker stats`, Postgres 17 with the production flags): 27.7 MiB idle, 36.4 MiB after the same load as above. |
+| App idle RSS (`AW_ROLE=all`, no traffic) | Whole app within about 500 MB (spec, user story 101). Watchdog warns above 250 MB (`RSS_WARN_MB`). | VM (pending, ticket 02). Local, idle: 86.5 MB (Linux, Python 3.12, uvicorn, one process, Postgres 17 container with the production flags). |
+| App loaded RSS (under light load) | Same as above. | VM (pending, ticket 02). Local, after 3,000 `GET /api/v1/health` requests at concurrency 20: 86.6 MB. This is the health endpoint only, not a workflow load. |
+| Postgres memory | No figure in the spec. It shares the roughly 500 MB budget with the app. Production settings: `max_connections=20`, `shared_buffers=64MB`, `work_mem=2MB`. | VM (pending, ticket 02). Local container memory (`docker stats`, Postgres 17 with the production flags): 27.7 MiB idle, 36.4 MiB after the same load as above. |
 
 Notes on the measurements:
 
-- The local numbers come from a developer machine. They show the trend and confirm the watchdog wiring. They do not confirm the Railway budget.
-- App RSS is the process `VmRSS` from `/proc/self/status`. Postgres figures are container memory from `docker stats`, which includes more than the Postgres process. The Railway Metrics tab reports container memory per service.
-- How to measure on Railway, and the steps to take, are in `docs/deploy.md`, "Measuring memory".
+- The local numbers come from a developer machine. They show the trend and confirm the watchdog wiring. They are not the hosted VM's figures.
+- App RSS is the process `VmRSS` from `/proc/self/status`. Postgres figures are container memory from `docker stats`, which includes more than the Postgres process. On the VM, `docker stats` reports container memory per service.
+- How to measure on the VM, and the steps to take, are in `docs/deploy.md`, "Measuring memory".
 
 ### Queue, intake and noisy-tenant limits (ticket 57)
 
@@ -540,7 +540,7 @@ Notes on the measurements:
 - Worker scaling flattens at 2 workers. Each worker process used a full CPU, and the 4 CPUs are shared with the test process and Postgres. The 4-worker rows are therefore CPU-bound on this machine, not a measure of the engine on four machines.
 - Run-to-run variation is about 20 % on throughput (1 worker: 63 and 77 Steps/s). Read the rows as ranges.
 - **The claim costs more with more Workspaces, but only a little.** The claim's Workspace CTE is `ORDER BY last_claimed_at NULLS FIRST, id` and probes each Workspace in a LATERAL until one has due work. Workspaces that have never been claimed have `NULL` there, so they come first and are probed on every claim. In isolation, 200 idle Workspaces add about 0.3 ms to a 1.3 ms claim. In the whole-system runs, 200 idle Workspaces gave 87 and 112 Steps/s against 128 and 116 without them, which is inside the run-to-run variation. Not fixed here (ticket 57 does not change engine behaviour). A follow-up could join on Workspaces that have queued Steps, if the idle count grows into the thousands.
-- The Railway deployment is not measured. These numbers describe this container and nothing else.
+- The hosted VM is not measured. These numbers describe this container and nothing else.
 
 ## 10. Trade-offs, linking the ADRs
 
@@ -558,6 +558,7 @@ Each ADR is a file in [docs/adr/](adr/). The trade-off is the one the ADR accept
 | [0008](adr/0008-database-owns-the-clock.md) | All time comparisons use `app_now()` | A lint that matches only the text `now()` and `CURRENT_TIMESTAMP`. |
 | [0009](adr/0009-child-versions-pinned-at-publish.md) | Body Workflow versions pinned at publish | A new body version applies only when the parent is published again. The editor shows a banner. |
 | [0010](adr/0010-hosted-only-no-self-hosting.md) | Hosted demo only; no self-hosting; no backups; no demo mode | No second configuration surface to build and test. Losing the database resets the demo. |
+| [0011](adr/0011-host-on-an-always-free-vm.md) | The demo runs on an Oracle Cloud Always Free VM, not Railway's free plan | The engine is never idle, so a sleep-when-idle plan cannot host it. The author operates the host: updates, firewall, disk, manual deploys. |
 
 Notable decisions from the ticket record, which the ADRs do not cover:
 

@@ -87,3 +87,53 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose down -v
+
+  prod-stack:
+    # The hosted demo's stack (deploy/compose.prod.yml: Postgres, the app and Caddy) with
+    # DOMAIN=localhost, for which Caddy uses its own local CA. Checks HTTPS through Caddy, that the
+    # app and Postgres publish no ports, and the Postgres memory budget. Independent of the jobs
+    # above.
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE: docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write a throwaway env file
+        run: |
+          cp deploy/.env.prod.example deploy/.env.prod
+          sed -i '/^DOMAIN=$/d;/^POSTGRES_PASSWORD=$/d;/^AW_API_DB_PASSWORD=$/d;/^AW_ENGINE_DB_PASSWORD=$/d;/^SECRET_KEYS=$/d' deploy/.env.prod
+          {
+            echo "DOMAIN=localhost"
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+            echo "AW_API_DB_PASSWORD=$(openssl rand -hex 32)"
+            echo "AW_ENGINE_DB_PASSWORD=$(openssl rand -hex 32)"
+            echo "SECRET_KEYS=v1:$(openssl rand -base64 32)"
+          } >> deploy/.env.prod
+      - run: $COMPOSE up -d --build --wait
+      - name: Health over HTTPS through Caddy
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -fsSk https://localhost/api/v1/health; then break; fi
+            sleep 2
+          done
+          curl -fsSk https://localhost/api/v1/health | grep -q '"database":"ok"'
+          curl -fsSk https://localhost/ | grep -qi '<html'
+      - name: Only Caddy publishes ports
+        run: |
+          if curl -fsS --max-time 3 http://localhost:8000/api/v1/health; then
+            echo "the app port is published"; exit 1
+          fi
+          if (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null; then
+            echo "the Postgres port is published"; exit 1
+          fi
+      - name: Postgres runs with the memory budget
+        run: |
+          test "$($COMPOSE exec -T db psql -U aw -d autoworkflows -tAc 'SHOW max_connections')" = 20
+          test "$($COMPOSE exec -T db psql -U aw -d autoworkflows -tAc 'SHOW shared_buffers')" = 64MB
+          test "$($COMPOSE exec -T db psql -U aw -d autoworkflows -tAc 'SHOW work_mem')" = 2MB
+      - name: Logs
+        if: failure()
+        run: $COMPOSE logs
+      - name: Stop the stack
+        if: always()
+        run: $COMPOSE down -v

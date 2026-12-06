@@ -1,6 +1,7 @@
 """Resident-memory reporting and a watchdog that warns when RSS exceeds a budget.
 
-The production budget is tight (Railway free plan, about 500 MB for app plus Postgres), so the
+The production budget is tight (about 500 MB for app plus Postgres, set for Railway's free plan
+and kept on the VM, ADR-0011), so the
 app logs a WARNING when its own RSS crosses the configured threshold. RSS is read from
 /proc/self/status, so this only works on Linux; elsewhere it reports None and the watchdog ends.
 """

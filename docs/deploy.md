@@ -1,29 +1,112 @@
 # Deploying the hosted demo
 
-AutoWorkflows is deployed by its author on free tiers only. Railway is the primary target. Render web plus Aiven Postgres is the documented fallback. Both run the same image built from the repository's `Dockerfile`. Self-hosting is not supported (ADR-0010).
+AutoWorkflows is deployed by its author only. The hosted demo runs on one Oracle Cloud Always Free VM: the repository's image, Postgres 17 and Caddy for HTTPS, started from `deploy/compose.prod.yml` ([ADR-0011](adr/0011-host-on-an-always-free-vm.md)). Railway's Hobby plan is the documented paid alternative. Self-hosting is not supported (ADR-0010).
 
 The image runs `alembic upgrade head` and then uvicorn on `$PORT`, with `AW_ROLE=all`. The health endpoint is `GET /api/v1/health`. It returns 200 with `{"status":"ok","app":"ok","database":"ok"}` and 503 when the database is unreachable.
 
 ## Before you start
 
-- Pick two strong random passwords, one for `AW_API_DB_PASSWORD` and one for `AW_ENGINE_DB_PASSWORD`. For example, run `openssl rand -base64 32` twice. The defaults in `Settings` (`aw_api_dev`, `aw_engine_dev`) are for local development only. Never deploy with them.
-- Keep the passwords in the platform's variable store. Do not commit them.
-- Create the credential keyring: `SECRET_KEYS`, a comma-separated list of `vN:<base64>` entries, each key 32 random bytes. For example, `echo "v1:$(openssl rand -base64 32)"`. The first entry encrypts new credentials, and every entry decrypts. There is no default: the app refuses to start when it is unset. Never reuse the development key from `.env.example`, which is public. The app also refuses to start if the keys cannot decrypt its canary row, and it refuses to start if `SECRET_KEYS` is malformed.
-- To rotate a key, add the new key as the first entry and keep the old one after it, so existing credentials still decrypt. Losing every key that encrypted stored credentials makes them unreadable.
+- Every secret is generated on the server and kept there: three database passwords and the credential keyring. The defaults in `Settings` and `.env.example` (`aw_api_dev`, `aw_engine_dev`, the development `SECRET_KEYS`) are public and for local development only. Never deploy with them, and never commit a real one.
+- `SECRET_KEYS` is a comma-separated list of `vN:<base64>` entries, each key 32 random bytes. The first entry encrypts new credentials, and every entry decrypts. The app refuses to start when it is unset or malformed, and when the keys cannot decrypt its canary row.
+- To rotate a key, add the new key as the first entry and keep the old one after it (see "Rotating the encryption key"). Losing every key that encrypted stored credentials makes them unreadable.
+- `PUBLIC_BASE_URL` must be the public `https://` origin. Webhook URLs, Wait resume URLs, email links and the error workflow's `run_url` are built from it.
 
-## Railway (primary)
+## Oracle Cloud Always Free VM (primary)
 
-### 1. Create the project
+### 1. Create the VM (by hand, in the Oracle console)
+
+1. Sign up for Oracle Cloud. The sign-up asks for a card. Consider upgrading the account to Pay As You Go: Always Free resources stay free, and Oracle does not reclaim idle Always Free instances on such accounts (check the current terms).
+2. Create a compute instance: shape **VM.Standard.A1.Flex** (Ampere, Arm), 2 OCPUs and 12 GB of memory are well inside the free allowance; image **Ubuntu 24.04**. Add your SSH public key.
+3. In the instance's subnet, add ingress rules to its security list (or network security group) for TCP 80 and TCP 443 from `0.0.0.0/0`. Keep SSH (22) open only as wide as you need.
+4. Note the public IP. The host name can be `<ip-with-dashes>.sslip.io` (for 203.0.113.7: `203-0-113-7.sslip.io`), which resolves to the IP with no DNS setup. A domain of your own works the same: point an A record at the IP.
+
+### 2. Prepare the server (over SSH)
+
+Oracle's Ubuntu images ship an iptables rule set that rejects everything except SSH, in addition to the security list. Open 80 and 443 there too, and install Docker:
+
+```sh
+sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
+sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+sudo netfilter-persistent save
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker "$USER"   # log out and back in afterwards
+```
+
+Check the rule position with `sudo iptables -L INPUT --line-numbers`: the ACCEPT rules must come before the final REJECT.
+
+### 3. Configure
+
+```sh
+git clone https://github.com/faizanazam1/autoworkflows.git
+cd autoworkflows
+git checkout <the branch or tag to deploy>
+cp deploy/.env.prod.example deploy/.env.prod
+chmod 600 deploy/.env.prod
+```
+
+Fill in `deploy/.env.prod` (git-ignored). Generate the secrets on the server, for example by appending them directly so they are never printed:
+
+```sh
+sed -i '/^POSTGRES_PASSWORD=$/d;/^AW_API_DB_PASSWORD=$/d;/^AW_ENGINE_DB_PASSWORD=$/d;/^SECRET_KEYS=$/d' deploy/.env.prod
+{
+  echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+  echo "AW_API_DB_PASSWORD=$(openssl rand -hex 32)"
+  echo "AW_ENGINE_DB_PASSWORD=$(openssl rand -hex 32)"
+  echo "SECRET_KEYS=v1:$(openssl rand -base64 32)"
+} >> deploy/.env.prod
+```
+
+Then set `DOMAIN` (the host name, without `https://`). Optional: `BREVO_API_KEY` and a Brevo-verified `EMAIL_FROM_ADDRESS` to send email (without a key, email is written to the log), and the `OTEL_*` variables (see "Observability"). Hex passwords need no escaping in the database URL.
+
+### 4. Start
+
+```sh
+docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod up -d --build
+docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod logs -f app
+```
+
+The first start builds the image (a few minutes on the Arm VM), runs the migrations (`Running upgrade` lines) and then logs `Application startup complete`. Caddy obtains the certificate on the first request to the domain.
+
+Only Caddy publishes ports (80 and 443). The app is not reachable directly, which matters because it trusts `X-Forwarded-For` from any peer. Postgres is reachable only from the app. The memory budget (`max_connections=20`, `shared_buffers=64MB`, `work_mem=2MB`) is set on Postgres's command line in the compose file, so no `ALTER SYSTEM` step is needed.
+
+### 5. Verify
+
+```sh
+curl -s https://<DOMAIN>/api/v1/health
+# {"status":"ok","app":"ok","database":"ok"}
+```
+
+Open `https://<DOMAIN>/` and choose "Try the demo". From a machine with the repository, the smoke test runs against the live site:
+
+```sh
+cd frontend && SMOKE_BASE_URL=https://<DOMAIN> npm run e2e
+```
+
+### 6. Update and operate
+
+- **Deploy a new version:** `git pull` (or check out the new ref), then the `up -d --build` command from step 4. The app stops with a 40 s grace period (`stop_grace_period`), longer than `SHUTDOWN_GRACE_S` (25 s), so running Steps finish or are recovered through their leases.
+- **Logs:** `docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod logs app` (JSON lines).
+- **Restart after a reboot:** every service has `restart: unless-stopped`, and Docker starts on boot.
+- **OS updates:** `sudo apt update && sudo apt upgrade`, then reboot when the kernel changes.
+- **Disk:** the database lives in the `autoworkflows_pgdata` volume. The space guard watches the database size; `docker system df` shows the host side. Remove old images with `docker image prune`.
+
+## Railway (paid alternative)
+
+Railway's free plan cannot host the engine: its workers are never idle, so they never sleep and exceed its monthly credit (ADR-0011). The Hobby plan (about $5 a month) runs it unchanged. `railway.json` selects the Dockerfile builder, the health check at `/api/v1/health` and the `ON_FAILURE` restart policy.
+
+Set `PUBLIC_BASE_URL` to the service's `https://<app>.up.railway.app` origin as well as the variables below. Railway's stop timeout must be longer than `SHUTDOWN_GRACE_S` (25 s).
+
+#### 1. Create the project
 
 1. In Railway, choose **New Project → Deploy from GitHub repo** and select this repository. Railway reads `railway.json`, which selects the Dockerfile builder, the health check at `/api/v1/health` and the `ON_FAILURE` restart policy.
 2. Do not deploy yet. Add the database first (step 2).
 
-### 2. Add Postgres
+#### 2. Add Postgres
 
 1. In the same project, choose **New → Database → Add PostgreSQL**. Use Postgres 17 if the template offers a version choice.
 2. Open the Postgres service's **Variables** tab and copy `DATABASE_URL`. It starts with `postgresql://`.
 
-### 3. Set the app's variables
+#### 3. Set the app's variables
 
 Open the app service's **Variables** tab and set:
 
@@ -43,7 +126,7 @@ Email: set `BREVO_API_KEY` to send through Brevo's HTTPS API (Railway blocks SMT
 
 `DATABASE_URL` belongs to the migration owner (the Railway `postgres` superuser). The app connects as the `aw_api` and `aw_engine` roles, which migration 0002 creates with the passwords above. The migration needs superuser rights because it creates roles with `BYPASSRLS`.
 
-### 4. Tune Postgres
+#### 4. Tune Postgres
 
 The production budget is `max_connections=20`, `shared_buffers=64MB` and `work_mem=2MB`. Local compose already uses these values through its `command:` line. On Railway, set them in the database itself. Connect with `psql` (use the Railway Postgres connection info, or the Railway **Connect** tab) and run:
 
@@ -63,7 +146,7 @@ SHOW work_mem;         -- 2MB
 
 If `ALTER SYSTEM` is refused, stop and check the Railway Postgres image and your role before continuing. The app will still start, but it will not match the memory budget.
 
-### 5. Deploy and verify
+#### 5. Deploy and verify
 
 1. Trigger a deploy of the app service (it may already be building from step 1). The first start runs the migrations, so watch the deploy logs for `Running upgrade` lines and then `Application startup complete`.
 2. Under **Settings → Networking**, generate a public domain, `<app>.up.railway.app`.
@@ -90,7 +173,7 @@ No metric or span carries a Workspace or Workflow label. The metric names and la
 
 ### Production: Grafana Cloud Free
 
-Set these on the app service, next to the variables above. Copy the endpoint and instance id from the Grafana Cloud OTLP connection page. The token needs the metrics and traces write scopes.
+Set these in `deploy/.env.prod` on the VM (or as Railway service variables). Copy the endpoint and instance id from the Grafana Cloud OTLP connection page. The token needs the metrics and traces write scopes.
 
 | Variable | Value |
 |---|---|
@@ -115,49 +198,16 @@ Metrics reach Prometheus after the first export interval, which is 15 s in compo
 
 ## Measuring memory
 
-Measure on the free host, with the app idle and then under load, and record the results in `docs/design.md`, section 9 (Measured limits).
+Record idle and loaded memory in `docs/design.md`, section 9 (Measured limits).
 
-**App RSS, Railway.** The watchdog logs a WARNING when the process RSS exceeds `RSS_WARN_MB`, checked every `RSS_CHECK_INTERVAL_S`. It logs nothing below the threshold. To read RSS values below 250 MB, set `RSS_WARN_MB=1` for the measurement, watch the deploy logs for `RSS <n> MB exceeds the 1.0 MB warning threshold` lines (one every 30 s), record the values, and then set `RSS_WARN_MB` back to `250`.
+**App RSS.** The watchdog logs a WARNING when the process RSS exceeds `RSS_WARN_MB`, checked every `RSS_CHECK_INTERVAL_S` (30 s). To read values below 250 MB, set `RSS_WARN_MB=1` in `deploy/.env.prod`, recreate the app (`up -d`), and read the `RSS <n> MB exceeds the 1.0 MB warning threshold` lines in the app's logs. Set it back to `250` afterwards.
 
-- Idle: let the service run with no requests for 10 minutes (the free plan may sleep without outbound traffic, so keep it awake for the measurement) and record the RSS.
-- Loaded: run a steady load for 2 minutes against `/api/v1/health` and the SPA index, for example `seq 3000 | xargs -P 20 -I{} curl -s -o /dev/null https://<app>.up.railway.app/api/v1/health`. Record the RSS at the end.
+- Idle: no requests for 10 minutes, then record the RSS.
+- Loaded: run a steady load for 2 minutes, for example `seq 3000 | xargs -P 20 -I{} curl -s -o /dev/null https://<DOMAIN>/api/v1/health`, and record the RSS at the end.
 
-**Container memory, Railway.** The app service's **Metrics** tab and the Postgres service's **Metrics** tab show memory per service. Record idle and loaded values for both. These are container numbers, so they are not directly comparable with the process RSS in the logs.
+**Container memory.** On the VM, `docker stats --no-stream` shows the memory of the app, Postgres and Caddy containers. Record idle and loaded values for each. These are container numbers, so they are not directly comparable with the process RSS.
 
-**Local, with Docker.** `docker compose up --build`, then:
-
-```sh
-docker stats --no-stream   # app and db container memory
-```
-
-For the process RSS of a locally run app, read `VmRSS` from `/proc/<pid>/status` for the Python uvicorn process (not the `uv` wrapper).
-
-Local numbers come from a developer machine, so they show the trend, not the Railway figure.
-
-## Fallback: Render web plus Aiven Postgres
-
-Use this if Railway's free plan is no longer viable. It runs the same image.
-
-### Aiven Postgres
-
-1. Create a free-plan PostgreSQL service on Aiven. Check the current free-tier terms and limits at deploy time, because they change.
-2. Copy the service URI. It looks like `postgres://avnadmin:<pw>@<host>:<port>/defaultdb?sslmode=require`.
-3. Convert it for the app:
-   - scheme: `postgresql://` becomes `postgresql+asyncpg://`
-   - SSL: Aiven requires SSL. Replace `sslmode=require` with `ssl=require` (asyncpg reads `ssl`, not `sslmode`).
-   - Result: `postgresql+asyncpg://avnadmin:<pw>@<host>:<port>/defaultdb?ssl=require`
-4. Apply the Postgres tuning. Try the `ALTER SYSTEM` statements from the Railway section first. If Aiven refuses them, set `max_connections`, `shared_buffers` and `work_mem` in the service's **Advanced configuration** in the Aiven console. Then verify with `SHOW` as above.
-
-**Must verify before relying on this fallback:** migration 0002 runs `CREATE ROLE` and `ALTER ROLE ... BYPASSRLS`. Setting `BYPASSRLS` needs superuser rights. Aiven's `avnadmin` is not a true superuser. Before deploying, run the migration against an Aiven database and confirm it succeeds. If it fails, the fallback cannot create the `aw_api` and `aw_engine` roles, and it needs a different approach. Do not assume it works.
-
-### Render web service
-
-1. Create a **New → Web Service** from this repository, with **Runtime: Docker** and the repository's `Dockerfile`.
-2. Set the health check path to `/api/v1/health`.
-3. Set the environment variables: `DATABASE_URL` (the Aiven URL from above), `AW_ROLE=all`, `AW_API_DB_PASSWORD`, `AW_ENGINE_DB_PASSWORD`. Render sets `PORT`, which the image reads.
-4. Deploy, then check `https://<service>.onrender.com/api/v1/health` as in step 5 of the Railway section.
-
-Render's free web service has a small RAM allowance and spins down when idle. Check the current limits and re-measure with the steps above, because the memory budget was set against Railway.
+**Locally,** `docker compose up --build`, then `docker stats --no-stream`. For a locally run app, read `VmRSS` from `/proc/<pid>/status` for the Python uvicorn process (not the `uv` wrapper). Local numbers come from a developer machine, so they show the trend, not the VM figure.
 
 ## Rotating the encryption key
 
@@ -179,5 +229,6 @@ A process that still runs the old keyring after step 2 can write a row under the
 
 ## Known limits
 
-- No backups. Losing the database resets the demo (see ADR-0010).
+- No backups. Losing the database (the VM's boot disk) resets the demo (see ADR-0010).
 - The app runs migrations on every start (`alembic upgrade head`), so a failing migration stops the container from starting.
+- One VM: a reboot or an Oracle maintenance event takes the demo down until Docker restarts it. Runs in progress are recovered through their leases when the worker comes back.

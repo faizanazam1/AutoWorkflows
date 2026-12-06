@@ -1,0 +1,72 @@
+# The hosted demo: Postgres, the app and Caddy (HTTPS) on one VM (docs/deploy.md, ADR-0011).
+# Run from the repository root:
+#   docker compose -f deploy/compose.prod.yml --env-file deploy/.env.prod up -d --build
+# Only Caddy publishes ports. The app trusts X-Forwarded-For from any peer (Dockerfile), so it must
+# be reachable only through Caddy; Postgres is reachable only from the app.
+name: autoworkflows
+
+services:
+  db:
+    image: postgres:17
+    # The same memory budget as local compose: the demo stays small on a shared VM.
+    command: ["postgres", "-c", "max_connections=20", "-c", "shared_buffers=64MB", "-c", "work_mem=2MB"]
+    environment:
+      POSTGRES_USER: aw
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.prod}
+      POSTGRES_DB: autoworkflows
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aw -d autoworkflows"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  app:
+    build: ..
+    environment:
+      AW_ROLE: all
+      DATABASE_URL: postgresql+asyncpg://aw:${POSTGRES_PASSWORD}@db:5432/autoworkflows
+      AW_API_DB_PASSWORD: ${AW_API_DB_PASSWORD:?set AW_API_DB_PASSWORD in deploy/.env.prod}
+      AW_ENGINE_DB_PASSWORD: ${AW_ENGINE_DB_PASSWORD:?set AW_ENGINE_DB_PASSWORD in deploy/.env.prod}
+      SECRET_KEYS: ${SECRET_KEYS:?set SECRET_KEYS in deploy/.env.prod}
+      PUBLIC_BASE_URL: https://${DOMAIN:?set DOMAIN in deploy/.env.prod}
+      SPA_DIST_DIR: frontend/dist
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PORT: "8000"
+      RSS_WARN_MB: ${RSS_WARN_MB:-250}
+      SHUTDOWN_GRACE_S: "25"
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      EMAIL_FROM_ADDRESS: ${EMAIL_FROM_ADDRESS:-noreply@example.com}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: autoworkflows
+    # Longer than SHUTDOWN_GRACE_S, so running Steps can finish on a redeploy.
+    stop_grace_period: 40s
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - app
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
