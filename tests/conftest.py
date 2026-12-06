@@ -29,7 +29,8 @@ from tests.harness.database import (
     mark_template,
 )
 from tests.harness.email import RecordingEmailSender
-from tests.harness.nodes import ScriptedNode
+from tests.harness.engine import EngineHarness
+from tests.harness.nodes import EchoNode, ScriptedNode
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -102,7 +103,14 @@ def node_registry() -> NodeRegistry:
     never used in tests."""
     registry = NodeRegistry()
     registry.register(ScriptedNode)
+    registry.register(EchoNode)
     return registry
+
+
+@pytest.fixture
+def engine_harness(db: TestDatabase, node_registry: NodeRegistry) -> EngineHarness:
+    """Drains the queue in-process with the same claim, execute and complete code as the worker."""
+    return EngineHarness(db, node_registry)
 
 
 @pytest.fixture

@@ -5,9 +5,12 @@ reads the session cookie (ticket 06). Ticket 09 adds API keys. Tests that need a
 caller can use `app.dependency_overrides[get_request_context]`.
 """
 
+import hmac
+import re
+import secrets
 import uuid
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from fastapi import Depends, Request, Response
 from sqlalchemy import select, text, update
@@ -16,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.api.problems import ProblemError
 from autoworkflows.infra.auth import hash_token, new_raw_token
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import memberships, sessions
+from autoworkflows.infra.schema import api_keys, memberships, sessions, workspaces
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
 
 Role = Literal["owner", "editor", "viewer"]
@@ -77,7 +80,95 @@ async def issue_session(conn: AsyncConnection, user_id: uuid.UUID, workspace_id:
     return raw
 
 
+_API_KEY_HEX = re.compile(r"[0-9a-f]{8}")
+AUTH_PATH_PREFIX = "/api/v1/auth/"
+
+
+def new_api_key() -> tuple[str, str]:
+    """Return (full key, prefix). The full key is shown once. Only its sha256 is stored."""
+    prefix = secrets.token_hex(4)  # 8 lowercase hex characters, matching _API_KEY_HEX
+    return f"aw_live_{prefix}_{secrets.token_urlsafe(32)}", prefix
+
+
+def parse_api_key(raw: str) -> tuple[str, str] | None:
+    """Split `aw_live_<prefix>_<secret>` into (prefix, secret). None if malformed.
+
+    The secret is URL-safe base64, so it may contain `_` and `-`. Split at most three times.
+    """
+    parts = raw.split("_", 3)
+    if len(parts) != 4 or parts[0] != "aw" or parts[1] != "live":
+        return None
+    prefix, secret = parts[2], parts[3]
+    if _API_KEY_HEX.fullmatch(prefix) is None or not secret:
+        return None
+    return prefix, secret
+
+
+def _bearer_token(request: Request) -> str | None:
+    """The raw Bearer value if an Authorization header is present, else None."""
+    header = request.headers.get("authorization")
+    if header is None:
+        return None
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return ""
+    return token.strip()
+
+
+async def _authenticate_api_key(request: Request, token: str) -> RequestContext:
+    """Authenticate an API key. Every failure gives the same 401, so callers learn nothing."""
+    unauthenticated = ProblemError(401, "unauthenticated", "Authentication required")
+    if request.url.path.startswith(AUTH_PATH_PREFIX):
+        # API keys are for the REST API only. Login, sessions and account routes refuse them.
+        raise unauthenticated
+    parsed = parse_api_key(token)
+    if parsed is None:
+        raise unauthenticated
+    prefix, _ = parsed
+    engine = request.app.state.engine
+
+    # The prefix is the only Workspace-free handle, so it goes through the api_key_lookup policy.
+    async with global_transaction(engine) as conn:
+        await conn.execute(
+            text("SELECT set_config('app.api_key_prefix', :prefix, true)"), {"prefix": prefix}
+        )
+        row = (
+            await conn.execute(
+                select(
+                    api_keys.c.id,
+                    api_keys.c.workspace_id,
+                    api_keys.c.role,
+                    api_keys.c.secret_hash,
+                    api_keys.c.revoked_at,
+                ).where(api_keys.c.prefix == prefix)
+            )
+        ).one_or_none()
+    if row is None or row.revoked_at is not None:
+        raise unauthenticated
+    if not hmac.compare_digest(row.secret_hash, hash_token(token)):
+        raise unauthenticated
+
+    async with tenant_transaction(engine, row.workspace_id) as conn:
+        await conn.execute(
+            update(api_keys).where(api_keys.c.id == row.id).values(last_used_at=_APP_NOW)
+        )
+    return RequestContext(
+        workspace_id=row.workspace_id,
+        role=cast(Role, row.role),
+        user_id=None,
+        api_key_id=row.id,
+    )
+
+
 async def get_request_context(request: Request, response: Response) -> RequestContext:
+    # An Authorization header means an API key attempt. Cookies are ignored then, so a key
+    # request never carries a session.
+    if request.headers.get("authorization") is not None:
+        token = _bearer_token(request)
+        if not token:
+            raise ProblemError(401, "unauthenticated", "Authentication required")
+        return await _authenticate_api_key(request, token)
+
     raw = request.cookies.get(SESSION_COOKIE)
     if not raw:
         raise ProblemError(401, "unauthenticated", "Authentication required")
@@ -107,6 +198,13 @@ async def get_request_context(request: Request, response: Response) -> RequestCo
                 )
             )
         ).scalar_one_or_none()
+        if role is not None:
+            # A Guest Workspace expires 24 h after its last activity (spec "Data limits").
+            await conn.execute(
+                update(workspaces)
+                .where(workspaces.c.id == workspace_id, workspaces.c.kind == "guest")
+                .values(last_activity_at=_APP_NOW)
+            )
     if role is None:
         # The membership was removed after the session was made.
         raise ProblemError(401, "unauthenticated", "Authentication required")

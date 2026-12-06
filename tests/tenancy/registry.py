@@ -4,14 +4,27 @@ Every new tenant table must add a factory here. The catalog guard fails the buil
 Factories run on the owner connection (which bypasses RLS) so they can set up any Workspace.
 """
 
+import hashlib
+import secrets
 import uuid
 from collections.abc import Awaitable, Callable
 
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import audit_log, memberships, users, workflows, workspaces
+from autoworkflows.infra.schema import (
+    api_keys,
+    audit_log,
+    memberships,
+    runs,
+    step_attempts,
+    step_runs,
+    users,
+    workflow_versions,
+    workflows,
+    workspaces,
+)
 
 # Tables in schema public that are deliberately not tenant tables, each with its reason.
 TENANT_TABLE_ALLOWLIST: dict[str, str] = {
@@ -20,6 +33,7 @@ TENANT_TABLE_ALLOWLIST: dict[str, str] = {
     "workspaces": "tenant root: its RLS policy is on id, checked by a dedicated test",
     "sessions": "global login sessions: a token hash and the Workspace the session acts in",
     "email_tokens": "global single-use email links: hold only a token hash, no tenant data",
+    "login_attempts": "global failed-login log for throttling: IP and email, no tenant data",
 }
 
 RowFactory = Callable[[AsyncConnection, uuid.UUID], Awaitable[None]]
@@ -72,8 +86,129 @@ async def _workflow_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
     )
 
 
+async def _api_key_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    await conn.execute(
+        insert(api_keys).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            name="Test key",
+            prefix=secrets.token_hex(4),
+            secret_hash=hashlib.sha256(secrets.token_bytes(32)).digest(),
+            role="viewer",
+        )
+    )
+
+
+async def _workflow_version_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await ensure_workspace(conn, workspace_id)
+    workflow_id = new_id()
+    draft = {"schema_version": 1, "nodes": [], "edges": []}
+    await conn.execute(
+        insert(workflows).values(
+            id=workflow_id,
+            workspace_id=workspace_id,
+            name="Versioned test workflow",
+            draft=draft,
+        )
+    )
+    await conn.execute(
+        insert(workflow_versions).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+            version_no=1,
+            kind="published",
+            graph=draft,
+            content_hash=hashlib.sha256(b"test").hexdigest(),
+        )
+    )
+
+
+async def _run_chain(conn: AsyncConnection, workspace_id: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+    """A Workflow, a Version, a Run and one Step under Workspace `workspace_id`.
+
+    Returns (run_id, step_id). Used by the factories of the three engine tables.
+    """
+    await ensure_workspace(conn, workspace_id)
+    workflow_id, version_id, run_id, step_id = new_id(), new_id(), new_id(), new_id()
+    draft = {"schema_version": 1, "nodes": [], "edges": []}
+    await conn.execute(
+        insert(workflows).values(
+            id=workflow_id,
+            workspace_id=workspace_id,
+            name="Engine test workflow",
+            draft=draft,
+        )
+    )
+    await conn.execute(
+        insert(workflow_versions).values(
+            id=version_id,
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+            version_no=1,
+            kind="published",
+            graph=draft,
+            content_hash=hashlib.sha256(b"engine").hexdigest(),
+        )
+    )
+    await conn.execute(
+        insert(runs).values(
+            id=run_id,
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+            workflow_version_id=version_id,
+            status="succeeded",
+            trigger_kind="manual",
+            trigger_payload={},
+            lineage_id=run_id,
+            deadline_at=text("app_now() + interval '1 day'"),
+        )
+    )
+    await conn.execute(
+        insert(step_runs).values(
+            id=step_id,
+            workspace_id=workspace_id,
+            run_id=run_id,
+            node_key="start",
+            node_type="test.scripted",
+            type_version=1,
+            status="succeeded",
+            pending_deps=0,
+        )
+    )
+    return run_id, step_id
+
+
+async def _run_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await _run_chain(conn, workspace_id)
+
+
+async def _step_run_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    await _run_chain(conn, workspace_id)
+
+
+async def _step_attempt_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    run_id, step_id = await _run_chain(conn, workspace_id)
+    await conn.execute(
+        insert(step_attempts).values(
+            id=new_id(),
+            workspace_id=workspace_id,
+            step_id=step_id,
+            run_id=run_id,
+            attempt_no=1,
+            outcome="succeeded",
+        )
+    )
+
+
 TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "memberships": _membership_row,
     "audit_log": _audit_log_row,
     "workflows": _workflow_row,
+    "api_keys": _api_key_row,
+    "workflow_versions": _workflow_version_row,
+    "runs": _run_row,
+    "step_runs": _step_run_row,
+    "step_attempts": _step_attempt_row,
 }

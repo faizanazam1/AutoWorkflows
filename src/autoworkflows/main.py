@@ -12,22 +12,36 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from autoworkflows.api.app import create_app
+from autoworkflows.engine.worker import Worker
 from autoworkflows.infra.db import build_engine
+from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.memory import rss_watchdog
 from autoworkflows.infra.settings import get_settings
-
-
-async def start_background_loops() -> None:
-    # PLACEHOLDER: the worker and scheduler loops (spec: Architecture and process model)
-    # will start here as background tasks in the same event loop. No-op for now.
-    return None
-
+from autoworkflows.nodes.registry import default_registry
 
 settings = get_settings()
-# Request path: role aw_api, RLS enforced. The engine loops will use settings.engine_database_url
-# (role aw_engine, BYPASSRLS) for the queue and scheduler module only.
+# Request path: role aw_api, RLS enforced. The worker below uses settings.engine_database_url
+# (role aw_engine, BYPASSRLS), and only the engine package uses that role.
 engine = build_engine(settings.api_database_url)
 memory_log = logging.getLogger("autoworkflows.memory")
+logger = logging.getLogger("autoworkflows")
+
+
+async def _run_worker(stop: asyncio.Event) -> None:
+    worker_engine = build_engine(settings.engine_database_url)
+    try:
+        worker = Worker(worker_engine, default_registry, worker_id=f"worker-{new_id()}")
+        await worker.run_forever(stop)
+    finally:
+        await worker_engine.dispose()
+
+
+async def start_background_loops(stop: asyncio.Event) -> list[asyncio.Task[None]]:
+    """Start the engine loops in this event loop. Each runs until `stop` is set.
+
+    The scheduler loop joins here in a later ticket.
+    """
+    return [asyncio.create_task(_run_worker(stop), name="engine-worker")]
 
 
 @asynccontextmanager
@@ -40,11 +54,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         ),
         name="rss-watchdog",
     )
+    stop = asyncio.Event()
+    loops: list[asyncio.Task[None]] = []
     try:
         if settings.aw_role in ("all", "worker"):
-            await start_background_loops()
+            loops = await start_background_loops(stop)
         yield
     finally:
+        stop.set()
+        for result in await asyncio.gather(*loops, return_exceptions=True):
+            if isinstance(result, BaseException):
+                logger.error("background loop stopped with an error", exc_info=result)
         watchdog.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watchdog

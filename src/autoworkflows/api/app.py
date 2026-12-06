@@ -1,20 +1,24 @@
 """Application factory for the HTTP API and the SPA."""
 
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.api.csrf import CsrfHeaderMiddleware
 from autoworkflows.api.problems import install_problem_handlers
+from autoworkflows.api.routes.api_keys import router as api_keys_router
 from autoworkflows.api.routes.audit import router as audit_router
 from autoworkflows.api.routes.auth import router as auth_router
 from autoworkflows.api.routes.health import router as health_router
+from autoworkflows.api.routes.runs import router as runs_router
+from autoworkflows.api.routes.workflow_versions import router as workflow_versions_router
 from autoworkflows.api.routes.workflows import router as workflows_router
 from autoworkflows.api.routes.workspace import router as workspace_router
 from autoworkflows.api.spa import install_spa
 from autoworkflows.infra.email import ConsoleEmailSender, EmailSender
+from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.settings import Settings
 from autoworkflows.nodes.registry import NodeRegistry, default_registry
 
@@ -27,12 +31,31 @@ def create_app(
     lifespan: Lifespan | None = None,
     email_sender: EmailSender | None = None,
     node_registry: NodeRegistry | None = None,
+    expressions: Expressions | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="AutoWorkflows", lifespan=lifespan)
+    # An Expressions pool passed in is the caller's to close. One created here is closed on
+    # shutdown.
+    owns_expressions = expressions is None
+    pool: Expressions = expressions if expressions is not None else Expressions()
+
+    @asynccontextmanager
+    async def run_lifespan(app: FastAPI) -> AsyncIterator[None]:
+        try:
+            if lifespan is None:
+                yield
+            else:
+                async with lifespan(app):
+                    yield
+        finally:
+            if owns_expressions:
+                pool.close()
+
+    app = FastAPI(title="AutoWorkflows", lifespan=run_lifespan)
     app.state.engine = engine
     app.state.settings = settings
     app.state.email_sender = email_sender or ConsoleEmailSender()
     app.state.node_registry = node_registry if node_registry is not None else default_registry
+    app.state.expressions = pool
     install_problem_handlers(app)
     app.add_middleware(CsrfHeaderMiddleware)
     app.include_router(health_router, prefix="/api/v1")
@@ -40,6 +63,9 @@ def create_app(
     app.include_router(workspace_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
     app.include_router(workflows_router, prefix="/api/v1")
+    app.include_router(workflow_versions_router, prefix="/api/v1")
+    app.include_router(api_keys_router, prefix="/api/v1")
+    app.include_router(runs_router, prefix="/api/v1")
     # Registered last: its catch-all GET must not shadow the API routes above.
     install_spa(app, settings.spa_dist_dir)
     return app

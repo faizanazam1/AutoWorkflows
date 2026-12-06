@@ -33,7 +33,7 @@ default_registry = NodeRegistry()
 
 
 class _NodeTypeInfo:
-    """Domain view of one registered Node type: its ports and config validation."""
+    """Domain view of one registered Node type: ports, expression fields, config validation."""
 
     def __init__(self, node_cls: type[NodeType]) -> None:
         self._node_cls = node_cls
@@ -41,6 +41,10 @@ class _NodeTypeInfo:
     @property
     def ports(self) -> tuple[str, ...]:
         return self._node_cls.ports
+
+    @property
+    def expression_fields(self) -> tuple[str, ...]:
+        return self._node_cls.expression_fields
 
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
         try:

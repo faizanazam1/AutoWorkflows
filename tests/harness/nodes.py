@@ -1,19 +1,27 @@
 """Test-only Node types. Registered in a fresh registry by the `node_registry` fixture.
 
-ScriptedNode is a placeholder for the API tests: it validates like a real Node type, so
-save-time validation can be exercised. Execution arrives with ticket 13, which extends this.
+ScriptedNode completes or fails on the outcome its config names, so a test chooses what each
+Step does. EchoNode completes with what it was given, so a test can read the data flow.
 """
 
 from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel
 
-from autoworkflows.nodes.sdk import NodeType, StepContext
+from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, NodeType, StepContext
 
 
 class ScriptedConfig(BaseModel):
     outcome: Literal["succeed", "fail"] = "succeed"
     output: Any = None
+    # The port a successful Step emits.
+    port: str = "main"
+    # The error_class a failing Step reports.
+    error_class: str = "scripted_failure"
+    # Free-form: template tests put `{{ }}` strings here.
+    params: dict[str, Any] = {}
+    # A raw JSONata Expression, listed in ScriptedNode.expression_fields.
+    expression: str | None = None
 
 
 class ScriptedNode(NodeType):
@@ -22,7 +30,26 @@ class ScriptedNode(NodeType):
     # No annotation here: inside a class body the name `type` above shadows the builtin.
     Config = ScriptedConfig
     ports: ClassVar[tuple[str, ...]] = ("main", "alt")
+    expression_fields: ClassVar[tuple[str, ...]] = ("/expression",)
 
-    async def execute(self, ctx: StepContext, config: Any) -> Any:
-        # TODO(ticket 13): execution. Not needed by the validation API tests.
-        raise NotImplementedError
+    async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
+        assert isinstance(config, ScriptedConfig)
+        if config.outcome == "fail":
+            return Fail(config.error_class, "scripted failure")
+        return Complete(output=config.output, port=config.port)
+
+
+class EchoConfig(BaseModel):
+    pass
+
+
+class EchoNode(NodeType):
+    """Completes with the trigger payload and every Step's output so far, for data-flow tests."""
+
+    type: ClassVar[str] = "test.echo"
+    version: ClassVar[int] = 1
+    Config = EchoConfig
+    ports: ClassVar[tuple[str, ...]] = ("main",)
+
+    async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
+        return Complete(output={"trigger": ctx.trigger, "steps": dict(ctx.steps)})

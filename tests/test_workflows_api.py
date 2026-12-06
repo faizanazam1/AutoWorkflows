@@ -405,3 +405,85 @@ async def test_patch_rejects_out_of_range_settings(
     ):
         response = await client.patch(f"{API}/{created['id']}", json=body)
         assert response.status_code == 422, body
+
+
+# ---- expressions and templates (rule 7) ------------------------------------------------
+
+
+def _fan_out(b_config: dict[str, Any]) -> dict[str, Any]:
+    """a -> b and a -> c. b is configured by b_config; c is b's sibling."""
+    return _draft(
+        [_node("a"), _node("b", config=b_config), _node("c")],
+        [_edge("e1", "a", "main", "b"), _edge("e2", "a", "main", "c")],
+    )
+
+
+async def test_template_referencing_a_sibling_is_rejected_at_the_field(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    draft = _fan_out({"outcome": "succeed", "params": {"msg": "hi {{ steps.c.output }}"}})
+
+    response = await client.post(API, json={"name": "Sibling", "draft": draft})
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "graph_invalid"
+    [error] = response.json()["errors"]
+    assert error["code"] == "template_non_ancestor"
+    assert error["path"] == "/nodes/1/config/params/msg"
+    assert error["node_key"] == "b"
+
+
+async def test_template_referencing_an_ancestor_saves(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    draft = _fan_out({"outcome": "succeed", "params": {"msg": "{{ steps.a.output }}"}})
+
+    created = await _create(client, name="Ancestor", draft=draft)
+
+    assert created["draft"] == draft
+
+
+async def test_template_syntax_error_is_rejected_at_the_field(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    draft = _fan_out({"outcome": "succeed", "params": {"msg": "oops {{ steps.a.output"}})
+
+    response = await client.post(API, json={"name": "Unclosed", "draft": draft})
+
+    assert response.status_code == 422
+    assert _error_codes(response.json()) == ["template_syntax"]
+    assert response.json()["errors"][0]["path"] == "/nodes/1/config/params/msg"
+
+
+async def test_expression_field_syntax_error_is_rejected_at_the_field(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    draft = _draft([_node("a", config={"outcome": "succeed", "expression": "steps.a +"})])
+
+    response = await client.post(API, json={"name": "Expr", "draft": draft})
+
+    assert response.status_code == 422
+    assert _error_codes(response.json()) == ["expression_syntax"]
+    assert response.json()["errors"][0]["path"] == "/nodes/0/config/expression"
+
+
+async def test_regex_re2_cannot_compile_is_unsupported_feature(
+    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
+) -> None:
+    ws = await workspace_factory.create()
+    client = await as_workspace(ws.id, "editor")
+    expr = "$match(trigger.text, /(a)\\1/)"
+    draft = _draft([_node("a", config={"outcome": "succeed", "expression": expr})])
+
+    response = await client.post(API, json={"name": "Regex", "draft": draft})
+
+    assert response.status_code == 422
+    assert _error_codes(response.json()) == ["unsupported_feature"]

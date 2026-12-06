@@ -1,12 +1,14 @@
 """Pure tests for graph validation. No database, no app, no fixtures."""
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
 
 from autoworkflows.domain.graph import Graph
+from autoworkflows.domain.templates import ExpressionSyntaxError
 from autoworkflows.domain.validation import GraphError, NodeTypeInfo, validate_graph
 
 
@@ -17,6 +19,7 @@ class _EchoConfig(BaseModel):
 @dataclass(frozen=True)
 class _EchoInfo:
     ports: tuple[str, ...] = ("main", "alt")
+    expression_fields: tuple[str, ...] = ()
 
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
         try:
@@ -26,12 +29,22 @@ class _EchoInfo:
         return []
 
 
+@dataclass(frozen=True)
+class _ExprInfo(_EchoInfo):
+    """Like echo, but its /expr field holds a raw expression."""
+
+    expression_fields: tuple[str, ...] = ("/expr",)
+
+
 class _Catalog:
-    """Knows one type, echo version 1, with ports main and alt and config {n: int}."""
+    """Knows echo version 1 (ports main and alt, config {n: int}) and exprecho version 1,
+    which has the same config plus a raw expression field /expr."""
 
     def lookup(self, type: str, version: int) -> NodeTypeInfo | None:
         if (type, version) == ("echo", 1):
             return _EchoInfo()
+        if (type, version) == ("exprecho", 1):
+            return _ExprInfo()
         return None
 
 
@@ -390,3 +403,182 @@ def test_several_different_errors_are_all_returned_together() -> None:
     by_edge = {e.edge_id for e in errors if e.edge_id is not None}
     assert {"e1", "e2", "e3"} <= by_edge
     assert any(e.path == "/nodes/4/config/n" and e.node_key == "d" for e in errors)
+
+
+# ---- rule 7: templates and references (with a fake analyzer) ----------------------------
+
+
+class _FakeAnalyzer:
+    """Finds dotted `steps.x...` and `trigger...` references with a regex. Any expression
+    containing BAD does not parse."""
+
+    def references(self, expr: str) -> set[tuple[str, ...]]:
+        if "BAD" in expr:
+            raise ExpressionSyntaxError("Unexpected token")
+        return {
+            tuple(match.split("."))
+            for match in re.findall(r"\b(?:steps|trigger)\b(?:\.[a-z0-9_]+)*", expr)
+        }
+
+
+def _validate_rule7(raw: object) -> tuple[Graph | None, list[GraphError]]:
+    return validate_graph(raw, CATALOG, raw_size_bytes=_size(raw), analyzer=_FakeAnalyzer())
+
+
+def _templated(key: str, config: dict[str, Any], type: str = "echo") -> dict[str, Any]:
+    return {"key": key, "type": type, "type_version": 1, "config": config}
+
+
+def _chain_with(reference_config: dict[str, Any]) -> dict[str, Any]:
+    """a -> b, a -> c; b holds the config under test, c is a sibling of b."""
+    return _graph(
+        [_node("a"), _templated("b", {"n": 1, **reference_config}), _node("c")],
+        [_edge("e1", "a", "main", "b"), _edge("e2", "a", "main", "c")],
+    )
+
+
+def test_reference_to_an_ancestor_is_valid() -> None:
+    graph, errors = _validate_rule7(_chain_with({"params": {"x": "{{ steps.a.output }}"}}))
+
+    assert errors == []
+    assert graph is not None
+
+
+def test_reference_to_a_sibling_is_template_non_ancestor_at_the_field() -> None:
+    _, errors = _validate_rule7(_chain_with({"params": {"x": "v={{ steps.c.output }}"}}))
+
+    assert _codes(errors) == ["template_non_ancestor"]
+    assert errors[0].path == "/nodes/1/config/params/x"
+    assert errors[0].node_key == "b"
+
+
+def test_reference_to_the_node_itself_is_not_an_ancestor() -> None:
+    _, errors = _validate_rule7(_chain_with({"params": {"x": "{{ steps.b.output }}"}}))
+
+    assert _codes(errors) == ["template_non_ancestor"]
+
+
+def test_ancestors_are_transitive() -> None:
+    raw = _graph(
+        [_node("a"), _node("b"), _templated("c", {"n": 1, "x": "{{ steps.a.output }}"})],
+        [_edge("e1", "a", "main", "b"), _edge("e2", "b", "main", "c")],
+    )
+
+    _, errors = _validate_rule7(raw)
+
+    assert errors == []
+
+
+def test_descendants_are_not_ancestors() -> None:
+    raw = _graph(
+        [_templated("a", {"n": 1, "x": "{{ steps.b.output }}"}), _node("b")],
+        [_edge("e1", "a", "main", "b")],
+    )
+
+    _, errors = _validate_rule7(raw)
+
+    assert _codes(errors) == ["template_non_ancestor"]
+
+
+def test_unknown_step_key_is_template_unknown_step() -> None:
+    _, errors = _validate_rule7(_chain_with({"x": "{{ steps.ghost.output }}"}))
+
+    assert _codes(errors) == ["template_unknown_step"]
+    assert errors[0].path == "/nodes/1/config/x"
+
+
+def test_bare_steps_reference_must_name_a_key() -> None:
+    _, errors = _validate_rule7(_chain_with({"x": "{{ steps }}"}))
+
+    assert _codes(errors) == ["template_unknown_step"]
+
+
+def test_trigger_references_are_always_allowed() -> None:
+    _, errors = _validate_rule7(_chain_with({"x": "{{ trigger.payload.id }}"}))
+
+    assert errors == []
+
+
+def test_other_roots_are_template_unknown_root() -> None:
+    raw = _graph([_templated("a", {"n": 1, "x": "{{ 'a' & stuff.value }}"})])
+
+    class _Analyzer:
+        def references(self, expr: str) -> set[tuple[str, ...]]:
+            return {("stuff", "value")}
+
+    _, errors = validate_graph(raw, CATALOG, raw_size_bytes=_size(raw), analyzer=_Analyzer())
+
+    assert _codes(errors) == ["template_unknown_root"]
+
+
+def test_template_syntax_error_points_at_the_field() -> None:
+    _, errors = _validate_rule7(_chain_with({"x": "oops {{ steps.a.output"}))
+
+    assert _codes(errors) == ["template_syntax"]
+    assert errors[0].path == "/nodes/1/config/x"
+    assert errors[0].node_key == "b"
+
+
+def test_expression_syntax_error_in_a_template_points_at_the_field() -> None:
+    _, errors = _validate_rule7(_chain_with({"x": "{{ BAD }}"}))
+
+    assert _codes(errors) == ["expression_syntax"]
+    assert errors[0].path == "/nodes/1/config/x"
+
+
+def test_expression_field_is_parsed_and_reference_checked_not_scanned_for_braces() -> None:
+    raw = _graph(
+        [
+            _node("a"),
+            _templated("b", {"n": 1, "expr": "steps.c.output"}, type="exprecho"),
+            _node("c"),
+        ],
+        [_edge("e1", "a", "main", "b"), _edge("e2", "a", "main", "c")],
+    )
+
+    _, errors = _validate_rule7(raw)
+
+    assert _codes(errors) == ["template_non_ancestor"]
+    assert errors[0].path == "/nodes/1/config/expr"
+
+
+def test_expression_field_syntax_error_is_expression_syntax() -> None:
+    raw = _graph(
+        [_node("a"), _templated("b", {"n": 1, "expr": "BAD + 1"}, type="exprecho")],
+        [_edge("e1", "a", "main", "b")],
+    )
+
+    _, errors = _validate_rule7(raw)
+
+    assert _codes(errors) == ["expression_syntax"]
+    assert errors[0].path == "/nodes/1/config/expr"
+
+
+def test_braces_in_an_expression_field_are_not_templates() -> None:
+    raw = _graph(
+        [_node("a"), _templated("b", {"n": 1, "expr": '"{{ not a template"'}, type="exprecho")],
+        [_edge("e1", "a", "main", "b")],
+    )
+
+    _, errors = _validate_rule7(raw)
+
+    assert errors == []
+
+
+def test_rule_7_is_skipped_without_an_analyzer() -> None:
+    raw = _chain_with({"x": "{{ steps.c.output }} {{ BAD"})
+
+    _, errors = _validate(raw)
+
+    assert errors == []
+
+
+def test_rule_7_errors_come_back_with_the_other_errors() -> None:
+    raw = _graph(
+        [_node("a"), _templated("b", {"n": 1, "x": "{{ steps.c.output }}"}), _node("c")],
+        [_edge("e1", "a", "main", "b"), _edge("e2", "a", "main", "b")],
+    )
+
+    _, errors = _validate_rule7(raw)
+
+    assert sorted(_codes(errors)) == ["duplicate_edge", "template_non_ancestor"]

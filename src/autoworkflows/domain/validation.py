@@ -15,8 +15,14 @@ Rules implemented here:
   6          acyclic                                                  -> cycle
   (extra)    Edge ids unique                                          -> duplicate_edge_id
 
-Rules 7 (Templates) and 8 (Body Workflows) need the parsed graph and the Workspace's other
-Workflows. They are added in later tickets after the rule 6 step in validate_graph.
+  7          Templates and expressions parse; references are          -> template_syntax,
+             trigger.* or ancestor Steps (only when an analyzer       expression_syntax,
+             is given)                                                template_unknown_root,
+                                                                      template_unknown_step,
+                                                                      template_non_ancestor
+
+Rule 8 (Body Workflows) needs the Workspace's other Workflows and is added in a later ticket
+after rule 7 in validate_graph.
 """
 
 import re
@@ -27,11 +33,20 @@ from typing import Any, Protocol, cast
 from pydantic import ValidationError
 
 from autoworkflows.domain.graph import ERROR_PORT, EdgeSpec, Graph, NodeSpec
+from autoworkflows.domain.templates import (
+    ExpressionAnalyzer,
+    ExpressionSyntaxError,
+    TemplateSyntaxError,
+    find_templates,
+    parse_template,
+)
 
 MAX_GRAPH_BYTES = 512 * 1024
 MIN_NODES = 1
 MAX_NODES = 100
 KEY_PATTERN = re.compile(r"^[a-z0-9_]{1,40}$")
+TRIGGER_ROOT = "trigger"
+STEPS_ROOT = "steps"
 
 
 class NodeTypeInfo(Protocol):
@@ -39,6 +54,11 @@ class NodeTypeInfo(Protocol):
 
     @property
     def ports(self) -> tuple[str, ...]: ...
+
+    @property
+    def expression_fields(self) -> tuple[str, ...]:
+        """JSON pointers (relative to config) of fields holding a raw JSONata Expression."""
+        ...
 
     def validate_config(self, config: dict[str, Any]) -> list[tuple[str, str, str]]:
         """Return (path, code, message) per config error. Path is a JSON pointer relative to
@@ -68,12 +88,17 @@ class GraphError:
 
 
 def validate_graph(
-    raw: object, catalog: NodeCatalog, *, raw_size_bytes: int
+    raw: object,
+    catalog: NodeCatalog,
+    *,
+    raw_size_bytes: int,
+    analyzer: ExpressionAnalyzer | None = None,
 ) -> tuple[Graph | None, list[GraphError]]:
     """Validate a submitted graph. Returns (graph, errors).
 
     The graph is returned only when there are no errors. An unparseable graph returns None
-    with its shape errors, and no semantic rule runs on it.
+    with its shape errors, and no semantic rule runs on it. Rule 7 runs only when an analyzer
+    is given, because reference extraction needs the expression language.
     """
     errors: list[GraphError] = []
     if raw_size_bytes > MAX_GRAPH_BYTES:
@@ -98,7 +123,8 @@ def validate_graph(
     errors.extend(config_errors)
     errors.extend(_check_edges(graph, keys, infos))
     errors.extend(_check_acyclic(graph, keys))
-    # TODO(templates, ticket 7): Template parsing and ancestor references.
+    if analyzer is not None:
+        errors.extend(_check_templates(graph, keys, catalog, analyzer))
     # TODO(body workflows, ticket 8): Body Workflow existence, reference cycles and depth.
 
     return (graph if not errors else None), errors
@@ -348,6 +374,139 @@ def _cycle_error(index: int, node: NodeSpec) -> GraphError:
         message=f"Node {node.key!r} is part of a cycle",
         node_key=node.key,
     )
+
+
+# ---- rule 7 ----------------------------------------------------------------------------
+
+
+def _check_templates(
+    graph: Graph, keys: set[str], catalog: NodeCatalog, analyzer: ExpressionAnalyzer
+) -> list[GraphError]:
+    """Rule 7. Every Template and expression parses, and every reference names trigger.* or
+    the Step key of an ancestor Node (an Edge path leads from the ancestor to the node)."""
+    ancestors = _ancestors(graph, keys)
+    errors: list[GraphError] = []
+    for index, node in enumerate(graph.nodes):
+        info = catalog.lookup(node.type, node.type_version)
+        expression_fields = info.expression_fields if info is not None else ()
+        base = f"/nodes/{index}/config"
+        check = _NodeReferenceCheck(node.key, keys, ancestors.get(node.key, set()), analyzer)
+
+        for pointer, text in find_templates(node.config):
+            if pointer in expression_fields:
+                continue
+            path = base + pointer
+            try:
+                template = parse_template(text)
+            except TemplateSyntaxError as exc:
+                errors.append(_graph_error(path, "template_syntax", str(exc), node.key))
+                continue
+            for placeholder in template.placeholders:
+                errors.extend(check.expression(placeholder.expression, path))
+
+        for pointer in expression_fields:
+            value = _value_at(node.config, pointer)
+            if isinstance(value, str):
+                errors.extend(check.expression(value, base + pointer))
+    return errors
+
+
+class _NodeReferenceCheck:
+    def __init__(
+        self, node_key: str, keys: set[str], ancestor_keys: set[str], analyzer: ExpressionAnalyzer
+    ) -> None:
+        self._node_key = node_key
+        self._keys = keys
+        self._ancestors = ancestor_keys
+        self._analyzer = analyzer
+
+    def expression(self, expr: str, path: str) -> list[GraphError]:
+        try:
+            references = self._analyzer.references(expr)
+        except ExpressionSyntaxError as exc:
+            return [_graph_error(path, exc.code, str(exc), self._node_key)]
+
+        errors: list[GraphError] = []
+        for reference in sorted(references):
+            error = self._reference_error(reference, path)
+            if error is not None:
+                errors.append(error)
+        return errors
+
+    def _reference_error(self, reference: tuple[str, ...], path: str) -> GraphError | None:
+        root = reference[0] if reference else None
+        if root == TRIGGER_ROOT:
+            return None
+        if root != STEPS_ROOT:
+            return _graph_error(
+                path,
+                "template_unknown_root",
+                f"Reference {'.'.join(reference)!r} must start with 'trigger' or 'steps'",
+                self._node_key,
+            )
+        if len(reference) < 2:
+            return _graph_error(
+                path,
+                "template_unknown_step",
+                "A reference to 'steps' must name a step key, as in steps.<key>.output",
+                self._node_key,
+            )
+        step_key = reference[1]
+        if step_key not in self._keys:
+            return _graph_error(
+                path,
+                "template_unknown_step",
+                f"No node has the key {step_key!r}",
+                self._node_key,
+            )
+        if step_key not in self._ancestors:
+            return _graph_error(
+                path,
+                "template_non_ancestor",
+                f"Node {step_key!r} is not an ancestor of this node, so it cannot be referenced",
+                self._node_key,
+            )
+        return None
+
+
+def _graph_error(path: str, code: str, message: str, node_key: str) -> GraphError:
+    return GraphError(path=path, code=code, message=message, node_key=node_key)
+
+
+def _ancestors(graph: Graph, keys: set[str]) -> dict[str, set[str]]:
+    """For each key, every key with a path of Edges leading to it (transitively)."""
+    parents: dict[str, list[str]] = {key: [] for key in keys}
+    for edge in graph.edges:
+        if edge.from_ in keys and edge.to in keys:
+            parents[edge.to].append(edge.from_)
+
+    result: dict[str, set[str]] = {}
+    for key in keys:
+        seen: set[str] = set()
+        frontier = list(parents[key])
+        while frontier:
+            current = frontier.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            frontier.extend(parents[current])
+        result[key] = seen
+    return result
+
+
+def _value_at(config: dict[str, Any], pointer: str) -> object:
+    """The value at a JSON pointer, or None when the pointer does not resolve."""
+    value: object = config
+    for raw_part in pointer.split("/")[1:]:
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(value, dict):
+            value = cast("dict[str, object]", value).get(part)
+        elif isinstance(value, list):
+            items = cast("list[object]", value)
+            value = items[int(part)] if part.isdigit() and int(part) < len(items) else None
+        else:
+            return None
+    return value
 
 
 def _keys_on_cycles(nodes: list[str], adjacency: dict[str, list[str]]) -> set[str]:

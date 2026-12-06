@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     MetaData,
@@ -46,15 +47,21 @@ workspaces = Table(
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
 )
 
-# Global table, not a tenant table: users span Workspaces.
+# Global table, not a tenant table: users span Workspaces. A guest has no email and no password
+# (is_guest), and the CHECK keeps guests and email accounts apart.
 users = Table(
     "users",
     metadata,
     Column("id", UUID(as_uuid=True), primary_key=True),
-    Column("email", CITEXT, nullable=False, unique=True),
+    Column("email", CITEXT, nullable=True, unique=True),
     Column("password_hash", Text, nullable=True),
     Column("email_verified_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("is_guest", Boolean, nullable=False, server_default=text("false")),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    CheckConstraint(
+        "(is_guest AND email IS NULL) OR (NOT is_guest AND email IS NOT NULL)",
+        name="users_guest_shape_check",
+    ),
 )
 
 memberships = Table(
@@ -101,7 +108,6 @@ audit_log = Table(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     ),
-    # No FK yet: the api_keys table is introduced later.
     Column("actor_api_key_id", UUID(as_uuid=True), nullable=True),
     Column("action", Text, nullable=False),
     Column("target_type", Text, nullable=False),
@@ -110,6 +116,11 @@ audit_log = Table(
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     UniqueConstraint("workspace_id", "id", name="audit_log_workspace_id_id_key"),
     Index("audit_log_workspace_id_id_idx", "workspace_id", text("id DESC")),
+    ForeignKeyConstraint(
+        ["workspace_id", "actor_api_key_id"],
+        ["api_keys.workspace_id", "api_keys.id"],
+        name="audit_log_workspace_actor_api_key_fkey",
+    ),
 )
 
 # Global table, not a tenant table: a session is a user's login and names the Workspace it
@@ -164,8 +175,59 @@ email_tokens = Table(
     Index("email_tokens_user_id_idx", "user_id"),
 )
 
-# Tenant table. Draft is the mutable graph JSON. active_version_id has no foreign key yet:
-# the versions table arrives with Publish.
+# Global table, not a tenant table. One row per FAILED login, keyed by client IP and email, for
+# the 5-per-15-minutes throttle. Holds no tenant data.
+login_attempts = Table(
+    "login_attempts",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("ip", Text, nullable=False),
+    Column("email", CITEXT, nullable=False),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Index("login_attempts_ip_email_created_at_idx", "ip", "email", "created_at"),
+)
+
+# Tenant table. Only the sha256 of the full key string is stored. The prefix is the public lookup
+# handle. Authentication finds the row through the SELECT-only api_key_lookup policy.
+api_keys = Table(
+    "api_keys",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "name",
+        Text,
+        CheckConstraint("char_length(name) BETWEEN 1 AND 100", name="api_keys_name_check"),
+        nullable=False,
+    ),
+    Column("prefix", Text, nullable=False, unique=True),
+    Column("secret_hash", BYTEA, nullable=False),
+    Column(
+        "role",
+        Text,
+        CheckConstraint("role IN ('editor', 'viewer')", name="api_keys_role_check"),
+        nullable=False,
+    ),
+    Column(
+        "created_by",
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("last_used_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("revoked_at", TIMESTAMP(timezone=True), nullable=True),
+    UniqueConstraint("workspace_id", "id", name="api_keys_workspace_id_id_key"),
+)
+
+# Tenant table. Draft is the mutable graph JSON. active_version_id is a composite foreign key to
+# workflow_versions (below), deferred so a Publish can insert the Version and point at it in one
+# transaction.
 workflows = Table(
     "workflows",
     metadata,
@@ -210,4 +272,277 @@ workflows = Table(
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     UniqueConstraint("workspace_id", "id", name="workflows_workspace_id_id_key"),
+    ForeignKeyConstraint(
+        ["workspace_id", "active_version_id"],
+        ["workflow_versions.workspace_id", "workflow_versions.id"],
+        name="workflows_active_version_fkey",
+        deferrable=True,
+        initially="DEFERRED",
+    ),
+)
+
+# Tenant table. Immutable: a BEFORE UPDATE trigger (migration 0009) rejects every UPDATE. DELETE
+# happens only by cascade from the Workflow or the Workspace.
+workflow_versions = Table(
+    "workflow_versions",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("workflow_id", UUID(as_uuid=True), nullable=False),
+    Column("version_no", Integer, nullable=False),
+    Column(
+        "kind",
+        Text,
+        CheckConstraint("kind IN ('published', 'test')", name="workflow_versions_kind_check"),
+        nullable=False,
+    ),
+    Column("graph", JSONB, nullable=False),
+    Column("content_hash", Text, nullable=False),
+    Column("output_expression", Text, nullable=True),
+    Column("body_versions", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column(
+        "created_by",
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    UniqueConstraint("workspace_id", "id", name="workflow_versions_workspace_id_id_key"),
+    UniqueConstraint(
+        "workflow_id", "kind", "version_no", name="workflow_versions_workflow_kind_no_key"
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "workflow_id"],
+        ["workflows.workspace_id", "workflows.id"],
+        name="workflow_versions_workflow_fkey",
+        ondelete="CASCADE",
+    ),
+)
+
+# Tenant table. One Run of a published Workflow Version. pending_steps counts non-terminal Steps;
+# the transaction that takes it to 0 finalizes the Run (ADR-0002). Lineage and parent columns are
+# filled by later tickets (replay, rerun, child Runs).
+runs = Table(
+    "runs",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("workflow_id", UUID(as_uuid=True), nullable=False),
+    Column("workflow_version_id", UUID(as_uuid=True), nullable=False),
+    Column(
+        "status",
+        Text,
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')",
+            name="runs_status_check",
+        ),
+        nullable=False,
+    ),
+    Column("failure_reason", Text, nullable=True),
+    Column(
+        "trigger_kind",
+        Text,
+        CheckConstraint(
+            "trigger_kind IN ('manual', 'webhook', 'cron', 'poll', 'error_workflow', 'child', "
+            "'test', 'replay', 'rerun')",
+            name="runs_trigger_kind_check",
+        ),
+        nullable=False,
+    ),
+    Column("trigger_payload", JSONB, nullable=False),
+    Column("idempotency_key", Text, nullable=True),
+    Column("lineage_id", UUID(as_uuid=True), nullable=False),
+    Column("replay_of_run_id", UUID(as_uuid=True), nullable=True),
+    Column("rerun_of_run_id", UUID(as_uuid=True), nullable=True),
+    Column("parent_run_id", UUID(as_uuid=True), nullable=True),
+    Column("parent_step_id", UUID(as_uuid=True), nullable=True),
+    Column("item_index", Integer, nullable=True),
+    Column("depth", Integer, nullable=False, server_default=text("0")),
+    Column(
+        "pending_steps",
+        Integer,
+        CheckConstraint("pending_steps >= 0", name="runs_pending_steps_check"),
+        nullable=False,
+        server_default=text("0"),
+    ),
+    Column(
+        "unhandled_failures",
+        Integer,
+        CheckConstraint("unhandled_failures >= 0", name="runs_unhandled_failures_check"),
+        nullable=False,
+        server_default=text("0"),
+    ),
+    Column("deadline_at", TIMESTAMP(timezone=True), nullable=False),
+    Column("output", JSONB, nullable=True),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("started_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("finished_at", TIMESTAMP(timezone=True), nullable=True),
+    UniqueConstraint("workspace_id", "id", name="runs_workspace_id_id_key"),
+    UniqueConstraint("workflow_id", "idempotency_key", name="runs_workflow_idempotency_key"),
+    Index("runs_workspace_id_id_idx", "workspace_id", text("id DESC")),
+    Index("runs_workflow_id_status_idx", "workflow_id", "status"),
+    ForeignKeyConstraint(
+        ["workspace_id", "workflow_id"],
+        ["workflows.workspace_id", "workflows.id"],
+        name="runs_workflow_fkey",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "workflow_version_id"],
+        ["workflow_versions.workspace_id", "workflow_versions.id"],
+        name="runs_workflow_version_fkey",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "replay_of_run_id"],
+        ["runs.workspace_id", "runs.id"],
+        name="runs_replay_of_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "rerun_of_run_id"],
+        ["runs.workspace_id", "runs.id"],
+        name="runs_rerun_of_fkey",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "parent_run_id"],
+        ["runs.workspace_id", "runs.id"],
+        name="runs_parent_run_fkey",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "parent_step_id"],
+        ["step_runs.workspace_id", "step_runs.id"],
+        name="runs_parent_step_fkey",
+        use_alter=True,
+        ondelete="CASCADE",
+    ),
+)
+
+# Tenant table, and the queue (ADR-0001). A Step is claimed by the claim query in engine/queue.py
+# and completed under a lease_id fence (ADR-0002).
+step_runs = Table(
+    "step_runs",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("node_key", Text, nullable=False),
+    Column("node_type", Text, nullable=False),
+    Column("type_version", Integer, nullable=False),
+    Column(
+        "status",
+        Text,
+        CheckConstraint(
+            "status IN ('pending', 'queued', 'running', 'waiting', 'succeeded', 'failed', "
+            "'skipped', 'upstream_failed', 'cancelled')",
+            name="step_runs_status_check",
+        ),
+        nullable=False,
+    ),
+    Column(
+        "pending_deps",
+        Integer,
+        CheckConstraint("pending_deps >= 0", name="step_runs_pending_deps_check"),
+        nullable=False,
+    ),
+    Column("edge_states", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("attempt", Integer, nullable=False, server_default=text("0")),
+    Column("deferrals", Integer, nullable=False, server_default=text("0")),
+    Column("available_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("lease_id", UUID(as_uuid=True), nullable=True),
+    Column("lease_expires_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("claimed_by", Text, nullable=True),
+    Column("input", JSONB, nullable=True),
+    Column("output", JSONB, nullable=True),
+    Column("error", JSONB, nullable=True),
+    Column("emitted_port", Text, nullable=True),
+    Column("handled", Boolean, nullable=True),
+    Column("state", JSONB, nullable=True),
+    Column("reused_from_step_id", UUID(as_uuid=True), nullable=True),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("started_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("finished_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    UniqueConstraint("workspace_id", "id", name="step_runs_workspace_id_id_key"),
+    UniqueConstraint("run_id", "node_key", name="step_runs_run_node_key_key"),
+    Index(
+        "step_runs_available_at_idx",
+        "available_at",
+        postgresql_where=text("status IN ('queued', 'waiting')"),
+    ),
+    Index(
+        "step_runs_lease_expires_at_idx",
+        "lease_expires_at",
+        postgresql_where=text("status = 'running'"),
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "run_id"],
+        ["runs.workspace_id", "runs.id"],
+        name="step_runs_run_fkey",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "reused_from_step_id"],
+        ["step_runs.workspace_id", "step_runs.id"],
+        name="step_runs_reused_from_fkey",
+    ),
+)
+
+# Tenant table. One row per Attempt; attempt_no is unique per Step.
+step_attempts = Table(
+    "step_attempts",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column(
+        "workspace_id",
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("step_id", UUID(as_uuid=True), nullable=False),
+    Column("run_id", UUID(as_uuid=True), nullable=False),
+    Column("attempt_no", Integer, nullable=False),
+    Column("started_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
+    Column("finished_at", TIMESTAMP(timezone=True), nullable=True),
+    Column(
+        "outcome",
+        Text,
+        CheckConstraint(
+            "outcome IN ('succeeded', 'failed', 'retry_scheduled', 'lease_expired', 'suspended', "
+            "'cancelled', 'timeout')",
+            name="step_attempts_outcome_check",
+        ),
+        nullable=True,
+    ),
+    Column("error_class", Text, nullable=True),
+    Column("message", Text, nullable=True),
+    UniqueConstraint("workspace_id", "id", name="step_attempts_workspace_id_id_key"),
+    UniqueConstraint("step_id", "attempt_no", name="step_attempts_step_attempt_no_key"),
+    ForeignKeyConstraint(
+        ["workspace_id", "step_id"],
+        ["step_runs.workspace_id", "step_runs.id"],
+        name="step_attempts_step_fkey",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "run_id"],
+        ["runs.workspace_id", "runs.id"],
+        name="step_attempts_run_fkey",
+        ondelete="CASCADE",
+    ),
 )

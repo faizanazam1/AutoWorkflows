@@ -19,6 +19,8 @@ from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError
 from autoworkflows.domain.validation import validate_graph
+from autoworkflows.infra.expression_references import JsonataReferences
+from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
@@ -83,7 +85,13 @@ def _draft_size(draft: Any) -> int:
 
 def _validate_draft(request: Request, draft: Any) -> None:
     registry: NodeRegistry = request.app.state.node_registry
-    _, errors = validate_graph(draft, RegistryCatalog(registry), raw_size_bytes=_draft_size(draft))
+    expressions: Expressions = request.app.state.expressions
+    _, errors = validate_graph(
+        draft,
+        RegistryCatalog(registry),
+        raw_size_bytes=_draft_size(draft),
+        analyzer=JsonataReferences(expressions),
+    )
     if errors:
         raise ProblemError(
             422,
@@ -196,6 +204,16 @@ async def update_workflow(
     }
 
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        # Lock the row so an archive cannot land between this check and the update.
+        current = (
+            await conn.execute(
+                select(workflows.c.archived_at)
+                .where(workflows.c.id == workflow_id)
+                .with_for_update()
+            )
+        ).one_or_none()
+        if current is not None and current.archived_at is not None:
+            raise ProblemError(409, "workflow_archived", "The workflow is archived")
         if values:
             values["updated_at"] = APP_NOW
             stmt = (
