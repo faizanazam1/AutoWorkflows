@@ -36,8 +36,18 @@ Check the rule position with `sudo iptables -L INPUT --line-numbers`: the ACCEPT
 
 ### 3. Configure
 
+The repository is private, so give the server a read-only deploy key. On the server:
+
 ```sh
-git clone https://github.com/faizanazam1/autoworkflows.git
+ssh-keygen -t ed25519 -f ~/.ssh/autoworkflows_deploy -N "" -C autoworkflows-vm
+printf 'Host github.com\n  IdentityFile ~/.ssh/autoworkflows_deploy\n  IdentitiesOnly yes\n' >> ~/.ssh/config
+cat ~/.ssh/autoworkflows_deploy.pub
+```
+
+Add the printed public key on GitHub under the repository's **Settings → Deploy keys → Add deploy key**, with **Allow write access** left off. Then:
+
+```sh
+git clone git@github.com:faizanazam1/autoworkflows.git
 cd autoworkflows
 git checkout <the branch or tag to deploy>
 cp deploy/.env.prod.example deploy/.env.prod
