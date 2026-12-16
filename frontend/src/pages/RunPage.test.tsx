@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queryClient";
-import type { Account, Run, RunStep } from "../api/types";
+import type { Run, RunStep } from "../api/types";
 import { routes } from "../routes";
 import { FakeEventSource } from "../test/eventSource";
 import {
@@ -13,22 +13,6 @@ import {
   problemResponse,
   stubFetch,
 } from "../test/fetchStub";
-
-const ACCOUNT: Account = {
-  user: {
-    id: "u1",
-    email: "ada@example.com",
-    email_verified: true,
-    is_guest: false,
-  },
-  workspace: {
-    id: "w1",
-    name: "Ada Workspace",
-    kind: "normal",
-    last_activity_at: "2026-12-06T00:00:00Z",
-  },
-  role: "owner",
-};
 
 function run(overrides: Partial<Run> = {}): Run {
   return {
@@ -85,7 +69,6 @@ function stubRun(
   extra: Record<string, (call: FetchCall) => Response | Promise<Response>> = {},
 ) {
   return stubFetch({
-    "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
     "GET /api/v1/runs/r1": () => jsonResponse(200, current.run),
     "GET /api/v1/runs/r1/steps": () =>
       jsonResponse(200, { items: current.steps, next_cursor: null }),

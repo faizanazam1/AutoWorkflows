@@ -4,25 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../api/queryClient";
-import type { Account, RunListItem } from "../api/types";
+import type { RunListItem } from "../api/types";
 import { routes } from "../routes";
 import { jsonResponse, stubFetch } from "../test/fetchStub";
-
-const ACCOUNT: Account = {
-  user: {
-    id: "u1",
-    email: "ada@example.com",
-    email_verified: true,
-    is_guest: false,
-  },
-  workspace: {
-    id: "w1",
-    name: "Ada Workspace",
-    kind: "normal",
-    last_activity_at: "2026-12-06T00:00:00Z",
-  },
-  role: "owner",
-};
 
 function item(
   id: string,
@@ -62,7 +46,6 @@ function renderRuns() {
 describe("the Run history", () => {
   it("lists runs with their workflow, status, trigger, start and duration, then loads the next page", async () => {
     const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
       "GET /api/v1/workflows": () =>
         jsonResponse(200, { items: [], next_cursor: null }),
       "GET /api/v1/runs": (call) => {
@@ -111,7 +94,6 @@ describe("the Run history", () => {
 
   it("passes the status and workflow filters to the API", async () => {
     const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
       "GET /api/v1/workflows": () =>
         jsonResponse(200, {
           items: [{ id: "wf-orders", name: "Orders" }],

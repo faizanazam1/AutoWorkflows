@@ -8,6 +8,7 @@ import type {
   Run,
   RunListItem,
   RunStatus,
+  RunStep,
   StepAttempt,
 } from "./types";
 
@@ -70,5 +71,29 @@ export const listDeadLetter = (cursor?: string | null) =>
   unwrap<Page<DeadLetterItem>>(
     api.GET("/api/v1/dead-letter", {
       params: { query: { cursor: cursor ?? null, limit: 50 } },
+    }),
+  );
+
+/** Starts a Test Run of the stored Draft (ticket 46). The server returns the Run, 201. */
+export const startTestRun = (id: string, payload: Record<string, unknown>) =>
+  unwrap<Run>(
+    api.POST("/api/v1/workflows/{workflow_id}/test-runs", {
+      params: { path: { workflow_id: id } },
+      body: { payload },
+    }),
+  );
+
+export const getRun = (runId: string) =>
+  unwrap<Run>(
+    api.GET("/api/v1/runs/{run_id}", {
+      params: { path: { run_id: runId } },
+    }),
+  );
+
+/** All Steps of a Run. The route returns one page; a Run's Steps always fit in it. */
+export const listRunSteps = (runId: string) =>
+  unwrap<{ items: RunStep[] }>(
+    api.GET("/api/v1/runs/{run_id}/steps", {
+      params: { path: { run_id: runId } },
     }),
   );

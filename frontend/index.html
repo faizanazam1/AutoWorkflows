@@ -1,9 +1,25 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark" style="color-scheme: dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AutoWorkflows</title>
+    <script>
+      // Apply the saved theme before the first paint, so there is no flash. Mirrors src/theme.ts:
+      // no saved choice means "follow the operating system", and dark when it has no preference.
+      (() => {
+        let saved = null;
+        try {
+          saved = localStorage.getItem("aw-theme");
+        } catch {
+          // Storage can be blocked: follow the system.
+        }
+        const systemLight = window.matchMedia("(prefers-color-scheme: light)").matches;
+        const light = saved === "light" || (saved !== "dark" && systemLight);
+        document.documentElement.classList.toggle("dark", !light);
+        document.documentElement.style.colorScheme = light ? "light" : "dark";
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

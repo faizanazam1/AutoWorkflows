@@ -1,7 +1,7 @@
 /**
  * Typed client for /api/v1, built on openapi-fetch and the schema generated from the backend
- * (schema.d.ts, from openapi.json). Same origin (ADR-0006), so cookies travel with
- * `credentials: "same-origin"`. Every non-GET request gets the `X-Requested-With` header the API
+ * (schema.d.ts, from openapi.json). Same origin (ADR-0006). There is no sign-in: the app runs on
+ * the user's own machine. Every non-GET request gets the `X-Requested-With` header the API
  * requires as its CSRF guard. Problem+json errors become ApiError, and `unwrap` is the one
  * place that turns an openapi-fetch result into data or a thrown error.
  */
@@ -48,14 +48,6 @@ export function toApiError(error: unknown): ApiError {
   return new ApiError({ status: 0, code: "unknown", title: message });
 }
 
-// Set by the app (app/Root.tsx): called when a request gets a 401 with code "unauthenticated",
-// meaning the session is gone. Login's 401 "invalid_credentials" is not that, so it is ignored.
-let unauthenticatedHandler: (() => void) | null = null;
-
-export function setUnauthenticatedHandler(handler: (() => void) | null): void {
-  unauthenticatedHandler = handler;
-}
-
 const csrfHeader: Middleware = {
   onRequest({ request }) {
     if (request.method !== "GET") {
@@ -94,11 +86,7 @@ export async function unwrap<T>(pending: Promise<Result>): Promise<T> {
   }
   const { data, error, response } = result;
   if (error !== undefined || !response.ok) {
-    const failure = toProblem(response, error);
-    if (failure.code === "unauthenticated") {
-      unauthenticatedHandler?.();
-    }
-    throw failure;
+    throw toProblem(response, error);
   }
   return data as T;
 }

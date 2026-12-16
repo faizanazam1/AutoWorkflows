@@ -18,7 +18,7 @@ import {
   runTimelineKey,
   runViewKey,
   stepAttemptsKey,
-} from "./queries";
+} from "./queries/runs";
 import type { RunEvent, RunStatus } from "./types";
 
 export type StreamState = "connecting" | "live" | "reconnecting" | "ended";

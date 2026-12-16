@@ -6,11 +6,6 @@ import type { components } from "./schema";
 
 type Schemas = components["schemas"];
 
-export type Account = Schemas["AccountOut"];
-export type Role = Account["role"];
-export type AccountUser = Account["user"];
-export type AccountWorkspace = Account["workspace"];
-export type ResetRequestResult = Schemas["ResetRequestOut"];
 /** One registered Node type, from GET /node-types. */
 export type NodeTypeInfo = Schemas["NodeTypeOut"];
 /** A Body Workflow whose active version is not the one pinned here, from GET /body-updates. */
@@ -191,7 +186,7 @@ export interface ApprovalDecisionResult {
 
 /**
  * A published Workflow Version, as the versions list returns it (api/routes/workflow_versions.py).
- * `created_by_email` is null for a guest and for a user who no longer exists.
+ * `created_by` and `created_by_email` are leftovers of the account layer and are not shown.
  */
 export interface WorkflowVersion {
   id: string;
@@ -200,7 +195,7 @@ export interface WorkflowVersion {
   kind: "published";
   content_hash: string;
   created_at: string;
-  created_by: string | null;
-  created_by_email: string | null;
+  created_by?: string | null;
+  created_by_email?: string | null;
   is_active: boolean;
 }

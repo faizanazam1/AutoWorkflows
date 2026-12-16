@@ -3,13 +3,16 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router";
 import { createQueryClient } from "./api/queryClient";
+import "./index.css";
 import { routes } from "./routes";
-import "./styles.css";
+import { initTheme } from "./theme";
 
 const container = document.getElementById("root");
 if (!container) {
   throw new Error("Missing #root element");
 }
+
+initTheme();
 
 // The one QueryClient for the app. Everything below it shares this cache.
 const queryClient = createQueryClient();

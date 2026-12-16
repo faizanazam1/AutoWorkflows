@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../api/queryClient";
-import type { Account, ApprovalItem } from "../api/types";
+import type { ApprovalItem } from "../api/types";
 import { routes } from "../routes";
 import {
   type FetchCall,
@@ -12,24 +12,6 @@ import {
   problemResponse,
   stubFetch,
 } from "../test/fetchStub";
-
-function account(role: Account["role"]): Account {
-  return {
-    user: {
-      id: "u1",
-      email: "ada@example.com",
-      email_verified: true,
-      is_guest: false,
-    },
-    workspace: {
-      id: "w1",
-      name: "Ada Workspace",
-      kind: "normal",
-      last_activity_at: "2026-12-06T00:00:00Z",
-    },
-    role,
-  };
-}
 
 const PENDING: ApprovalItem = {
   id: "a1",
@@ -64,7 +46,6 @@ function bodyOf(call: FetchCall): unknown {
 describe("the approvals page", () => {
   it("lists pending approvals with their workflow, message and a link to the run", async () => {
     stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, account("owner")),
       "GET /api/v1/approvals": () =>
         jsonResponse(200, { items: [PENDING], next_cursor: null }),
     });
@@ -80,9 +61,8 @@ describe("the approvals page", () => {
     ).toBe("/runs/r9");
   });
 
-  it("gives an editor the approve and reject buttons", async () => {
+  it("gives everyone the approve and reject buttons, because a local install has no roles", async () => {
     stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, account("editor")),
       "GET /api/v1/approvals": () =>
         jsonResponse(200, { items: [PENDING], next_cursor: null }),
     });
@@ -94,24 +74,9 @@ describe("the approvals page", () => {
     expect(within(row).getByRole("button", { name: "Reject" })).toBeTruthy();
   });
 
-  it("shows a viewer the list but no decision buttons", async () => {
-    stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, account("viewer")),
-      "GET /api/v1/approvals": () =>
-        jsonResponse(200, { items: [PENDING], next_cursor: null }),
-    });
-    renderPage();
-
-    const table = await screen.findByRole("table");
-    expect(within(table).getByText("Ship release 7?")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
-  });
-
   it("approves without a comment, then drops the approval from the refreshed list", async () => {
     let pending = [PENDING];
     const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, account("owner")),
       "GET /api/v1/approvals": () =>
         jsonResponse(200, { items: pending, next_cursor: null }),
       "POST /api/v1/approvals/a1/decision": () => {
@@ -144,7 +109,6 @@ describe("the approvals page", () => {
 
   it("sends a typed comment with a rejection", async () => {
     const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, account("editor")),
       "GET /api/v1/approvals": () =>
         jsonResponse(200, { items: [PENDING], next_cursor: null }),
       "POST /api/v1/approvals/a1/decision": () =>
@@ -175,7 +139,6 @@ describe("the approvals page", () => {
 
   it("shows why a decision was refused, when another decision won first", async () => {
     stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, account("owner")),
       "GET /api/v1/approvals": () =>
         jsonResponse(200, { items: [PENDING], next_cursor: null }),
       "POST /api/v1/approvals/a1/decision": () =>
@@ -201,7 +164,6 @@ describe("the approvals page", () => {
 
   it("says when nothing is waiting", async () => {
     stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, account("viewer")),
       "GET /api/v1/approvals": () =>
         jsonResponse(200, { items: [], next_cursor: null }),
     });

@@ -1,44 +1,12 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "./api/queryClient";
-import type { Account, Workflow } from "./api/types";
+import type { Workflow } from "./api/types";
 import { routes } from "./routes";
 import { jsonResponse, problemResponse, stubFetch } from "./test/fetchStub";
-
-const ACCOUNT: Account = {
-  user: {
-    id: "u1",
-    email: "ada@example.com",
-    email_verified: true,
-    is_guest: false,
-  },
-  workspace: {
-    id: "w1",
-    name: "Ada Workspace",
-    kind: "normal",
-    last_activity_at: "2026-12-06T00:00:00Z",
-  },
-  role: "owner",
-};
-
-const GUEST: Account = {
-  user: { id: "g1", email: null, email_verified: false, is_guest: true },
-  workspace: {
-    id: "gw1",
-    name: "Demo Workspace",
-    kind: "guest",
-    last_activity_at: "2026-12-06T00:00:00Z",
-  },
-  role: "owner",
-};
-
-const UNVERIFIED: Account = {
-  ...ACCOUNT,
-  user: { ...ACCOUNT.user, email_verified: false },
-};
 
 function workflow(id: string, name: string): Workflow {
   return {
@@ -70,91 +38,111 @@ function renderAt(path: string) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  localStorage.clear();
+  document.documentElement.classList.remove("dark");
 });
 
-describe("log in", () => {
-  it("redirects into the app shell and shows the workspace name", async () => {
-    const calls = stubFetch({
-      "POST /api/v1/auth/login": () => jsonResponse(200, ACCOUNT),
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
-      "GET /api/v1/workflows": () =>
-        jsonResponse(200, { items: [], next_cursor: null }),
-    });
-    const user = userEvent.setup();
-    const router = renderAt("/login");
+const EMPTY_LIST = () => jsonResponse(200, { items: [], next_cursor: null });
 
-    await user.type(screen.getByLabelText("Email"), "ada@example.com");
-    await user.type(screen.getByLabelText("Password"), "correct horse battery");
-    await user.click(screen.getByRole("button", { name: "Log in" }));
+describe("the shell", () => {
+  it("opens straight on the Workflows page with no login", async () => {
+    const calls = stubFetch({ "GET /api/v1/workflows": EMPTY_LIST });
+
+    const router = renderAt("/");
 
     expect(
       await screen.findByRole("heading", { name: "Workflows" }),
     ).toBeTruthy();
     expect(router.state.location.pathname).toBe("/workflows");
-    expect(screen.getByText("Ada Workspace")).toBeTruthy();
-    const login = calls.find((c) => c.method === "POST");
-    expect(new URL(login?.url ?? "").pathname).toBe("/api/v1/auth/login");
-    expect(login?.body).toEqual({
-      email: "ada@example.com",
-      password: "correct horse battery",
-    });
+    // No account, login or verification UI, and no call to an authentication endpoint.
+    expect(screen.queryByRole("button", { name: /log ?out/i })).toBeNull();
+    expect(screen.queryByText(/verify your email/i)).toBeNull();
+    expect(screen.queryByText(/demo/i)).toBeNull();
+    expect(calls.some((call) => call.url.includes("/auth/"))).toBe(false);
   });
 
-  it("shows the problem title on a failed login and stays on the page", async () => {
+  it("lists the six sections in the sidebar and marks the current one", async () => {
+    stubFetch({ "GET /api/v1/workflows": EMPTY_LIST });
+    renderAt("/workflows");
+
+    const nav = await screen.findByRole("navigation", { name: "Main" });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map((link) => link.textContent)).toEqual([
+      "Workflows",
+      "Runs",
+      "Approvals",
+      "Failed runs",
+      "Credentials",
+      "Settings",
+    ]);
+    expect(
+      within(nav)
+        .getByRole("link", { name: "Workflows" })
+        .getAttribute("aria-current"),
+    ).toBe("page");
+    expect(
+      within(nav)
+        .getByRole("link", { name: "Runs" })
+        .getAttribute("aria-current"),
+    ).toBeNull();
+  });
+
+  it("has no routes for the old account screens", async () => {
+    for (const path of [
+      "/login",
+      "/signup",
+      "/reset-password",
+      "/verify-email",
+    ]) {
+      stubFetch({});
+      renderAt(path);
+      expect(await screen.findByText("Page not found")).toBeTruthy();
+      screen.getByRole("navigation", { name: "Main" });
+      vi.unstubAllGlobals();
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("sends the old dead-letter address to Failed runs", async () => {
     stubFetch({
-      "POST /api/v1/auth/login": () =>
-        problemResponse(
-          401,
-          "invalid_credentials",
-          "Email or password is incorrect",
-        ),
-    });
-    const user = userEvent.setup();
-    const router = renderAt("/login");
-
-    await user.type(screen.getByLabelText("Email"), "ada@example.com");
-    await user.type(screen.getByLabelText("Password"), "wrong");
-    await user.click(screen.getByRole("button", { name: "Log in" }));
-
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Email or password is incorrect",
-    );
-    expect(router.state.location.pathname).toBe("/login");
-  });
-
-  it("sends an expired session to the login page", async () => {
-    stubFetch({
-      "GET /api/v1/auth/me": () =>
-        problemResponse(401, "unauthenticated", "Authentication required"),
-    });
-
-    const router = renderAt("/workflows");
-
-    expect(await screen.findByRole("heading", { name: "Log in" })).toBeTruthy();
-    expect(router.state.location.pathname).toBe("/login");
-    expect(router.state.location.search).toBe("?next=%2Fworkflows");
-  });
-
-  it("starts a guest session from Try the demo", async () => {
-    const calls = stubFetch({
-      "POST /api/v1/auth/guest": () => jsonResponse(201, GUEST),
-      "GET /api/v1/auth/me": () => jsonResponse(200, GUEST),
-      "GET /api/v1/workflows": () =>
+      "GET /api/v1/dead-letter": () =>
         jsonResponse(200, { items: [], next_cursor: null }),
     });
-    const user = userEvent.setup();
-    renderAt("/login");
 
-    await user.click(screen.getByRole("button", { name: "Try the demo" }));
+    const router = renderAt("/dead-letter");
 
     expect(
-      await screen.findByRole("heading", { name: "Workflows" }),
+      await screen.findByRole("heading", { name: "Failed runs" }),
     ).toBeTruthy();
-    expect(screen.getByText("Demo Workspace")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/failed-runs");
+  });
+
+  it("has a page for Credentials and Settings", async () => {
+    stubFetch({});
+    renderAt("/credentials");
     expect(
-      calls.find((c) => c.method === "POST")?.headers.get("X-Requested-With"),
-    ).toBe("fetch");
+      await screen.findByRole("heading", { name: "Credentials" }),
+    ).toBeTruthy();
+  });
+
+  it("switches theme from the sidebar and remembers the choice", async () => {
+    stubFetch({ "GET /api/v1/workflows": EMPTY_LIST });
+    const user = userEvent.setup();
+    renderAt("/workflows");
+
+    await user.click(await screen.findByRole("button", { name: "Light" }));
+
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(localStorage.getItem("aw-theme")).toBe("light");
+
+    await user.click(screen.getByRole("button", { name: "Dark" }));
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(localStorage.getItem("aw-theme")).toBe("dark");
+
+    await user.click(screen.getByRole("button", { name: "System" }));
+
+    expect(localStorage.getItem("aw-theme")).toBeNull();
   });
 });
 
@@ -162,7 +150,6 @@ describe("workflows", () => {
   it("creates a workflow with the CSRF header and shows it in the list", async () => {
     const workflows: Workflow[] = [];
     const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
       "GET /api/v1/workflows": () =>
         jsonResponse(200, { items: workflows, next_cursor: null }),
       "POST /api/v1/workflows": () => {
@@ -188,7 +175,6 @@ describe("workflows", () => {
   it("archives a workflow with a DELETE and removes it from the list", async () => {
     const workflows = [workflow("w-1", "Nightly sync")];
     const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
       "GET /api/v1/workflows": () =>
         jsonResponse(200, { items: [...workflows], next_cursor: null }),
       "DELETE /api/v1/workflows/w-1": () => {
@@ -212,7 +198,6 @@ describe("workflows", () => {
 
   it("shows the reason when enabling fails", async () => {
     stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
       "GET /api/v1/workflows": () =>
         jsonResponse(200, {
           items: [workflow("w-1", "Draft only")],
@@ -229,114 +214,12 @@ describe("workflows", () => {
     renderAt("/workflows");
 
     await user.click(
-      await screen.findByRole("button", { name: "Enable Draft only" }),
+      await screen.findByRole("switch", { name: "Enable Draft only" }),
     );
 
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain(
       "Publish the workflow before enabling it",
     );
-  });
-});
-
-describe("log out", () => {
-  it("log out everywhere ends the session and returns to the login page", async () => {
-    const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
-      "GET /api/v1/workflows": () =>
-        jsonResponse(200, { items: [], next_cursor: null }),
-      "POST /api/v1/auth/logout-all": () => new Response(null, { status: 204 }),
-    });
-    const user = userEvent.setup();
-    const router = renderAt("/workflows");
-
-    await user.click(
-      await screen.findByRole("button", { name: "Log out everywhere" }),
-    );
-
-    expect(await screen.findByRole("heading", { name: "Log in" })).toBeTruthy();
-    expect(router.state.location.pathname).toBe("/login");
-    expect(
-      calls
-        .find((c) => c.url.endsWith("/auth/logout-all"))
-        ?.headers.get("X-Requested-With"),
-    ).toBe("fetch");
-  });
-});
-
-describe("email verification", () => {
-  it("prompts an unverified account to resend the email", async () => {
-    const calls = stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, UNVERIFIED),
-      "GET /api/v1/workflows": () =>
-        jsonResponse(200, { items: [], next_cursor: null }),
-      "POST /api/v1/auth/resend-verification": () =>
-        jsonResponse(202, { verification_sent: true }),
-    });
-    const user = userEvent.setup();
-    renderAt("/workflows");
-
-    await user.click(
-      await screen.findByRole("button", { name: "Resend verification email" }),
-    );
-
-    expect(await screen.findByText("Verification email sent.")).toBeTruthy();
-    expect(
-      calls.find((c) => c.method === "POST")?.headers.get("X-Requested-With"),
-    ).toBe("fetch");
-  });
-
-  it("confirms the email when opened from the link", async () => {
-    const calls = stubFetch({
-      "POST /api/v1/auth/verify-email": () =>
-        jsonResponse(200, { email_verified: true }),
-    });
-    renderAt("/verify-email?token=abc123");
-
-    expect(await screen.findByText("Your email is verified.")).toBeTruthy();
-    expect(calls[0]?.body).toEqual({ token: "abc123" });
-  });
-});
-
-describe("password reset", () => {
-  it("shows the server's neutral message after a reset request", async () => {
-    stubFetch({
-      "POST /api/v1/auth/password-reset/request": () =>
-        jsonResponse(202, {
-          status: "If that address has an account, we've sent a reset link.",
-        }),
-    });
-    const user = userEvent.setup();
-    renderAt("/reset-password");
-
-    await user.type(screen.getByLabelText("Email"), "ada@example.com");
-    await user.click(screen.getByRole("button", { name: "Send reset link" }));
-
-    expect(
-      await screen.findByText(/If that address has an account/),
-    ).toBeTruthy();
-  });
-
-  it("sets a new password from the emailed link", async () => {
-    const calls = stubFetch({
-      "POST /api/v1/auth/password-reset/confirm": () =>
-        jsonResponse(200, { password_reset: true }),
-    });
-    const user = userEvent.setup();
-    renderAt("/reset-password?token=t0k3n");
-
-    await user.type(
-      screen.getByLabelText("New password"),
-      "a brand new password",
-    );
-    await user.click(screen.getByRole("button", { name: "Set new password" }));
-
-    expect(
-      await screen.findByText("Your password has been changed."),
-    ).toBeTruthy();
-    expect(calls[0]?.body).toEqual({
-      token: "t0k3n",
-      new_password: "a brand new password",
-    });
   });
 });
