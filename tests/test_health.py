@@ -16,7 +16,9 @@ async def test_health_returns_503_when_database_unreachable(settings: Settings) 
     bad_engine = build_engine("postgresql+asyncpg://aw:aw@127.0.0.1:1/nope")
     try:
         app = create_app(settings, bad_engine)
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://localhost"
+        ) as client:
             response = await client.get("/api/v1/health")
     finally:
         await bad_engine.dispose()

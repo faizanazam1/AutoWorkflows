@@ -494,25 +494,6 @@ async def test_rotate_revokes_the_old_token_at_once_and_is_audited_without_token
     assert new_token not in audit_text
 
 
-async def test_viewer_reads_but_cannot_change_triggers(
-    workspace_factory: WorkspaceFactory,
-    as_workspace: AsWorkspace,
-) -> None:
-    ws = await workspace_factory.create()
-    editor = await as_workspace(ws.id, "editor")
-    viewer = await as_workspace(ws.id, "viewer")
-    workflow_id, trigger = await _live_webhook(editor)
-
-    assert (await viewer.get(f"{WORKFLOWS}/{workflow_id}/triggers")).status_code == 200
-    create = await viewer.post(
-        f"{WORKFLOWS}/{workflow_id}/triggers", json={"kind": "webhook", "config": {}}
-    )
-    rotate = await viewer.post(f"/api/v1/triggers/{trigger['id']}/rotate")
-
-    assert create.status_code == 403
-    assert rotate.status_code == 403
-
-
 async def test_another_workspace_cannot_see_or_change_triggers(
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
@@ -529,20 +510,3 @@ async def test_another_workspace_cannot_see_or_change_triggers(
     assert (
         await editor_b.patch(f"/api/v1/triggers/{trigger['id']}", json={"config": {}})
     ).status_code == 404
-
-
-async def test_viewer_list_hides_the_url_and_editor_list_shows_it(
-    workspace_factory: WorkspaceFactory,
-    as_workspace: AsWorkspace,
-) -> None:
-    ws = await workspace_factory.create()
-    editor = await as_workspace(ws.id, "editor")
-    viewer = await as_workspace(ws.id, "viewer")
-    workflow_id, trigger = await _live_webhook(editor)
-
-    viewer_items = (await viewer.get(f"{WORKFLOWS}/{workflow_id}/triggers")).json()["items"]
-    editor_items = (await editor.get(f"{WORKFLOWS}/{workflow_id}/triggers")).json()["items"]
-
-    assert viewer_items[0]["id"] == trigger["id"]
-    assert viewer_items[0]["url"] is None
-    assert editor_items[0]["url"] == trigger["url"]

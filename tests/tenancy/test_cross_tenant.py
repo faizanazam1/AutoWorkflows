@@ -8,7 +8,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import memberships, users, workspaces
+from autoworkflows.infra.schema import workflows, workspaces
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
 from tests.harness.database import TestDatabase
 from tests.tenancy.catalog import tenant_table_names
@@ -37,16 +37,16 @@ async def test_workspace_a_rows_are_invisible_to_workspace_b(db: TestDatabase) -
             assert table in TENANT_ROW_FACTORIES, f"{table}: no row factory registered"
             await TENANT_ROW_FACTORIES[table](conn, workspace_a)
 
-    assert "memberships" in tables
+    assert "workflows" in tables
 
     # Write as Workspace A through aw_api: writes are allowed inside the tenant.
-    async with db.owner_engine.begin() as conn:
-        user_id = new_id()
-        await conn.execute(insert(users).values(id=user_id, email=f"w-{user_id}@example.test"))
     async with tenant_transaction(db.api_engine, workspace_a) as conn:
         await conn.execute(
-            insert(memberships).values(
-                id=new_id(), workspace_id=workspace_a, user_id=user_id, role="editor"
+            insert(workflows).values(
+                id=new_id(),
+                workspace_id=workspace_a,
+                name="Written by A",
+                draft={"schema_version": 1, "nodes": [], "edges": []},
             )
         )
 
@@ -78,19 +78,20 @@ async def test_missing_tenant_setting_reads_nothing(db: TestDatabase) -> None:
 
 
 async def test_insert_into_another_workspace_is_rejected(db: TestDatabase) -> None:
-    """WITH CHECK: Workspace B cannot write a membership row that names Workspace A."""
+    """WITH CHECK: Workspace B cannot write a workflow row that names Workspace A."""
     workspace_a = new_id()
     workspace_b = new_id()
     async with db.owner_engine.begin() as conn:
         await ensure_workspace(conn, workspace_a)
         await ensure_workspace(conn, workspace_b)
-        user_id = new_id()
-        await conn.execute(insert(users).values(id=user_id, email=f"x-{user_id}@example.test"))
 
     with pytest.raises(DBAPIError, match="row-level security"):
         async with tenant_transaction(db.api_engine, workspace_b) as conn:
             await conn.execute(
-                insert(memberships).values(
-                    id=new_id(), workspace_id=workspace_a, user_id=user_id, role="viewer"
+                insert(workflows).values(
+                    id=new_id(),
+                    workspace_id=workspace_a,
+                    name="Cross-tenant write",
+                    draft={"schema_version": 1, "nodes": [], "edges": []},
                 )
             )

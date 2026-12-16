@@ -135,10 +135,10 @@ def email_outbox() -> RecordingEmailSender:
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def app_client(app: FastAPI) -> AsyncIterator[AsyncClient]:
-    """Unauthenticated client. Sends X-Requested-With by default (CSRF header, spec "Sessions")."""
+    """A client for the app's own local Workspace. Sends the CSRF header (X-Requested-With)."""
     async with AsyncClient(
         transport=ASGITransport(app=app),
-        base_url="http://test",
+        base_url="http://localhost",
         headers={"X-Requested-With": "test"},
     ) as client:
         yield client
@@ -261,16 +261,16 @@ def app(
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def workspace_factory(db: TestDatabase) -> AsyncIterator[WorkspaceFactory]:
-    """Creates Workspaces (and an owner user) directly in the database, as the owner role."""
+    """Creates extra Workspaces directly in the database, as the owner role."""
     yield WorkspaceFactory(db)
 
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def as_workspace(app: FastAPI) -> AsyncIterator[AsWorkspace]:
-    """Builds clients authenticated as a given Workspace and role, via a dependency override.
+    """Builds clients that act as the local owner of a given Workspace, via a dependency override.
 
-    Use this for tenant routes before/independent of real auth. Real login flows are tested
-    in the auth tests.
+    Use this when a test needs a Workspace other than the app's own local one (tenant isolation,
+    or a test that wants a Workspace with its own settings). `app_client` uses the real local one.
     """
     helper = AsWorkspace(app)
     try:

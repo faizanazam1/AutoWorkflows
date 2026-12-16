@@ -97,27 +97,6 @@ async def test_the_secret_is_stored_encrypted_under_the_first_key(
     assert SECRET.encode() not in bytes(row[2])
 
 
-async def test_editor_can_list_and_read_but_not_create_or_change(
-    owner: AsyncClient, owner_ws: uuid.UUID, as_workspace: AsWorkspace
-) -> None:
-    created = await _create(owner)
-    editor = await as_workspace(owner_ws, "editor")
-    viewer = await as_workspace(owner_ws, "viewer")
-
-    assert (await editor.get(CREDENTIALS)).status_code == 200
-    assert (await editor.get(f"{CREDENTIALS}/{created['id']}")).status_code == 200
-    assert (await viewer.get(CREDENTIALS)).status_code == 403
-
-    denied = await editor.post(
-        CREDENTIALS, json={"name": "other", "kind": "bearer", "secret": {"token": SECRET}}
-    )
-    assert denied.status_code == 403
-    assert (
-        await editor.put(f"{CREDENTIALS}/{created['id']}", json={"name": "renamed"})
-    ).status_code == 403
-    assert (await editor.delete(f"{CREDENTIALS}/{created['id']}")).status_code == 403
-
-
 async def test_a_secret_that_does_not_match_its_kind_is_refused_without_echoing_it(
     owner: AsyncClient,
 ) -> None:

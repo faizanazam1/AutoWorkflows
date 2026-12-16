@@ -1,14 +1,15 @@
-"""The sample Workflows every Guest Workspace starts with (ticket 47, spec "Demo and onboarding").
+"""Starter workflows: the working examples a user can start from (spec "Starter workflows").
 
-Each sample runs with no credentials, no email and no outbound network: it uses only Transform,
-Condition, Delay and Sub-workflow Nodes. The samples are plain Graph JSON, validated and published
-by `api.guest.seed_guest_workspace` through the same checks Publish uses.
+Each starter runs with no credentials, no email and no outbound network: it uses only Transform,
+Condition, Delay and Sub-workflow Nodes. A starter is plain Graph JSON. `api.routes.starters`
+creates a new Workflow from one, through the same checks Publish uses where it publishes.
 
-Samples read their Test Run payload as optional. The Test Run panel starts with `{}`, so each one
+Starters read their Test Run payload as optional. The Test Run panel starts with `{}`, so each one
 must still succeed without a payload, and it shows something sensible when it gets one.
 
-The list is in seeding order. A sample may refer to an earlier one by its `key` (the Sub-workflow
-in "Parent and child" calls "Hello, world"), and that reference is filled in when it is seeded.
+A starter may refer to an earlier one by its `key` (the Sub-workflow in "Parent and child" calls
+"Hello, world"). It lists those keys in `requires`: creating the starter also creates and
+publishes the Workflows it calls, because a Sub-workflow can call only a published Workflow.
 """
 
 import uuid
@@ -25,10 +26,13 @@ Build = Callable[[Mapping[str, uuid.UUID]], Graph]
 class SampleWorkflow:
     key: str
     name: str
+    description: str
     build: Build
     # The Workflow's output Expression. It is the Run's output, and a Sub-workflow's output for
     # its parent, so each sample names its last Step.
     output_expression: str
+    # Keys of the starters this one calls. They are created and published with it.
+    requires: tuple[str, ...] = ()
 
 
 def _node(key: str, node_type: str, name: str, **config: Any) -> dict[str, Any]:
@@ -126,8 +130,34 @@ def _parent(ids: Mapping[str, uuid.UUID]) -> Graph:
 
 
 SAMPLES: tuple[SampleWorkflow, ...] = (
-    SampleWorkflow("hello", "Hello, world", _hello, "steps.greet.output"),
-    SampleWorkflow("router", "Order router", _router, "steps.merge.output"),
-    SampleWorkflow("steady", "Slow and steady", _steady, "steps.report.output"),
-    SampleWorkflow("parent", "Parent and child", _parent, "steps.call.output"),
+    SampleWorkflow(
+        "hello",
+        "Hello, world",
+        "Greets whoever is in the payload, or the world. The smallest working Workflow.",
+        _hello,
+        "steps.greet.output",
+    ),
+    SampleWorkflow(
+        "router",
+        "Order router",
+        "Sends large orders down a priority route and the rest down a standard one.",
+        _router,
+        "steps.merge.output",
+    ),
+    SampleWorkflow(
+        "steady",
+        "Slow and steady",
+        "Waits a few seconds, then reports how long it waited.",
+        _steady,
+        "steps.report.output",
+    ),
+    SampleWorkflow(
+        "parent",
+        "Parent and child",
+        "Calls the Hello, world Workflow as a Sub-workflow and returns its answer.",
+        _parent,
+        "steps.call.output",
+        requires=("hello",),
+    ),
 )
+STARTERS_BY_KEY = {sample.key: sample for sample in SAMPLES}

@@ -309,7 +309,7 @@ async def test_enable_and_disable_toggle_and_only_real_changes_are_audited(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     created = await _create(owner)
     await _publish_draft(owner, created["id"], _draft([_node("a")]))
 
@@ -370,7 +370,7 @@ async def test_archive_is_audited_once(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     created = await _create(owner)
 
     await owner.delete(f"{API}/{created['id']}")
@@ -381,29 +381,6 @@ async def test_archive_is_audited_once(
 
 
 # ---- roles -----------------------------------------------------------------------------
-
-
-async def test_viewer_can_read_versions_but_not_mutate(
-    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
-) -> None:
-    ws = await workspace_factory.create()
-    editor = await as_workspace(ws.id, "editor")
-    viewer = await as_workspace(ws.id, "viewer")
-    created = await _create(editor)
-    version = await _publish_draft(editor, created["id"], _draft([_node("a")]))
-    wf = created["id"]
-
-    assert (await viewer.post(_url(wf, "publish"))).status_code == 403
-    rollback = await viewer.post(_url(wf, "rollback"), json={"version_id": version["id"]})
-    assert rollback.status_code == 403
-    assert rollback.json()["code"] == "forbidden"
-    assert (await viewer.post(_url(wf, "enable"))).status_code == 403
-    assert (await viewer.post(_url(wf, "disable"))).status_code == 403
-    assert (await viewer.delete(f"{API}/{wf}")).status_code == 403
-
-    assert (await viewer.get(_url(wf, "versions"))).status_code == 200
-    assert (await viewer.get(_url(wf, "versions", version["id"]))).status_code == 200
-    assert (await _workflow(viewer, wf))["archived_at"] is None
 
 
 # ---- tenancy ---------------------------------------------------------------------------
@@ -455,7 +432,7 @@ async def test_audit_entries_record_publish_rollback_enable_disable_and_archive(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     created = await _create(owner)
     wf = created["id"]
     first = await _publish_draft(owner, wf, _draft([_node("a")]))
@@ -485,8 +462,7 @@ async def test_audit_entries_record_publish_rollback_enable_disable_and_archive(
     assert entries[4]["diff"] == {"enabled": {"from": True, "to": False}}
     assert entries[5]["diff"] == {"archived": {"from": False, "to": True}}
     for entry in entries:
-        assert entry["actor_user_id"] == str(ws.owner_user_id)
-        assert entry["actor_api_key_id"] is None
+        assert entry["actor"] == "local"
         assert entry["target_type"] == "workflow"
 
 
@@ -494,7 +470,7 @@ async def test_rollback_to_the_active_version_writes_no_audit(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     created = await _create(owner)
     wf = created["id"]
     current = await _publish_draft(owner, wf, _draft([_node("a")]))
@@ -522,36 +498,7 @@ async def test_publish_times_come_from_the_database_clock(
     assert gap == timedelta(minutes=10)
 
 
-# ---- author of a version, and Body Workflow updates (ticket 55) -------------------------------
-
-
-async def test_version_listing_names_the_author_by_email(
-    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
-) -> None:
-    ws = await workspace_factory.create()
-    client = await as_workspace(ws.id, "editor", user_id=ws.owner_user_id)
-    created = await _create(client)
-    version = await _publish_draft(client, created["id"], _draft([_node("a")]))
-
-    listing = (await client.get(_url(created["id"], "versions"))).json()
-
-    assert listing["items"][0]["id"] == version["id"]
-    assert listing["items"][0]["created_by"] == str(ws.owner_user_id)
-    assert listing["items"][0]["created_by_email"] == f"owner-{ws.owner_user_id}@example.test"
-
-
-async def test_version_listing_has_no_author_for_a_version_without_one(
-    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
-) -> None:
-    ws = await workspace_factory.create()
-    client = await as_workspace(ws.id, "editor")
-    created = await _create(client)
-    await _publish_draft(client, created["id"], _draft([_node("a")]))
-
-    listing = (await client.get(_url(created["id"], "versions"))).json()
-
-    assert listing["items"][0]["created_by"] is None
-    assert listing["items"][0]["created_by_email"] is None
+# ---- Body Workflow updates (ticket 55) --------------------------------------------------------
 
 
 def _body_draft(body_id: str) -> dict[str, Any]:

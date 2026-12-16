@@ -164,7 +164,7 @@ async def test_a_timed_out_root_run_fires_the_error_workflow(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await _published_error_workflow(owner)
     await _set_error_workflow(owner, alerts_id)
     workflow_id = await publish_workflow(owner, graph([node("a")]), name="Slow")

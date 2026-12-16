@@ -1,4 +1,4 @@
-"""Workspace settings: read for any role, change for the owner (audited in the same transaction)."""
+"""Workspace settings of the one local Workspace (changes are audited in the same transaction)."""
 
 import uuid
 from typing import Any
@@ -45,13 +45,12 @@ class WorkspacePatch(BaseModel):
 
 def _workspace_body(row: Any) -> dict[str, Any]:
     settings = {**row.settings, ERROR_WORKFLOW_KEY: row.error_workflow_id}
-    return {"id": row.id, "name": row.name, "kind": row.kind, "settings": settings}
+    return {"id": row.id, "name": row.name, "settings": settings}
 
 
 _COLUMNS = (
     workspaces.c.id,
     workspaces.c.name,
-    workspaces.c.kind,
     workspaces.c.settings,
     workspaces.c.error_workflow_id,
 )
@@ -139,8 +138,6 @@ async def patch_workspace(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 action="workspace.settings_changed",
                 target_type="workspace",
                 target_id=str(ctx.workspace_id),

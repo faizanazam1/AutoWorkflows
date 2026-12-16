@@ -21,7 +21,7 @@ from sqlalchemy import insert, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import memberships, users, workspaces
+from autoworkflows.infra.schema import workspaces
 from autoworkflows.infra.settings import DEV_SECRET_KEYS
 from tests.harness.database import TestDatabase
 
@@ -32,25 +32,12 @@ POLL_S = 0.1
 
 
 async def create_workspaces(owner: AsyncEngine, count: int, prefix: str) -> list[uuid.UUID]:
-    """Workspaces with one owner each, inserted in one transaction. Owners are not used to log in;
-    the tests act as them through AsWorkspace."""
+    """Workspaces, inserted in one transaction. The tests act in them through AsWorkspace."""
     ids: list[uuid.UUID] = []
     async with owner.begin() as conn:
         for number in range(count):
-            ws_id, user_id = new_id(), new_id()
-            await conn.execute(
-                insert(workspaces).values(id=ws_id, name=f"{prefix} {number}", kind="normal")
-            )
-            await conn.execute(
-                insert(users).values(
-                    id=user_id, email=f"owner-{user_id}@example.test", password_hash=None
-                )
-            )
-            await conn.execute(
-                insert(memberships).values(
-                    id=new_id(), workspace_id=ws_id, user_id=user_id, role="owner"
-                )
-            )
+            ws_id = new_id()
+            await conn.execute(insert(workspaces).values(id=ws_id, name=f"{prefix} {number}"))
             ids.append(ws_id)
     return ids
 

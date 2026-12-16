@@ -13,13 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import audit_log
 
+# The one actor: the local owner. Defined here so infra does not import the api package.
+LOCAL_ACTOR = "local"
+
 
 async def write_audit(
     conn: AsyncConnection,
     *,
     workspace_id: uuid.UUID,
-    actor_user_id: uuid.UUID | None,
-    actor_api_key_id: uuid.UUID | None,
+    actor: str = LOCAL_ACTOR,
     action: str,
     target_type: str,
     target_id: str | None,
@@ -29,8 +31,7 @@ async def write_audit(
         insert(audit_log).values(
             id=new_id(),
             workspace_id=workspace_id,
-            actor_user_id=actor_user_id,
-            actor_api_key_id=actor_api_key_id,
+            actor=actor,
             action=action,
             target_type=target_type,
             target_id=target_id,

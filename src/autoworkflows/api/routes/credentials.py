@@ -1,7 +1,7 @@
 """Credentials: write-only secrets that Workflows reference by id (spec "Secrets"; stories 83, 86).
 
-Owners create, rename, rotate and delete. Editors and owners list and read them, since an editor
-must be able to pick one for an HTTP Node. No response carries a secret value, and no audit diff
+Create, rename, rotate and delete. List and read give metadata only, so a Node can offer them
+for picking. No response carries a secret value, and no audit diff
 does.
 
 The secret is validated (domain/credentials.py), encrypted with the current key of the keyring
@@ -228,8 +228,6 @@ async def create_credential(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 action="credential.created",
                 target_type="credential",
                 target_id=str(credential_id),
@@ -306,8 +304,6 @@ async def update_credential(
                 await write_audit(
                     conn,
                     workspace_id=ctx.workspace_id,
-                    actor_user_id=ctx.user_id,
-                    actor_api_key_id=ctx.api_key_id,
                     action="credential.updated",
                     target_type="credential",
                     target_id=str(credential_id),
@@ -345,8 +341,6 @@ async def delete_credential(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
-            actor_user_id=ctx.user_id,
-            actor_api_key_id=ctx.api_key_id,
             action="credential.deleted",
             target_type="credential",
             target_id=str(credential_id),

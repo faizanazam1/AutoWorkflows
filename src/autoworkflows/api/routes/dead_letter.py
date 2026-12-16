@@ -1,7 +1,7 @@
 """The Dead-letter queue (spec "Cancellation, Replay and Re-run", stories 32-36; ticket 21).
 
 An item is an Unhandled failure: a Step that failed with no `error` Edge, in a failed Run that
-has not been replayed yet (no Run has replay_of_run_id pointing at it). Any role may read it.
+has not been replayed yet (no Run has replay_of_run_id pointing at it).
 It is a plain query inside the tenant transaction, so Row-Level Security limits it to the
 caller's Workspace. Newest first, by Step id.
 """

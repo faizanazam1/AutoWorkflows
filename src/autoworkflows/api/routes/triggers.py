@@ -1,6 +1,6 @@
 """Trigger management (ticket 34): create, list, edit, delete and rotate webhook Triggers.
 
-Editors and owners change Triggers. Any role reads them. Every change is audited in the same
+Every change is audited in the same
 transaction, and no audit diff holds a webhook token. A token is shown in `url`, and only there.
 
 Cron Triggers (ticket 36) take `{expression, timezone}`. Their `next_fire_at` is computed from the
@@ -71,17 +71,16 @@ def _webhook_url(request: Request, token: str) -> str:
     return f"{base}/hooks/{token}"
 
 
-def _trigger_body(request: Request, row: Any, *, show_url: bool = True) -> dict[str, Any]:
-    """The public shape. The token leaves only as part of `url`, and only for editors and owners:
-    the URL is a capability that starts Runs, so a viewer must not be able to use it. Only a
-    webhook Trigger has a URL. `next_fire_at` is set for a cron Trigger and null otherwise."""
+def _trigger_body(request: Request, row: Any) -> dict[str, Any]:
+    """The public shape. The token leaves only as part of `url`. Only a webhook Trigger has a
+    URL. `next_fire_at` is set for a cron Trigger and null otherwise."""
     token = row["webhook_token"]
     return {
         "id": row["id"],
         "workflow_id": row["workflow_id"],
         "kind": row["kind"],
         "config": row["config"],
-        "url": _webhook_url(request, token) if show_url and token is not None else None,
+        "url": _webhook_url(request, token) if token is not None else None,
         "next_fire_at": row["next_fire_at"],
         # A polling Trigger's failure count, and why it is disabled (null while it is enabled).
         "consecutive_failures": row["consecutive_failures"],
@@ -296,8 +295,6 @@ async def create_trigger(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
-            actor_user_id=ctx.user_id,
-            actor_api_key_id=ctx.api_key_id,
             action="trigger.created",
             target_type="trigger",
             target_id=str(trigger_id),
@@ -330,7 +327,7 @@ async def list_triggers(
         if exists is None:
             raise ProblemError(404, "not_found", "Workflow not found")
         rows = [dict(row) for row in (await conn.execute(query)).mappings().all()]
-    bodies = [_trigger_body(request, row, show_url=ctx.can_edit) for row in rows]
+    bodies = [_trigger_body(request, row) for row in rows]
     return page(bodies, limit, lambda body: body["id"])
 
 
@@ -397,8 +394,6 @@ async def update_trigger(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 action="trigger.updated",
                 target_type="trigger",
                 target_id=str(trigger_id),
@@ -420,8 +415,6 @@ async def delete_trigger(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
-            actor_user_id=ctx.user_id,
-            actor_api_key_id=ctx.api_key_id,
             action="trigger.deleted",
             target_type="trigger",
             target_id=str(trigger_id),
@@ -458,8 +451,6 @@ async def rotate_trigger_token(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
-            actor_user_id=ctx.user_id,
-            actor_api_key_id=ctx.api_key_id,
             action="trigger.token_rotated",
             target_type="trigger",
             target_id=str(trigger_id),

@@ -9,11 +9,11 @@ from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from autoworkflows.api.csrf import CsrfHeaderMiddleware
+from autoworkflows.api.host_guard import HostAllowlistMiddleware
 from autoworkflows.api.problems import install_problem_handlers
-from autoworkflows.api.routes.api_keys import router as api_keys_router
 from autoworkflows.api.routes.approvals import router as approvals_router
 from autoworkflows.api.routes.audit import router as audit_router
-from autoworkflows.api.routes.auth import router as auth_router
+from autoworkflows.api.routes.credential_kinds import router as credential_kinds_router
 from autoworkflows.api.routes.credentials import router as credentials_router
 from autoworkflows.api.routes.dead_letter import router as dead_letter_router
 from autoworkflows.api.routes.health import router as health_router
@@ -21,8 +21,12 @@ from autoworkflows.api.routes.hooks import router as hooks_router
 from autoworkflows.api.routes.node_types import router as node_types_router
 from autoworkflows.api.routes.run_events import router as run_events_router
 from autoworkflows.api.routes.runs import router as runs_router
+from autoworkflows.api.routes.starters import router as starters_router
+from autoworkflows.api.routes.system import router as system_router
 from autoworkflows.api.routes.test_runs import router as test_runs_router
 from autoworkflows.api.routes.triggers import router as triggers_router
+from autoworkflows.api.routes.workflow_overview import router as workflow_overview_router
+from autoworkflows.api.routes.workflow_transfer import router as workflow_transfer_router
 from autoworkflows.api.routes.workflow_versions import router as workflow_versions_router
 from autoworkflows.api.routes.workflows import router as workflows_router
 from autoworkflows.api.routes.workspace import router as workspace_router
@@ -96,14 +100,21 @@ def create_app(
     app.state.run_stream_hub = RunStreamHub(engine.url)
     install_problem_handlers(app)
     app.add_middleware(CsrfHeaderMiddleware)
+    # Added last, so it runs first: an unknown Host is refused before anything else. No CORS
+    # middleware is installed on purpose: the API answers no cross-origin request.
+    app.add_middleware(HostAllowlistMiddleware, allowed_hosts=settings.allowed_hosts)
     app.include_router(health_router, prefix="/api/v1")
-    app.include_router(auth_router, prefix="/api/v1")
+    app.include_router(system_router, prefix="/api/v1")
     app.include_router(workspace_router, prefix="/api/v1")
     app.include_router(audit_router, prefix="/api/v1")
+    # The fixed paths (/workflows/overview, /workflows/import) go before /workflows/{id}.
+    app.include_router(workflow_overview_router, prefix="/api/v1")
+    app.include_router(workflow_transfer_router, prefix="/api/v1")
     app.include_router(workflows_router, prefix="/api/v1")
+    app.include_router(starters_router, prefix="/api/v1")
     app.include_router(node_types_router, prefix="/api/v1")
     app.include_router(workflow_versions_router, prefix="/api/v1")
-    app.include_router(api_keys_router, prefix="/api/v1")
+    app.include_router(credential_kinds_router, prefix="/api/v1")
     app.include_router(credentials_router, prefix="/api/v1")
     app.include_router(runs_router, prefix="/api/v1")
     app.include_router(test_runs_router, prefix="/api/v1")

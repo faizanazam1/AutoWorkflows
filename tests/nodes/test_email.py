@@ -14,7 +14,7 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import text, update
 
-from autoworkflows.infra.schema import users
+from autoworkflows.infra.schema import workspaces
 from tests.harness.auth import AsWorkspace, CreatedWorkspace, WorkspaceFactory
 from tests.harness.database import TestDatabase
 from tests.harness.engine import EngineHarness
@@ -24,27 +24,20 @@ from tests.harness.workflows import edge, graph, node, publish_workflow
 WORKFLOWS = "/api/v1/workflows"
 RUNS = "/api/v1/runs"
 SEND = "/v3/smtp/email"
+OWNER_EMAIL = "owner@example.test"
 
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def owner_ws(workspace_factory: WorkspaceFactory, db: TestDatabase) -> CreatedWorkspace:
-    """A Workspace whose owner has a verified email address (the normal case)."""
+    """A Workspace that has an address to send Workflow email to (the normal case)."""
     ws = await workspace_factory.create()
-    await _verify(db, ws)
-    return ws
-
-
-async def _verify(db: TestDatabase, ws: CreatedWorkspace) -> None:
     async with db.owner_engine.begin() as conn:
         await conn.execute(
-            update(users)
-            .where(users.c.id == ws.owner_user_id)
-            .values(email_verified_at=text("app_now()"))
+            update(workspaces)
+            .where(workspaces.c.id == ws.id)
+            .values(settings={"email_to": OWNER_EMAIL})
         )
-
-
-def _owner_email(ws: CreatedWorkspace) -> str:
-    return f"owner-{ws.owner_user_id}@example.test"
+    return ws
 
 
 def _email_node(key: str = "mail", **config: Any) -> dict[str, Any]:
@@ -88,10 +81,10 @@ def _accepted(scripted_http: ScriptedHttpServer) -> None:
     scripted_http.script(SEND, Reply.json({"messageId": "<m-1@brevo>"}, status=201))
 
 
-# ---- sending to the verified owner -----------------------------------------------------------
+# ---- sending to the Workspace address ---------------------------------------------------------
 
 
-async def test_the_email_goes_to_the_owner_verified_address_with_templates_rendered(
+async def test_the_email_goes_to_the_workspace_address_with_templates_rendered(
     owner_ws: CreatedWorkspace,
     as_workspace: AsWorkspace,
     engine_harness: EngineHarness,
@@ -108,19 +101,19 @@ async def test_the_email_goes_to_the_owner_verified_address_with_templates_rende
     sent = request.headers
     assert sent["api-key"] == "test-key"
     body = _json(request.body)
-    assert body["to"] == [{"email": _owner_email(owner_ws)}]
+    assert body["to"] == [{"email": OWNER_EMAIL}]
     assert body["subject"] == "Hello Ada"
     assert body["textContent"] == "Hi Ada"
     assert body["sender"]["email"] == "noreply@example.test"
 
 
-async def test_an_unverified_owner_address_is_never_a_target(
+async def test_a_workspace_with_no_address_has_nowhere_to_send(
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
     engine_harness: EngineHarness,
     scripted_http: ScriptedHttpServer,
 ) -> None:
-    ws = await workspace_factory.create()  # the owner's email is not verified
+    ws = await workspace_factory.create()  # no `email_to` setting
     client = await as_workspace(ws.id, "owner")
     _accepted(scripted_http)
 
@@ -128,24 +121,6 @@ async def test_an_unverified_owner_address_is_never_a_target(
 
     assert step["status"] == "failed"
     assert step["error"]["error_class"] == "email_unverified"
-    assert scripted_http.requests(SEND) == []
-
-
-async def test_a_guest_workspace_cannot_send_email(
-    db: TestDatabase,
-    workspace_factory: WorkspaceFactory,
-    as_workspace: AsWorkspace,
-    engine_harness: EngineHarness,
-    scripted_http: ScriptedHttpServer,
-) -> None:
-    guest = await workspace_factory.create(kind="guest")
-    client = await as_workspace(guest.id, "owner")
-    _accepted(scripted_http)
-
-    _run, step = await _run_email(client, engine_harness)
-
-    assert step["status"] == "failed"
-    assert step["error"]["error_class"] == "email_guest_workspace"
     assert scripted_http.requests(SEND) == []
 
 

@@ -148,24 +148,6 @@ async def test_pending_approvals_are_listed_newest_first_one_page_at_a_time(
     assert second_page["items"][0]["id"] < first_page["items"][0]["id"]
 
 
-async def test_a_viewer_sees_pending_approvals_and_cannot_decide(
-    workspace_factory: WorkspaceFactory,
-    as_workspace: AsWorkspace,
-    engine_harness: EngineHarness,
-) -> None:
-    ws = await workspace_factory.create()
-    editor = await as_workspace(ws.id, "editor")
-    viewer = await as_workspace(ws.id, "viewer")
-    run_id, _ = await _start(editor, _gate_graph({}))
-    await engine_harness.run_until_idle()
-    approval_id = await _only_approval_id(viewer)
-
-    decided = await _decide(viewer, approval_id)
-
-    assert decided.status_code == 403
-    assert (await steps_by_key(editor, run_id))["gate"]["status"] == "waiting"
-
-
 async def test_a_decision_on_another_workspaces_approval_is_not_found(
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
@@ -193,8 +175,7 @@ async def test_approve_resumes_the_step_on_the_approved_port(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    approver = ws.owner_user_id
-    client = await as_workspace(ws.id, "editor", user_id=approver)
+    client = await as_workspace(ws.id)
     run_id, _ = await _start(client, _gate_graph({}))
     await engine_harness.run_until_idle()
     approval_id = await _only_approval_id(client)
@@ -204,7 +185,7 @@ async def test_approve_resumes_the_step_on_the_approved_port(
     body = response.json()
     assert body["decision"] == "approved"
     assert body["comment"] == "looks good"
-    assert body["decided_by"] == str(approver)
+    assert body["decided_by"] == "local"
     assert body["decided_at"] is not None
 
     await engine_harness.run_until_idle()
@@ -273,9 +254,8 @@ async def test_a_decision_is_recorded_in_the_audit_log(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    approver = ws.owner_user_id
-    editor = await as_workspace(ws.id, "editor", user_id=approver)
-    owner = await as_workspace(ws.id, "owner")
+    editor = await as_workspace(ws.id)
+    owner = await as_workspace(ws.id)
     await _start(editor, _gate_graph({}))
     await engine_harness.run_until_idle()
     approval_id = await _only_approval_id(editor)
@@ -286,7 +266,7 @@ async def test_a_decision_is_recorded_in_the_audit_log(
     assert len(decided) == 1
     assert decided[0]["target_type"] == "approval"
     assert decided[0]["target_id"] == approval_id
-    assert decided[0]["actor_user_id"] == str(approver)
+    assert decided[0]["actor"] == "local"
     assert decided[0]["diff"]["comment"] == "ok"
 
 

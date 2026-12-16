@@ -214,23 +214,6 @@ async def test_name_is_required_and_bounded(
 # ---- roles -----------------------------------------------------------------------------
 
 
-async def test_viewer_can_read_but_not_create_or_patch(
-    workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
-) -> None:
-    ws = await workspace_factory.create()
-    editor = await as_workspace(ws.id, "editor")
-    viewer = await as_workspace(ws.id, "viewer")
-    created = await _create(editor)
-
-    assert (await viewer.post(API, json={"name": "Nope"})).status_code == 403
-    patch = await viewer.patch(f"{API}/{created['id']}", json={"name": "Renamed"})
-    assert patch.status_code == 403
-    assert patch.json()["code"] == "forbidden"
-
-    assert (await viewer.get(API)).status_code == 200
-    assert (await viewer.get(f"{API}/{created['id']}")).status_code == 200
-
-
 # ---- read and pagination ---------------------------------------------------------------
 
 

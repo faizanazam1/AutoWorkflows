@@ -119,7 +119,9 @@ async def test_one_trigger_takes_a_thousand_posts(
     path = await _live_webhook(editor, "Single trigger")
     deliveries = [Delivery(path, f"a-{n}", {"n": n}) for n in range(POSTS)]
 
-    async with AsyncClient(transport=ASGITransport(app=load_app), base_url="http://test") as intake:
+    async with AsyncClient(
+        transport=ASGITransport(app=load_app), base_url="http://localhost"
+    ) as intake:
         sent, wall_s = await _send_all(intake, deliveries)
 
     statuses = Counter(item.status for item in sent)
@@ -156,7 +158,9 @@ async def test_a_thousand_posts_over_a_hundred_triggers_and_retries(
     paths = [await _live_webhook(editor, f"Spread {number}") for number in range(TRIGGERS)]
     deliveries = [Delivery(paths[n % TRIGGERS], f"b-{n}", {"n": n}) for n in range(POSTS)]
 
-    async with AsyncClient(transport=ASGITransport(app=load_app), base_url="http://test") as intake:
+    async with AsyncClient(
+        transport=ASGITransport(app=load_app), base_url="http://localhost"
+    ) as intake:
         sent, wall_s = await _send_all(intake, deliveries)
         assert Counter(item.status for item in sent) == {202: POSTS}
 

@@ -81,7 +81,7 @@ async def test_failed_root_run_fires_the_error_workflow_once_with_the_spec_paylo
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await _published_error_workflow(owner)
     failing_id = await _failing_workflow(owner)
     await _set_error_workflow(owner, alerts_id)
@@ -128,7 +128,7 @@ async def test_failed_steps_list_only_the_unhandled_failures(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await _published_error_workflow(owner)
     # "a" fails but is handled by its error edge; "b" is an unhandled failure that fails the Run.
     draft = graph(
@@ -158,7 +158,7 @@ async def test_a_succeeded_run_does_not_fire(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await _published_error_workflow(owner)
     healthy_id = await publish_workflow(owner, graph([node("a")]), name="Healthy")
     await _set_error_workflow(owner, alerts_id)
@@ -176,7 +176,7 @@ async def test_a_failing_error_workflow_run_does_not_fire_itself(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     # The error workflow itself fails, so its Run fails with trigger_kind error_workflow.
     alerts_id = await _failing_workflow(owner, name="Broken alerts")
     assert (await owner.post(f"{WORKFLOWS}/{alerts_id}/enable")).status_code == 200
@@ -200,7 +200,7 @@ async def test_a_failed_manual_run_of_the_error_workflow_does_not_fire_itself(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await _failing_workflow(owner, name="Self-failing alerts")
     assert (await owner.post(f"{WORKFLOWS}/{alerts_id}/enable")).status_code == 200
     await _set_error_workflow(owner, alerts_id)
@@ -218,7 +218,7 @@ async def test_a_disabled_error_workflow_is_skipped_and_the_run_still_fails(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     # Published but never enabled.
     alerts_id = await publish_workflow(owner, graph([node("alert")]), name="Disabled alerts")
     failing_id = await _failing_workflow(owner)
@@ -238,7 +238,7 @@ async def test_an_archived_error_workflow_is_skipped(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await _published_error_workflow(owner)
     failing_id = await _failing_workflow(owner)
     await _set_error_workflow(owner, alerts_id)
@@ -261,7 +261,7 @@ async def test_a_cancelled_run_does_not_fire(
     executor then returns a failure: that completion is fenced on the lease the cancel revoked,
     so the Run never finishes `failed`."""
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await _published_error_workflow(owner)
     await _set_error_workflow(owner, alerts_id)
     blocking_id = await publish_workflow(owner, graph([hook_node("a")]), name="Blocking")

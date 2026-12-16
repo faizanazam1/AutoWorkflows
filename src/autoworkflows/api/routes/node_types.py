@@ -2,7 +2,7 @@
 
 Each registered Node type is listed with the ports its handles are drawn from, the fields that
 hold raw JSONata Expressions (so the editor can rename Step references in them), and the JSON
-Schema of its config. Any signed-in caller can read it; the catalog is the same for every
+Schema of its config. The catalog is the same for every
 Workspace.
 """
 

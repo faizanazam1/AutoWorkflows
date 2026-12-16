@@ -409,24 +409,6 @@ async def test_an_archived_workflow_refuses_new_runs(
     assert response.json()["code"] == "workflow_archived"
 
 
-async def test_a_viewer_cannot_start_a_run_but_can_read_it(
-    workspace_factory: WorkspaceFactory,
-    as_workspace: AsWorkspace,
-    engine_harness: EngineHarness,
-) -> None:
-    ws = await workspace_factory.create()
-    editor = await as_workspace(ws.id, "editor")
-    viewer = await as_workspace(ws.id, "viewer")
-    workflow_id = await publish_workflow(editor, _linear_graph())
-
-    refused = await viewer.post(f"{WORKFLOWS}/{workflow_id}/runs", json={})
-    assert refused.status_code == 403
-
-    run_id = (await _start(editor, workflow_id))["id"]
-    await engine_harness.run_until_idle()
-    assert (await _run(viewer, run_id))["status"] == "succeeded"
-
-
 async def test_another_workspace_cannot_see_or_start_runs(
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
