@@ -7,6 +7,11 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    env:
+      # Images come from AWS's public mirror of the Docker official images, because Docker Hub
+      # rate-limits GitHub's shared runners. Ryuk (testcontainers' cleanup container) is only on
+      # Docker Hub, and the runner is discarded after the job, so it is turned off here.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

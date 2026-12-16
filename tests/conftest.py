@@ -65,7 +65,7 @@ def alembic_config(url: str) -> Config:
 @pytest.fixture(scope="session")
 def postgres_server() -> Iterator[ServerAddress]:
     """One Postgres 17 container, with aw_template migrated to head."""
-    with PostgresContainer("postgres:17") as pg:
+    with PostgresContainer("public.ecr.aws/docker/library/postgres:17") as pg:
         server = ServerAddress(
             host=pg.get_container_host_ip(),
             port=int(pg.get_exposed_port(5432)),
