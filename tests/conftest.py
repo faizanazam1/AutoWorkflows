@@ -62,6 +62,18 @@ def alembic_config(url: str) -> Config:
     return cfg
 
 
+async def _unmark_and_drop_template(server: ServerAddress) -> None:
+    """Drop a template left over from an earlier run on an external server."""
+    conn = await server.connect("postgres")
+    try:
+        exists = await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", TEMPLATE_DB)
+        if exists:
+            await conn.execute(f'ALTER DATABASE "{TEMPLATE_DB}" WITH IS_TEMPLATE false')
+    finally:
+        await conn.close()
+    await drop_database(server, TEMPLATE_DB)
+
+
 @pytest.fixture(scope="session")
 def postgres_server() -> Iterator[ServerAddress]:
     """One Postgres 17 container, with aw_template migrated to head.
@@ -73,7 +85,7 @@ def postgres_server() -> Iterator[ServerAddress]:
     if external:
         host, port, user, password = external.split(":", 3)
         server = ServerAddress(host=host, port=int(port), user=user, password=password)
-        asyncio.run(drop_database(server, TEMPLATE_DB))
+        asyncio.run(_unmark_and_drop_template(server))
         asyncio.run(create_template(server))
         command.upgrade(alembic_config(server.url(TEMPLATE_DB)), "head")
         asyncio.run(mark_template(server))
