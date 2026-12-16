@@ -1,6 +1,6 @@
 """Manual Runs and their Steps (spec "Running, observing and recovering").
 
-Starting a Run needs the editor role. Reading needs any role. A manual Run does not require the
+A manual Run does not require the
 Workflow to be enabled: `enabled` pauses automatic Triggers only. Archived Workflows and
 unpublished ones are refused by run creation itself.
 
@@ -249,8 +249,6 @@ async def _start_from_run(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
-            actor_user_id=ctx.user_id,
-            actor_api_key_id=ctx.api_key_id,
             action=f"run.{'replayed' if action == 'replay' else 'rerun'}",
             target_type="run",
             target_id=str(new_id),
@@ -331,8 +329,6 @@ async def cancel_run(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 action="run.cancelled",
                 target_type="run",
                 target_id=str(run_id),

@@ -4,8 +4,6 @@ The editor needs each type's ports to draw handles, its expression fields to ren
 references, and its config JSON Schema for the generated forms (ticket 44).
 """
 
-from httpx import AsyncClient
-
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 
 API = "/api/v1/node-types"
@@ -55,11 +53,6 @@ async def test_config_schema_is_the_json_schema_of_the_config_model(
     assert schema["type"] == "object"
     assert "expression" in schema["properties"]
     assert "expression" in schema["required"]
-
-
-async def test_requires_a_signed_in_caller(app_client: AsyncClient) -> None:
-    response = await app_client.get(API)
-    assert response.status_code == 401
 
 
 async def test_config_fields_carry_the_widget_markers_the_editor_reads(

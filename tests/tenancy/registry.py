@@ -14,11 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import (
-    api_keys,
     approvals,
     audit_log,
     credentials,
-    memberships,
     poll_seen_keys,
     rate_limit_buckets,
     run_events,
@@ -28,7 +26,6 @@ from autoworkflows.infra.schema import (
     step_runs,
     triggers,
     usage_counters,
-    users,
     workflow_versions,
     workflows,
     workspaces,
@@ -37,11 +34,7 @@ from autoworkflows.infra.schema import (
 # Tables in schema public that are deliberately not tenant tables, each with its reason.
 TENANT_TABLE_ALLOWLIST: dict[str, str] = {
     "alembic_version": "migration bookkeeping, not application data",
-    "users": "global identity table: a user can belong to many Workspaces",
     "workspaces": "tenant root: its RLS policy is on id, checked by a dedicated test",
-    "sessions": "global login sessions: a token hash and the Workspace the session acts in",
-    "email_tokens": "global single-use email links: hold only a token hash, no tenant data",
-    "login_attempts": "global failed-login log for throttling: IP and email, no tenant data",
     "crypto_canary": "global encryption canary: one ciphertext that checks the keyring at startup",
     "platform_usage_counters": "global platform email budget per UTC day: metric and count only",
     "jobs": "global system Jobs queue: system work spans Workspaces; workspace_id only names the "
@@ -57,20 +50,6 @@ async def ensure_workspace(conn: AsyncConnection, workspace_id: uuid.UUID) -> No
     exists = await conn.execute(select(workspaces.c.id).where(workspaces.c.id == workspace_id))
     if exists.first() is None:
         await conn.execute(insert(workspaces).values(id=workspace_id, name=f"ws-{workspace_id}"))
-
-
-async def _membership_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
-    await ensure_workspace(conn, workspace_id)
-    user_id = new_id()
-    await conn.execute(insert(users).values(id=user_id, email=f"user-{user_id}@example.test"))
-    await conn.execute(
-        insert(memberships).values(
-            id=new_id(),
-            workspace_id=workspace_id,
-            user_id=user_id,
-            role="owner",
-        )
-    )
 
 
 async def _audit_log_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
@@ -95,20 +74,6 @@ async def _workflow_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
             workspace_id=workspace_id,
             name="Test workflow",
             draft={"schema_version": 1, "nodes": [], "edges": []},
-        )
-    )
-
-
-async def _api_key_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
-    await ensure_workspace(conn, workspace_id)
-    await conn.execute(
-        insert(api_keys).values(
-            id=new_id(),
-            workspace_id=workspace_id,
-            name="Test key",
-            prefix=secrets.token_hex(4),
-            secret_hash=hashlib.sha256(secrets.token_bytes(32)).digest(),
-            role="viewer",
         )
     )
 
@@ -360,10 +325,8 @@ TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "rate_limit_buckets": _rate_limit_bucket_row,
     "side_effects": _side_effect_row,
     "credentials": _credential_row,
-    "memberships": _membership_row,
     "audit_log": _audit_log_row,
     "workflows": _workflow_row,
-    "api_keys": _api_key_row,
     "workflow_versions": _workflow_version_row,
     "runs": _run_row,
     "step_runs": _step_run_row,

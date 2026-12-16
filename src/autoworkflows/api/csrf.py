@@ -1,11 +1,9 @@
 """CSRF guard: mutating /api/ requests must send a non-empty X-Requested-With header.
 
-A cross-site form post cannot set a custom header, so requiring one blocks it. SameSite=Lax
-on the session cookie is the second layer. /hooks/ paths are not under /api/ and are exempt.
-
-Requests with an `Authorization: Bearer` header are exempt. A browser never attaches that header
-on its own, so there is no ambient credential for a cross-site request to ride on. Auth ignores
-the session cookie whenever that header is present (see api/context.py).
+There is no login, so the app has no cookie for a cross-site request to ride on. The header still
+matters: a web page cannot send a custom header to another origin without a CORS preflight, and
+the API answers no preflight (it sends no CORS headers), so a page open in the user's browser
+cannot drive the local app. /hooks/ paths are not under /api/ and are exempt.
 """
 
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -15,8 +13,6 @@ from autoworkflows.api.problems import problem_response
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 PROTECTED_PREFIX = "/api/"
 REQUIRED_HEADER = b"x-requested-with"
-AUTHORIZATION_HEADER = b"authorization"
-BEARER_SCHEME = b"bearer "
 
 
 class CsrfHeaderMiddleware:
@@ -24,10 +20,7 @@ class CsrfHeaderMiddleware:
         self._app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not _needs_header(scope):
-            await self._app(scope, receive, send)
-            return
-        if _has_header(scope) or _has_bearer(scope):
+        if scope["type"] != "http" or not _needs_header(scope) or _has_header(scope):
             await self._app(scope, receive, send)
             return
         response = problem_response(
@@ -46,11 +39,4 @@ def _has_header(scope: Scope) -> bool:
     for name, value in scope["headers"]:
         if name == REQUIRED_HEADER:
             return value.strip() != b""
-    return False
-
-
-def _has_bearer(scope: Scope) -> bool:
-    for name, value in scope["headers"]:
-        if name == AUTHORIZATION_HEADER and value.lower().startswith(BEARER_SCHEME):
-            return True
     return False

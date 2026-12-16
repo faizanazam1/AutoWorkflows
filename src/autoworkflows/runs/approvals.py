@@ -21,7 +21,7 @@ from typing import Any, Literal
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from autoworkflows.infra.audit import write_audit
+from autoworkflows.infra.audit import LOCAL_ACTOR, write_audit
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, approvals, runs, step_runs
 from autoworkflows.runs.events import NewEvent, append_events, step_status_event
@@ -57,7 +57,7 @@ class DecisionResult:
     step_id: uuid.UUID
     decision: Decision
     comment: str | None
-    decided_by: uuid.UUID | None
+    decided_by: str
     decided_at: str
 
 
@@ -105,8 +105,6 @@ async def decide_approval(
     approval_id: uuid.UUID,
     decision: Decision,
     comment: str | None,
-    user_id: uuid.UUID | None,
-    api_key_id: uuid.UUID | None,
 ) -> DecisionResult:
     """Decide a pending approval and resume its Step on the matching port. The caller's
     transaction is tenant-scoped, so another Workspace's approval reads as not found."""
@@ -151,7 +149,7 @@ async def decide_approval(
             .where(approvals.c.id == approval_id)
             .values(
                 status=decision,
-                decided_by=user_id,
+                decided_by=LOCAL_ACTOR,
                 comment=comment,
                 decided_at=APP_NOW,
             )
@@ -162,7 +160,7 @@ async def decide_approval(
     payload: dict[str, Any] = {
         "decision": decision,
         "comment": comment,
-        "decided_by": None if user_id is None else str(user_id),
+        "decided_by": LOCAL_ACTOR,
         "decided_at": decided_at,
     }
     await conn.execute(
@@ -176,7 +174,7 @@ async def decide_approval(
         )
     )
 
-    approver = str(user_id) if user_id is not None else f"api_key:{api_key_id}"
+    approver = LOCAL_ACTOR
     await append_events(
         conn,
         run_id,
@@ -200,8 +198,6 @@ async def decide_approval(
     await write_audit(
         conn,
         workspace_id=workspace_id,
-        actor_user_id=user_id,
-        actor_api_key_id=api_key_id,
         action="approval.decided",
         target_type="approval",
         target_id=str(approval_id),
@@ -219,6 +215,6 @@ async def decide_approval(
         step_id=step_id,
         decision=decision,
         comment=comment,
-        decided_by=user_id,
+        decided_by=LOCAL_ACTOR,
         decided_at=decided_at,
     )

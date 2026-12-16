@@ -34,8 +34,9 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_SERVICE_NAME: autoworkflows
       OTEL_METRIC_EXPORT_INTERVAL: "15000"
+    # Loopback only: the app has no login, so only this machine may reach it.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     depends_on:
       db:
         condition: service_healthy

@@ -27,7 +27,7 @@ from autoworkflows.api.routes.workflows import _COLUMNS, _validate_draft
 from autoworkflows.domain.graph import Graph
 from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import APP_NOW, users, workflow_versions, workflows
+from autoworkflows.infra.schema import APP_NOW, workflow_versions, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import RegistryCatalog
 
@@ -124,8 +124,6 @@ async def _set_enabled(
     *,
     workspace_id: uuid.UUID,
     workflow_id: uuid.UUID,
-    actor_user_id: uuid.UUID | None,
-    actor_api_key_id: uuid.UUID | None,
     enabled: bool,
 ) -> None:
     await conn.execute(
@@ -136,8 +134,6 @@ async def _set_enabled(
     await write_audit(
         conn,
         workspace_id=workspace_id,
-        actor_user_id=actor_user_id,
-        actor_api_key_id=actor_api_key_id,
         action="workflow.enabled" if enabled else "workflow.disabled",
         target_type="workflow",
         target_id=str(workflow_id),
@@ -190,7 +186,6 @@ async def publish_workflow(
                         ),
                         output_expression=wf["output_expression"],
                         body_versions=body_versions,
-                        created_by=ctx.user_id,
                     )
                     .returning(*_VERSION_FULL)
                 )
@@ -206,8 +201,6 @@ async def publish_workflow(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
-            actor_user_id=ctx.user_id,
-            actor_api_key_id=ctx.api_key_id,
             action="workflow.published",
             target_type="workflow",
             target_id=str(workflow_id),
@@ -224,13 +217,8 @@ async def list_versions(
     cursor: CursorParam = None,
     limit: LimitParam = DEFAULT_LIMIT,
 ) -> dict[str, Any]:
-    # The author's email comes from a left join: a deleted user leaves the Version without one.
-    author_email = users.c.email.label("created_by_email")
     query = (
-        select(*_VERSION_SUMMARY, workflow_versions.c.created_by, author_email)
-        .select_from(
-            workflow_versions.outerjoin(users, users.c.id == workflow_versions.c.created_by)
-        )
+        select(*_VERSION_SUMMARY)
         .where(
             workflow_versions.c.workflow_id == workflow_id,
             workflow_versions.c.kind == "published",
@@ -369,8 +357,6 @@ async def rollback_workflow(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 action="workflow.rolled_back",
                 target_type="workflow",
                 target_id=str(workflow_id),
@@ -397,8 +383,6 @@ async def enable_workflow(
                 conn,
                 workspace_id=ctx.workspace_id,
                 workflow_id=workflow_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 enabled=True,
             )
         return await _workflow_body(conn, workflow_id)
@@ -418,8 +402,6 @@ async def disable_workflow(
                 conn,
                 workspace_id=ctx.workspace_id,
                 workflow_id=workflow_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 enabled=False,
             )
         return await _workflow_body(conn, workflow_id)
@@ -443,8 +425,6 @@ async def archive_workflow(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
-                actor_user_id=ctx.user_id,
-                actor_api_key_id=ctx.api_key_id,
                 action="workflow.archived",
                 target_type="workflow",
                 target_id=str(workflow_id),

@@ -17,7 +17,6 @@ from tests.harness.workflows import edge, graph, node, publish_workflow
 
 WORKFLOWS = "/api/v1/workflows"
 RUNS = "/api/v1/runs"
-GUESTS = "/api/v1/auth/guest"
 
 
 def _chain() -> dict[str, Any]:
@@ -171,49 +170,6 @@ async def test_below_seventy_percent_a_three_day_old_run_is_kept(
     await _prune(engine_harness)
 
     assert await _run_status(client, run_id) == 200
-
-
-async def test_a_guest_idle_for_a_day_is_cancelled_then_deleted_on_a_later_pass(
-    db: TestDatabase,
-    app_client: AsyncClient,
-    as_workspace: AsWorkspace,
-    engine_harness: EngineHarness,
-) -> None:
-    guest = (await app_client.post(GUESTS)).json()
-    guest_ws = guest["workspace"]["id"]
-    client = await as_workspace(guest_ws, "owner")
-    workflow_id = await publish_workflow(client, _chain())
-    run_id = await _start(client, workflow_id)  # in progress: its Steps are never drained
-
-    db.advance_time(timedelta(hours=23))
-    await _prune(engine_harness)
-    assert await _scalar(db, "SELECT status FROM runs WHERE id = :r", r=run_id) == "running"
-
-    db.advance_time(timedelta(hours=2))  # 25 h idle: pass one cancels the Run
-    await _prune(engine_harness)
-    assert await _scalar(db, "SELECT status FROM runs WHERE id = :r", r=run_id) == "cancelled"
-    assert await _scalar(db, "SELECT count(*) FROM workspaces WHERE id = :w", w=guest_ws) == 1
-
-    db.advance_time(timedelta(hours=1))  # the next hour's pass deletes it
-    await _prune(engine_harness)
-    assert await _scalar(db, "SELECT count(*) FROM workspaces WHERE id = :w", w=guest_ws) == 0
-    assert await _scalar(db, "SELECT count(*) FROM runs WHERE id = :r", r=run_id) == 0
-
-
-async def test_a_guest_active_within_a_day_is_kept(
-    db: TestDatabase,
-    app_client: AsyncClient,
-    engine_harness: EngineHarness,
-) -> None:
-    idle_ws = (await app_client.post(GUESTS)).json()["workspace"]["id"]
-    db.advance_time(timedelta(hours=20))
-    active_ws = (await app_client.post(GUESTS)).json()["workspace"]["id"]
-
-    db.advance_time(timedelta(hours=5))  # idle_ws: 25 h. active_ws: 5 h.
-    await _prune(engine_harness)
-
-    assert await _scalar(db, "SELECT count(*) FROM workspaces WHERE id = :w", w=idle_ws) == 0
-    assert await _scalar(db, "SELECT count(*) FROM workspaces WHERE id = :w", w=active_ws) == 1
 
 
 async def test_the_hourly_prune_job_is_enqueued_once_per_hour(

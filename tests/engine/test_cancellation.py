@@ -116,7 +116,7 @@ async def test_cancelling_writes_the_timeline_and_an_audit_entry(
 ) -> None:
     ws = await workspace_factory.create()
     client = await as_workspace(ws.id, "editor")
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     workflow_id = await publish_workflow(client, graph([node("a")]))
     run_id = await _start(client, workflow_id)
 
@@ -169,7 +169,7 @@ async def test_cancelling_a_finished_run_is_refused_and_a_repeat_cancel_is_idemp
 ) -> None:
     ws = await workspace_factory.create()
     client = await as_workspace(ws.id, "editor")
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     workflow_id = await publish_workflow(client, graph([node("a")]))
     succeeded_run = await _start(client, workflow_id)
     await engine_harness.run_until_idle()

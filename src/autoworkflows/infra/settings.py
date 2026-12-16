@@ -17,6 +17,9 @@ def _quota(default: int) -> Any:
     return Field(default=default, ge=1, le=10 * default)
 
 
+# Host names that always reach the API and the SPA.
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
+
 # The development keyring. It is public (it is in this repository), so it must never protect real
 # credentials. It is not a default: docker-compose, .env.example and the tests set it explicitly.
 DEV_SECRET_KEYS = "v1:REVWLU9OTFktYXV0b3dvcmtmbG93cy1rZXktdjEhISE="
@@ -33,8 +36,12 @@ class Settings(BaseSettings):
     aw_api_db_password: str = "aw_api_dev"
     aw_engine_db_password: str = "aw_engine_dev"
     spa_dist_dir: Path = Path("frontend/dist")
-    # Base of links in outbound email, e.g. the verification link.
+    # Base of the Wait resume URLs the app hands out.
     public_base_url: str = "http://localhost:8000"
+    # Extra Host header values the API and the SPA accept, besides localhost, 127.0.0.1 and [::1]
+    # (a protection against DNS rebinding). Comma separated, e.g. "myhost.local,10.0.0.5". Env name:
+    # AW_ALLOWED_HOSTS. A port in the request's Host header is ignored when matching.
+    aw_allowed_hosts: str = ""
     log_level: str = "INFO"
     port: int = 8000
     # The RSS watchdog logs a WARNING when resident memory exceeds this many MB.
@@ -89,6 +96,12 @@ class Settings(BaseSettings):
     )
     # Rows the prune Job deletes per transaction (spec: 1,000).
     prune_batch_size: int = Field(default=1000, ge=1)
+
+    @property
+    def allowed_hosts(self) -> frozenset[str]:
+        """Host names the API and the SPA answer to (lower case, no port)."""
+        extra = {h.strip().lower() for h in self.aw_allowed_hosts.split(",") if h.strip()}
+        return LOCAL_HOSTS | extra
 
     def quotas(self) -> Quotas:
         return Quotas(

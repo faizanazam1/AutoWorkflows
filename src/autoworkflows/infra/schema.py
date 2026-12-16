@@ -24,7 +24,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import BYTEA, CITEXT, JSONB, TIMESTAMP, UUID
+from sqlalchemy.dialects.postgresql import BYTEA, JSONB, TIMESTAMP, UUID
 
 metadata = MetaData()
 
@@ -35,20 +35,7 @@ workspaces = Table(
     metadata,
     Column("id", UUID(as_uuid=True), primary_key=True),
     Column("name", Text, nullable=False),
-    Column(
-        "kind",
-        Text,
-        CheckConstraint("kind IN ('normal', 'guest')", name="workspaces_kind_check"),
-        nullable=False,
-        server_default=text("'normal'"),
-    ),
     Column("settings", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
-    Column(
-        "last_activity_at",
-        TIMESTAMP(timezone=True),
-        nullable=False,
-        server_default=APP_NOW,
-    ),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     # Fair scheduling (ticket 41, engine-design.md "Fair scheduling"). running_steps counts this
     # Workspace's `running` Steps (and the pending_slot_release ones). The claim takes a slot and
@@ -80,50 +67,6 @@ workspaces = Table(
     ),
 )
 
-# Global table, not a tenant table: users span Workspaces. A guest has no email and no password
-# (is_guest), and the CHECK keeps guests and email accounts apart.
-users = Table(
-    "users",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column("email", CITEXT, nullable=True, unique=True),
-    Column("password_hash", Text, nullable=True),
-    Column("email_verified_at", TIMESTAMP(timezone=True), nullable=True),
-    Column("is_guest", Boolean, nullable=False, server_default=text("false")),
-    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    CheckConstraint(
-        "(is_guest AND email IS NULL) OR (NOT is_guest AND email IS NOT NULL)",
-        name="users_guest_shape_check",
-    ),
-)
-
-memberships = Table(
-    "memberships",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column(
-        "workspace_id",
-        UUID(as_uuid=True),
-        ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column(
-        "user_id",
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column(
-        "role",
-        Text,
-        CheckConstraint("role IN ('owner', 'editor', 'viewer')", name="memberships_role_check"),
-        nullable=False,
-    ),
-    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    UniqueConstraint("workspace_id", "id", name="memberships_workspace_id_id_key"),
-    UniqueConstraint("workspace_id", "user_id", name="memberships_workspace_id_user_id_key"),
-)
-
 # Append-only record of changes, written in the same transaction as the change it records.
 audit_log = Table(
     "audit_log",
@@ -135,13 +78,8 @@ audit_log = Table(
         ForeignKey("workspaces.id", ondelete="CASCADE"),
         nullable=False,
     ),
-    Column(
-        "actor_user_id",
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    ),
-    Column("actor_api_key_id", UUID(as_uuid=True), nullable=True),
+    # Who made the change. The app has one local owner, so this is always "local".
+    Column("actor", Text, nullable=False, server_default=text("'local'")),
     Column("action", Text, nullable=False),
     Column("target_type", Text, nullable=False),
     Column("target_id", Text, nullable=True),
@@ -149,113 +87,6 @@ audit_log = Table(
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     UniqueConstraint("workspace_id", "id", name="audit_log_workspace_id_id_key"),
     Index("audit_log_workspace_id_id_idx", "workspace_id", text("id DESC")),
-    ForeignKeyConstraint(
-        ["workspace_id", "actor_api_key_id"],
-        ["api_keys.workspace_id", "api_keys.id"],
-        name="audit_log_workspace_actor_api_key_fkey",
-    ),
-)
-
-# Global table, not a tenant table: a session is a user's login and names the Workspace it
-# acts in. Only the sha256 of the cookie token is stored.
-sessions = Table(
-    "sessions",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column("token_hash", BYTEA, nullable=False, unique=True),
-    Column(
-        "user_id",
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column(
-        "workspace_id",
-        UUID(as_uuid=True),
-        ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    Column("last_used_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    Column("expires_at", TIMESTAMP(timezone=True), nullable=False),
-    Index("sessions_user_id_idx", "user_id"),
-)
-
-# Global table, not a tenant table. Single-use links (email verification, later password reset).
-# Only the sha256 of the token is stored.
-email_tokens = Table(
-    "email_tokens",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column(
-        "user_id",
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column(
-        "purpose",
-        Text,
-        CheckConstraint(
-            "purpose IN ('verify_email', 'password_reset')", name="email_tokens_purpose_check"
-        ),
-        nullable=False,
-    ),
-    Column("token_hash", BYTEA, nullable=False, unique=True),
-    Column("expires_at", TIMESTAMP(timezone=True), nullable=False),
-    Column("used_at", TIMESTAMP(timezone=True), nullable=True),
-    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    Index("email_tokens_user_id_idx", "user_id"),
-)
-
-# Global table, not a tenant table. One row per FAILED login, keyed by client IP and email, for
-# the 5-per-15-minutes throttle. Holds no tenant data.
-login_attempts = Table(
-    "login_attempts",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column("ip", Text, nullable=False),
-    Column("email", CITEXT, nullable=False),
-    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    Index("login_attempts_ip_email_created_at_idx", "ip", "email", "created_at"),
-)
-
-# Tenant table. Only the sha256 of the full key string is stored. The prefix is the public lookup
-# handle. Authentication finds the row through the SELECT-only api_key_lookup policy.
-api_keys = Table(
-    "api_keys",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column(
-        "workspace_id",
-        UUID(as_uuid=True),
-        ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column(
-        "name",
-        Text,
-        CheckConstraint("char_length(name) BETWEEN 1 AND 100", name="api_keys_name_check"),
-        nullable=False,
-    ),
-    Column("prefix", Text, nullable=False, unique=True),
-    Column("secret_hash", BYTEA, nullable=False),
-    Column(
-        "role",
-        Text,
-        CheckConstraint("role IN ('editor', 'viewer')", name="api_keys_role_check"),
-        nullable=False,
-    ),
-    Column(
-        "created_by",
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    ),
-    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    Column("last_used_at", TIMESTAMP(timezone=True), nullable=True),
-    Column("revoked_at", TIMESTAMP(timezone=True), nullable=True),
-    UniqueConstraint("workspace_id", "id", name="api_keys_workspace_id_id_key"),
 )
 
 # Tenant table. Draft is the mutable graph JSON. active_version_id is a composite foreign key to
@@ -338,12 +169,6 @@ workflow_versions = Table(
     Column("content_hash", Text, nullable=False),
     Column("output_expression", Text, nullable=True),
     Column("body_versions", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
-    Column(
-        "created_by",
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    ),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     UniqueConstraint("workspace_id", "id", name="workflow_versions_workspace_id_id_key"),
     UniqueConstraint(
@@ -706,12 +531,8 @@ approvals = Table(
     Column("workflow_id", UUID(as_uuid=True), nullable=False),
     Column("message", Text, nullable=True),
     Column("status", Text, nullable=False),
-    Column(
-        "decided_by",
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    ),
+    # "local" once decided: the app has one local owner.
+    Column("decided_by", Text, nullable=True),
     Column("comment", Text, nullable=True),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
     Column("decided_at", TIMESTAMP(timezone=True), nullable=True),

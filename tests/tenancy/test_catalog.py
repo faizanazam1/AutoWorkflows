@@ -10,7 +10,7 @@ async def test_every_non_allowlisted_table_is_a_complete_tenant_table(db: TestDa
     async with db.owner_engine.connect() as conn:
         problems = await check_tenant_catalog(conn)
         tables = await tenant_table_names(conn)
-    assert "memberships" in tables, "the guard must be checking at least memberships"
+    assert "workflows" in tables, "the guard must be checking at least workflows"
     assert not problems, "tenant catalog problems:\n" + "\n".join(problems)
 
 

@@ -15,8 +15,7 @@ router = APIRouter(tags=["audit"])
 
 _COLUMNS = (
     audit_log.c.id,
-    audit_log.c.actor_user_id,
-    audit_log.c.actor_api_key_id,
+    audit_log.c.actor,
     audit_log.c.action,
     audit_log.c.target_type,
     audit_log.c.target_id,

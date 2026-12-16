@@ -1,13 +1,13 @@
 """Approvals (ticket 50, spec "Durable waits": Approval; stories 42-43).
 
-GET /api/v1/approvals?status=pending lists the approvals a person can decide: the newest first,
-cursor-paginated, with the Workflow's name, the Run, the Step's key and the rendered message. Any
-member may read it. The default status is pending; a pending approval counts only while its Step
-is still waiting, so a timed-out or cancelled one drops off the list.
+GET /api/v1/approvals?status=pending lists the approvals waiting for a decision: the newest first,
+cursor-paginated, with the Workflow's name, the Run, the Step's key and the rendered message. The
+default status is pending; a pending approval counts only while its Step is still waiting, so a
+timed-out or cancelled one drops off the list.
 
 POST /api/v1/approvals/{approval_id}/decision records an approve or reject, with an optional
-comment of at most 2000 characters, and resumes the Step on its `approved` or `rejected` port. Only
-editors and owners may decide (EditorContextDep). A decision that is already made, or was timed
+comment of at most 2000 characters, and resumes the Step on its `approved` or `rejected` port. The
+decision is recorded as decided by "local". A decision that is already made, or was timed
 out, answers 409 approval_decided. One whose Step is no longer waiting (its Run was cancelled)
 answers 409 approval_closed.
 """
@@ -117,8 +117,6 @@ async def decide(
                 approval_id=approval_id,
                 decision=decision,
                 comment=body.comment,
-                user_id=ctx.user_id,
-                api_key_id=ctx.api_key_id,
             )
     except ApprovalNotFound as exc:
         raise ProblemError(404, "not_found", "Approval not found") from exc

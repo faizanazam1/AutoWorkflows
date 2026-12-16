@@ -26,6 +26,7 @@ from autoworkflows.infra.memory import rss_watchdog
 from autoworkflows.infra.settings import get_settings
 from autoworkflows.infra.shutdown import stop_on_signals
 from autoworkflows.infra.telemetry import Telemetry, build_telemetry
+from autoworkflows.infra.tenancy import ensure_local_workspace
 from autoworkflows.nodes.registry import default_registry
 
 settings = get_settings()
@@ -110,6 +111,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Refuse to serve when the keys cannot decrypt the canary (spec user story 96). The error
         # propagates out of the lifespan, so the server does not start.
         await verify_canary(engine, keyring)
+        # A fresh database gets its one hidden local Workspace here, before the first request.
+        await ensure_local_workspace(engine)
         if settings.aw_role in ("all", "worker"):
             loops = await start_background_loops(stop)
         yield

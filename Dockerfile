@@ -30,4 +30,4 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PORT=8000
 EXPOSE 8000
 # exec replaces the shell so uvicorn receives SIGTERM directly.
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn autoworkflows.main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn autoworkflows.main:app --host 0.0.0.0 --port ${PORT}"]

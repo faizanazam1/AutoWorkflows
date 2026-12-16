@@ -1,57 +1,6 @@
 {
   "components": {
     "schemas": {
-      "AccountOut": {
-        "properties": {
-          "role": {
-            "enum": [
-              "owner",
-              "editor",
-              "viewer"
-            ],
-            "title": "Role",
-            "type": "string"
-          },
-          "user": {
-            "$ref": "#/components/schemas/UserOut"
-          },
-          "workspace": {
-            "$ref": "#/components/schemas/WorkspaceOut"
-          }
-        },
-        "required": [
-          "user",
-          "workspace",
-          "role"
-        ],
-        "title": "AccountOut",
-        "type": "object"
-      },
-      "ApiKeyCreate": {
-        "additionalProperties": false,
-        "properties": {
-          "name": {
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Name",
-            "type": "string"
-          },
-          "role": {
-            "enum": [
-              "editor",
-              "viewer"
-            ],
-            "title": "Role",
-            "type": "string"
-          }
-        },
-        "required": [
-          "name",
-          "role"
-        ],
-        "title": "ApiKeyCreate",
-        "type": "object"
-      },
       "BodyUpdate": {
         "description": "A Body Workflow whose active version is not the one this Workflow's active Version pinned.",
         "properties": {
@@ -82,28 +31,6 @@
         "title": "BodyUpdate",
         "type": "object"
       },
-      "ChangePasswordIn": {
-        "properties": {
-          "current_password": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Current Password",
-            "type": "string"
-          },
-          "new_password": {
-            "maxLength": 200,
-            "minLength": 10,
-            "title": "New Password",
-            "type": "string"
-          }
-        },
-        "required": [
-          "current_password",
-          "new_password"
-        ],
-        "title": "ChangePasswordIn",
-        "type": "object"
-      },
       "CredentialCreate": {
         "additionalProperties": false,
         "properties": {
@@ -127,6 +54,73 @@
           "secret"
         ],
         "title": "CredentialCreate",
+        "type": "object"
+      },
+      "CredentialKind": {
+        "properties": {
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialKindField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "label",
+          "fields"
+        ],
+        "title": "CredentialKind",
+        "type": "object"
+      },
+      "CredentialKindField": {
+        "properties": {
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "boolean"
+          },
+          "secret": {
+            "title": "Secret",
+            "type": "boolean"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "secret",
+          "required",
+          "type",
+          "choices"
+        ],
+        "title": "CredentialKindField",
         "type": "object"
       },
       "CredentialUpdate": {
@@ -181,6 +175,59 @@
         "title": "DecisionIn",
         "type": "object"
       },
+      "DuplicateBody": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "DuplicateBody",
+        "type": "object"
+      },
+      "ExportedSettings": {
+        "properties": {
+          "max_concurrent_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Concurrent Runs"
+          },
+          "on_limit": {
+            "enum": [
+              "queue",
+              "drop"
+            ],
+            "title": "On Limit",
+            "type": "string"
+          },
+          "run_timeout_s": {
+            "title": "Run Timeout S",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_concurrent_runs",
+          "on_limit",
+          "run_timeout_s"
+        ],
+        "title": "ExportedSettings",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -194,26 +241,36 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
-      "LoginIn": {
+      "Health": {
         "properties": {
-          "email": {
-            "maxLength": 254,
-            "minLength": 1,
-            "title": "Email",
+          "app": {
+            "const": "ok",
+            "title": "App",
             "type": "string"
           },
-          "password": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Password",
+          "database": {
+            "enum": [
+              "ok",
+              "error"
+            ],
+            "title": "Database",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "error"
+            ],
+            "title": "Status",
             "type": "string"
           }
         },
         "required": [
-          "email",
-          "password"
+          "status",
+          "app",
+          "database"
         ],
-        "title": "LoginIn",
+        "title": "Health",
         "type": "object"
       },
       "NodeTypeOut": {
@@ -256,39 +313,27 @@
         "title": "NodeTypeOut",
         "type": "object"
       },
-      "PasswordResetIn": {
+      "OverviewStats": {
         "properties": {
-          "new_password": {
-            "maxLength": 200,
-            "minLength": 10,
-            "title": "New Password",
-            "type": "string"
+          "failed_runs_today": {
+            "title": "Failed Runs Today",
+            "type": "integer"
           },
-          "token": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Token",
-            "type": "string"
+          "pending_approvals": {
+            "title": "Pending Approvals",
+            "type": "integer"
+          },
+          "runs_today": {
+            "title": "Runs Today",
+            "type": "integer"
           }
         },
         "required": [
-          "token",
-          "new_password"
+          "runs_today",
+          "failed_runs_today",
+          "pending_approvals"
         ],
-        "title": "PasswordResetIn",
-        "type": "object"
-      },
-      "PasswordResetOut": {
-        "properties": {
-          "password_reset": {
-            "title": "Password Reset",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "password_reset"
-        ],
-        "title": "PasswordResetOut",
+        "title": "OverviewStats",
         "type": "object"
       },
       "ReplayBody": {
@@ -309,47 +354,6 @@
           }
         },
         "title": "ReplayBody",
-        "type": "object"
-      },
-      "ResendOut": {
-        "properties": {
-          "verification_sent": {
-            "title": "Verification Sent",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "verification_sent"
-        ],
-        "title": "ResendOut",
-        "type": "object"
-      },
-      "ResetRequestIn": {
-        "properties": {
-          "email": {
-            "maxLength": 254,
-            "minLength": 1,
-            "title": "Email",
-            "type": "string"
-          }
-        },
-        "required": [
-          "email"
-        ],
-        "title": "ResetRequestIn",
-        "type": "object"
-      },
-      "ResetRequestOut": {
-        "properties": {
-          "status": {
-            "title": "Status",
-            "type": "string"
-          }
-        },
-        "required": [
-          "status"
-        ],
-        "title": "ResetRequestOut",
         "type": "object"
       },
       "RollbackRequest": {
@@ -390,27 +394,62 @@
         "title": "RunStart",
         "type": "object"
       },
-      "SignupIn": {
+      "Starter": {
         "properties": {
-          "email": {
-            "maxLength": 254,
-            "minLength": 3,
-            "pattern": "^[^@\\s]+@[^@\\s]+$",
-            "title": "Email",
+          "description": {
+            "title": "Description",
             "type": "string"
           },
-          "password": {
-            "maxLength": 200,
-            "minLength": 10,
-            "title": "Password",
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "node_count": {
+            "title": "Node Count",
+            "type": "integer"
+          },
+          "requires": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Requires",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "description",
+          "requires",
+          "node_count"
+        ],
+        "title": "Starter",
+        "type": "object"
+      },
+      "SystemInfo": {
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
             "type": "string"
           }
         },
         "required": [
-          "email",
-          "password"
+          "version",
+          "role",
+          "health"
         ],
-        "title": "SignupIn",
+        "title": "SystemInfo",
         "type": "object"
       },
       "TestRunStart": {
@@ -422,21 +461,6 @@
           }
         },
         "title": "TestRunStart",
-        "type": "object"
-      },
-      "TokenIn": {
-        "properties": {
-          "token": {
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Token",
-            "type": "string"
-          }
-        },
-        "required": [
-          "token"
-        ],
-        "title": "TokenIn",
         "type": "object"
       },
       "TriggerCreate": {
@@ -475,42 +499,6 @@
           "config"
         ],
         "title": "TriggerPatch",
-        "type": "object"
-      },
-      "UserOut": {
-        "properties": {
-          "email": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Email"
-          },
-          "email_verified": {
-            "title": "Email Verified",
-            "type": "boolean"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "is_guest": {
-            "title": "Is Guest",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "email",
-          "email_verified",
-          "is_guest"
-        ],
-        "title": "UserOut",
         "type": "object"
       },
       "ValidationError": {
@@ -553,19 +541,6 @@
         "title": "ValidationError",
         "type": "object"
       },
-      "VerifiedOut": {
-        "properties": {
-          "email_verified": {
-            "title": "Email Verified",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "email_verified"
-        ],
-        "title": "VerifiedOut",
-        "type": "object"
-      },
       "WorkflowCreate": {
         "properties": {
           "draft": {
@@ -582,6 +557,191 @@
           "name"
         ],
         "title": "WorkflowCreate",
+        "type": "object"
+      },
+      "WorkflowExport": {
+        "properties": {
+          "draft": {
+            "title": "Draft"
+          },
+          "format": {
+            "const": "autoworkflows.workflow",
+            "title": "Format",
+            "type": "string"
+          },
+          "format_version": {
+            "title": "Format Version",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "output_expression": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Expression"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/ExportedSettings"
+          }
+        },
+        "required": [
+          "format",
+          "format_version",
+          "name",
+          "draft",
+          "output_expression",
+          "settings"
+        ],
+        "title": "WorkflowExport",
+        "type": "object"
+      },
+      "WorkflowLastRun": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "at"
+        ],
+        "title": "WorkflowLastRun",
+        "type": "object"
+      },
+      "WorkflowOverview": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowOverviewItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/OverviewStats"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "stats"
+        ],
+        "title": "WorkflowOverview",
+        "type": "object"
+      },
+      "WorkflowOverviewItem": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowLastRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "published": {
+            "title": "Published",
+            "type": "boolean"
+          },
+          "runs_7d": {
+            "title": "Runs 7D",
+            "type": "integer"
+          },
+          "success_rate_7d": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Rate 7D"
+          },
+          "trigger_kinds": {
+            "items": {
+              "enum": [
+                "webhook",
+                "cron",
+                "poll"
+              ],
+              "type": "string"
+            },
+            "title": "Trigger Kinds",
+            "type": "array"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "published",
+          "trigger_kinds",
+          "last_run",
+          "success_rate_7d",
+          "runs_7d",
+          "updated_at"
+        ],
+        "title": "WorkflowOverviewItem",
         "type": "object"
       },
       "WorkflowUpdate": {
@@ -656,36 +816,6 @@
         "title": "WorkflowUpdate",
         "type": "object"
       },
-      "WorkspaceOut": {
-        "properties": {
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "last_activity_at": {
-            "format": "date-time",
-            "title": "Last Activity At",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "kind",
-          "last_activity_at"
-        ],
-        "title": "WorkspaceOut",
-        "type": "object"
-      },
       "WorkspacePatch": {
         "additionalProperties": false,
         "properties": {
@@ -743,149 +873,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/api-keys": {
-      "get": {
-        "operationId": "list_api_keys_api_v1_api_keys_get",
-        "parameters": [
-          {
-            "description": "id of the last item seen",
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "uuid",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "id of the last item seen",
-              "title": "Cursor"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response List Api Keys Api V1 Api Keys Get",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "List Api Keys",
-        "tags": [
-          "api-keys"
-        ]
-      },
-      "post": {
-        "operationId": "create_api_key_api_v1_api_keys_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ApiKeyCreate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Create Api Key Api V1 Api Keys Post",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Create Api Key",
-        "tags": [
-          "api-keys"
-        ]
-      }
-    },
-    "/api/v1/api-keys/{key_id}": {
-      "delete": {
-        "operationId": "revoke_api_key_api_v1_api_keys__key_id__delete",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "key_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Key Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Revoke Api Key",
-        "tags": [
-          "api-keys"
-        ]
-      }
-    },
     "/api/v1/approvals": {
       "get": {
         "operationId": "list_approvals_api_v1_approvals_get",
@@ -1090,342 +1077,28 @@
         ]
       }
     },
-    "/api/v1/auth/change-password": {
-      "post": {
-        "operationId": "change_password_api_v1_auth_change_password_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChangePasswordIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Change Password",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/guest": {
-      "post": {
-        "description": "Start a Guest Workspace: a passwordless user, a demo Workspace and a session.",
-        "operationId": "create_guest_api_v1_auth_guest_post",
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Create Guest",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/login": {
-      "post": {
-        "operationId": "login_api_v1_auth_login_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LoginIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Login",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/logout": {
-      "post": {
-        "operationId": "logout_api_v1_auth_logout_post",
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Logout",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/logout-all": {
-      "post": {
-        "operationId": "logout_all_api_v1_auth_logout_all_post",
-        "responses": {
-          "204": {
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Logout All",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/me": {
+    "/api/v1/credential-kinds": {
       "get": {
-        "operationId": "me_api_v1_auth_me_get",
+        "operationId": "list_credential_kinds_api_v1_credential_kinds_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AccountOut"
+                  "items": {
+                    "$ref": "#/components/schemas/CredentialKind"
+                  },
+                  "title": "Response List Credential Kinds Api V1 Credential Kinds Get",
+                  "type": "array"
                 }
               }
             },
             "description": "Successful Response"
           }
         },
-        "summary": "Me",
+        "summary": "List Credential Kinds",
         "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/password-reset/confirm": {
-      "post": {
-        "operationId": "password_reset_confirm_api_v1_auth_password_reset_confirm_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PasswordResetIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PasswordResetOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Password Reset Confirm",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/password-reset/request": {
-      "post": {
-        "description": "Same answer whether or not the email has an account. Only the email differs.",
-        "operationId": "password_reset_request_api_v1_auth_password_reset_request_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResetRequestIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResetRequestOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Password Reset Request",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/resend-verification": {
-      "post": {
-        "operationId": "resend_verification_api_v1_auth_resend_verification_post",
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ResendOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          }
-        },
-        "summary": "Resend Verification",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/signup": {
-      "post": {
-        "operationId": "signup_api_v1_auth_signup_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SignupIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AccountOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Signup",
-        "tags": [
-          "auth"
-        ]
-      }
-    },
-    "/api/v1/auth/verify-email": {
-      "post": {
-        "operationId": "verify_email_api_v1_auth_verify_email_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TokenIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VerifiedOut"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Verify Email",
-        "tags": [
-          "auth"
+          "credentials"
         ]
       }
     },
@@ -2328,6 +2001,98 @@
         ]
       }
     },
+    "/api/v1/starters": {
+      "get": {
+        "operationId": "list_starters_api_v1_starters_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Starter"
+                  },
+                  "title": "Response List Starters Api V1 Starters Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Starters",
+        "tags": [
+          "starters"
+        ]
+      }
+    },
+    "/api/v1/starters/{key}/workflows": {
+      "post": {
+        "description": "Create a new Workflow from a starter. Returns it like POST /workflows does, plus\n`also_created`: the other Workflows made and published for it.",
+        "operationId": "create_from_starter_api_v1_starters__key__workflows_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Create From Starter Api V1 Starters  Key  Workflows Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create From Starter",
+        "tags": [
+          "starters"
+        ]
+      }
+    },
+    "/api/v1/system": {
+      "get": {
+        "description": "Unlike /health, a database failure still answers 200: the About box shows the problem.",
+        "operationId": "system_info_api_v1_system_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemInfo"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "System Info",
+        "tags": [
+          "system"
+        ]
+      }
+    },
     "/api/v1/triggers/{trigger_id}": {
       "delete": {
         "operationId": "delete_trigger_api_v1_triggers__trigger_id__delete",
@@ -2580,6 +2345,135 @@
         ]
       }
     },
+    "/api/v1/workflows/import": {
+      "post": {
+        "description": "Create a Workflow from an exported document. The body is the document itself.",
+        "operationId": "import_workflow_api_v1_workflows_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Document",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Import Workflow Api V1 Workflows Import Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Workflow",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
+    "/api/v1/workflows/overview": {
+      "get": {
+        "operationId": "workflows_overview_api_v1_workflows_overview_get",
+        "parameters": [
+          {
+            "description": "id of the last item seen",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "id of the last item seen",
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "name contains",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "name contains",
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Workflows Overview",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
     "/api/v1/workflows/{workflow_id}": {
       "delete": {
         "description": "Soft-delete. Idempotent: archiving an archived Workflow writes nothing.",
@@ -2806,6 +2700,68 @@
         ]
       }
     },
+    "/api/v1/workflows/{workflow_id}/duplicate": {
+      "post": {
+        "operationId": "duplicate_workflow_api_v1_workflows__workflow_id__duplicate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DuplicateBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Duplicate Workflow Api V1 Workflows  Workflow Id  Duplicate Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Duplicate Workflow",
+        "tags": [
+          "workflows"
+        ]
+      }
+    },
     "/api/v1/workflows/{workflow_id}/enable": {
       "post": {
         "operationId": "enable_workflow_api_v1_workflows__workflow_id__enable_post",
@@ -2848,6 +2804,49 @@
         "summary": "Enable Workflow",
         "tags": [
           "workflow versions"
+        ]
+      }
+    },
+    "/api/v1/workflows/{workflow_id}/export": {
+      "get": {
+        "operationId": "export_workflow_api_v1_workflows__workflow_id__export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowExport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Workflow",
+        "tags": [
+          "workflows"
         ]
       }
     },

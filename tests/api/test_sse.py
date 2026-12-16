@@ -46,7 +46,7 @@ def make_app(db: TestDatabase, registry: NodeRegistry, tmp_path: Any, **override
         raw = request.headers.get(WORKSPACE_HEADER)
         if raw is None:
             raise ProblemError(401, "unauthenticated", "Authentication required")
-        return RequestContext(workspace_id=uuid.UUID(raw), role="owner")
+        return RequestContext(workspace_id=uuid.UUID(raw))
 
     app.dependency_overrides[get_request_context] = _workspace_from_header
     return app

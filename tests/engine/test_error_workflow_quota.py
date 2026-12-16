@@ -44,7 +44,7 @@ async def test_a_refused_error_run_is_logged_and_the_failed_run_still_fails(
     engine_harness: EngineHarness,
 ) -> None:
     ws = await workspace_factory.create()
-    owner = await as_workspace(ws.id, "owner", user_id=ws.owner_user_id)
+    owner = await as_workspace(ws.id)
     alerts_id = await publish_workflow(owner, graph([node("alert")]), name="Alerts")
     assert (await owner.post(f"{WORKFLOWS}/{alerts_id}/enable")).status_code == 200
     failing_id = await publish_workflow(
