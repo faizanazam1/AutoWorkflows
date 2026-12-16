@@ -13,5 +13,5 @@
 
 ## Comments
 
-- Lead: load tests in `tests/load/`, marker `load`, deselected by default; run with `make load`. Numbers are in docs/design.md section 9 (4-CPU sandbox, not Railway).
+- Lead: load tests in `tests/load/`, marker `load`, deselected by default; run with `make load`. Numbers are in docs/design.md section 9 (4-CPU sandbox).
 - Observed, not fixed: a single webhook Trigger is bounded by its rate-limit bucket (burst 60, then 1/s), so the intake rate is measured over 100 Triggers. Never-claimed idle Workspaces sort first and are probed on every claim; the cost is about 0.3 ms per claim with 200 idle Workspaces.

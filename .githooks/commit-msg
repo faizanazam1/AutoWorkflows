@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Removes Claude attribution trailers from commit messages (see .claude/settings.json).
+msg="$1"
+tmp="$(mktemp)"
+grep -v -i -E '^(co-authored-by:.*(claude|anthropic)|claude-session:)|generated with \[?claude' "$msg" \
+  | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > "$tmp" || true
+cat "$tmp" > "$msg"
+rm -f "$tmp"

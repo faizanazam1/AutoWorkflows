@@ -2,6 +2,8 @@
 
 > **For the model reading this:** This brief summarises an earlier planning conversation with the same user. Treat the **Locked decisions** section as agreed, but challenge any decision if you find a concrete flaw, and say why. Treat **Open questions** as the agenda for a grilling session. The user wants to be questioned hard, one topic at a time, until every decision is specific enough to implement. **No code yet.** Pseudocode or SQL sketches are fine when they make a design concrete. Push for exact rules: status transitions, failure cases, numbers. Don't accept hand-waving from the user or from yourself.
 
+> **Superseded on hosting:** the project now runs locally only ([ADR-0010](docs/adr/0010-local-only-no-deployment.md)). Reasons below that mention free tiers, a free database, a public demo or demo mode come from the earlier hosted plan; ADR-0010 lists the decisions they shaped.
+
 ---
 
 ## 1. About the user
@@ -9,7 +11,7 @@
 - 2026 CS graduate building portfolio projects for Software Engineer roles.
 - Strong: Python, FastAPI, PostgreSQL, Docker, pytest. Has used Apache Airflow.
 - Moderate: React. Learning: TypeScript.
-- **Budget: $0.** Free tiers only.
+- **Budget: $0.** Runs locally only; no hosting.
 - No hard deadline.
 
 ## 2. What the project must prove
@@ -35,7 +37,7 @@ Users build workflows in a visual node editor. A job engine runs each workflow a
 |---|---|---|
 | Queue | **Hand-rolled Postgres queue** using `SELECT … FOR UPDATE SKIP LOCKED`. No Celery, RQ, Dramatiq or Redis. Wrap it in a small `Queue` interface. | Cheapest: one free database. Atomic enqueue in the same transaction as state changes, so no outbox is needed. Building it yourself is the point. Precedent: Oban, Graphile Worker, River. |
 | Tenancy | **Multi-tenant.** Workspaces are the tenant unit, and every table has a `workspace_id`. **Postgres Row-Level Security** as a second layer, from day one. | Real isolation is a showcase. Adding RLS later is painful. |
-| Distribution | **Public demo URL + open source** (MIT or Apache-2.0). `docker compose up` works with no setup. All configuration through environment variables. | Recruiters can click through it, and developers can self-host. |
+| Distribution | **Local only.** `docker compose up` works with no setup. All configuration through environment variables. | Anyone can clone it and run it on their own machine. |
 | Demo safety | Demo mode: per-workspace quotas, emails only to the account's own verified address, SSRF guard always on. Self-hosters can relax these with settings. | A public site that makes outbound HTTP requests and sends email will be abused. |
 | Transform step | Safe expression language (JMESPath or JSONata style). **No user code execution.** | Security, and the scope stays small. |
 | Loops | Planned now, because they're a main feature. **Built as child runs** (see §7). | Reuses all the reliability machinery, and sub-workflows come free. |
@@ -53,7 +55,7 @@ Three processes from one Python codebase, plus the frontend:
 - **Frontend:** React + TypeScript + React Flow (xyflow).
 - **Postgres:** holds all state *and* the queue.
 
-All three backend processes can run as one process for a free-tier demo, and as separate services locally or when scaled.
+All three backend processes can run as one process, or as separate processes.
 
 ## 6. Data model (draft)
 
@@ -90,7 +92,7 @@ All three backend processes can run as one process for a free-tier demo, and as 
   - Discord and email: a `side_effects` row written before sending and updated afterwards. A crash between the send and the update can still cause a duplicate, and that window is documented.
 - **Rate limiting:** inbound (per API key or webhook → 429) and outbound (per integration; the step is pushed to a later time **without using up a retry attempt**).
 - **Data between steps:** JSONB outputs with a size cap (around 256 KB), read with templates like `{{ steps.http_1.output.body.id }}`.
-- **Durable waits:** a delay or wait-until sets a future `available_at`. Wait-for-webhook or approval puts the step in `waiting` with a resume token. Waits survive restarts and redeploys.
+- **Durable waits:** a delay or wait-until sets a future `available_at`. Wait-for-webhook or approval puts the step in `waiting` with a resume token. Waits survive restarts.
 - **Loops and sub-workflows as child runs:** the loop body is its own graph or version. The Loop step creates N child runs (`parent_step_run_id`, `item_index`), moves to `waiting` with `pending_children = N`, and starts at most K children at a time. Each child that finishes atomically decrements its parent's counter. At 0 the Loop step moves to `aggregating` and collects outputs in item order. Failure policy: fail fast (cancel remaining children), or continue and return a list of `{item, ok, output|error}`. A sub-workflow is the same mechanism with N = 1. Nesting depth is capped at about 3. Child idempotency key: `parent_run:node:item_index`.
 - **Fair scheduling:** per-workspace concurrency caps, or round-robin across tenants in the claim query, so one tenant can't starve the others.
 
@@ -130,7 +132,7 @@ All three backend processes can run as one process for a free-tier demo, and as 
 5. **Durable execution:** delays and waits, then loops and sub-workflows as child runs.
 6. **Triggers, integrations and tenancy:** webhook, cron, polling triggers, encrypted credentials, Discord, email, SSRF guard, rate limits, quotas, fair scheduling, concurrency controls, demo-mode restrictions.
 7. **UI:** React Flow editor, run history, per-step attempts and logs, test mode, usage page.
-8. **Shipping:** observability, a load test (including a noisy-tenant test), design doc with trade-offs and where the guarantees stop, demo deploy, self-host docs.
+8. **Shipping:** observability, a load test (including a noisy-tenant test), design doc with trade-offs and where the guarantees stop, local run docs.
 
 **MVP = milestones 1–4 plus a minimal 7** (a JSON graph editor is acceptable until the visual editor exists). Milestone 5 is the difference between "solid" and "memorable."
 
@@ -144,7 +146,6 @@ All three backend processes can run as one process for a free-tier demo, and as 
   - Secrets leaking into logs or outputs.
   - Webhook abuse.
   - Tenant isolation bugs.
-- **Free-tier limits:** idle services that sleep break cron and workers, and free databases have storage caps. Check current limits at deploy time.
 - **Postgres queue throughput ceiling:** acceptable at this scale. Measure it and state it in the design doc.
 
 ## 11. Open questions (grilling agenda)
@@ -165,7 +166,7 @@ Suggested order: settle the state machines first, because most other answers dep
 12. **Auth:** sessions vs JWT, API keys for webhooks, webhook signature verification.
 13. **Secrets:** master key storage, how rotation works, redaction mechanism.
 14. **Data retention:** pruning logs, attempts and outputs to stay under free database storage caps.
-15. **Hosting the demo:** which free services, keeping the scheduler singleton alive on a host that sleeps, a combined process vs separate ones.
-16. **Observability stack:** what's self-hosted in compose vs on a free cloud tier.
+15. **Process model:** a combined process vs separate ones.
+16. **Observability stack:** what runs in compose.
 17. **Testing strategy:** unit vs integration (testcontainers), fault injection, concurrency tests, load tests.
 18. **Repo structure and module boundaries:** engine kept separate from the API, a plugin interface for node types.

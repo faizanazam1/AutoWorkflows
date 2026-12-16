@@ -1,6 +1,6 @@
 # AutoWorkflows design doc
 
-Status: describes the code as built. Measurements on the hosted VM are pending (ticket 02); section 9 marks them.
+Status: describes the code as built. The project runs locally only; there is no deployment ([ADR-0010](adr/0010-local-only-no-deployment.md)). Choices that were made for the earlier hosted-demo plan are marked **[hosted plan]** and listed in ADR-0010.
 
 The spec is `.scratch/workflow-engine/spec.md`. Where the code differs from it, this doc describes the code and says so. Vocabulary follows [GLOSSARY.md](../GLOSSARY.md). Decisions are in [docs/adr/](adr/). Where the lead engineer's engine design and the code disagree, the code is stated here and the difference is listed in section 10.
 
@@ -8,7 +8,7 @@ Reading path: sections 1 and 2 give the shape, 4 to 6 the mechanisms, 7 where th
 
 ## 1. Problem and Airflow mapping
 
-People who automate across web services (webhooks, schedules, HTTP APIs, Discord, email) need Workflows that do not silently drop or duplicate work when something crashes or a provider fails, that show what happened in each Step, and that can be replayed from the point of failure. AutoWorkflows is a hosted, multi-tenant engine that provides this. It runs on Postgres alone: the queue, the leases and the clock are all in the database ([ADR-0001](adr/0001-postgres-is-the-queue.md), [ADR-0008](adr/0008-database-owns-the-clock.md)). It is designed to run at $0 on free tiers ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)): the demo runs on one Oracle Cloud Always Free VM ([ADR-0011](adr/0011-host-on-an-always-free-vm.md)).
+People who automate across web services (webhooks, schedules, HTTP APIs, Discord, email) need Workflows that do not silently drop or duplicate work when something crashes or a provider fails, that show what happened in each Step, and that can be replayed from the point of failure. AutoWorkflows is a multi-tenant engine that provides this, run locally. It runs on Postgres alone: the queue, the leases and the clock are all in the database ([ADR-0001](adr/0001-postgres-is-the-queue.md), [ADR-0008](adr/0008-database-owns-the-clock.md)). It runs on one machine with `docker compose up` ([ADR-0010](adr/0010-local-only-no-deployment.md)). It was first designed to run as a public demo at $0 on free hosting, and several of its limits come from that plan **[hosted plan]**.
 
 The concepts map onto Airflow's, which the author uses as the reference point:
 
@@ -32,18 +32,18 @@ Beyond the table, the differences that matter in practice:
 
 ## 2. Architecture
 
-### 2.1 Process model and deployment
+### 2.1 Process model
 
-- **One image.** The Dockerfile's `CMD` runs `alembic upgrade head`, then uvicorn on `$PORT` (`Dockerfile`, [docs/deploy.md](deploy.md)). `AW_ROLE` selects the process's role:
-  - `all` (the production value): uvicorn runs one process. The API, the worker loop and the scheduler loop share one event loop (`src/autoworkflows/main.py`).
+- **One image.** The Dockerfile's `CMD` runs `alembic upgrade head`, then uvicorn on `$PORT` (`Dockerfile`, [docs/local.md](local.md)). `AW_ROLE` selects the process's role:
+  - `all` (the value compose uses): uvicorn runs one process. The API, the worker loop and the scheduler loop share one event loop (`src/autoworkflows/main.py`).
   - `api`: HTTP only.
   - `worker`: background loops only, with no HTTP routes.
 - **Same origin.** FastAPI serves the built React app from `frontend/dist`, on the same origin as `/api`, `/hooks` and the SSE streams ([ADR-0006](adr/0006-spa-served-same-origin.md)).
-- **Connections.** In `all` there are two SQLAlchemy engines, each with `pool_size=5` and `max_overflow=0` (`infra/db.py`). One is `aw_api`, for the request path and for executors that read tenant data. The other is `aw_engine`, for the queue and the scheduler. In addition, the worker holds one LISTEN connection for `step_ready`, and the API holds one for `run_events`, opened when the first stream starts. The total is at most 12 connections per `all` process, inside `max_connections=20` ([docs/deploy.md](deploy.md)). The spec's budget says "a pool of at most 5 plus 1 LISTEN", which does not match the code (section 10).
+- **Connections.** In `all` there are two SQLAlchemy engines, each with `pool_size=5` and `max_overflow=0` (`infra/db.py`). One is `aw_api`, for the request path and for executors that read tenant data. The other is `aw_engine`, for the queue and the scheduler. In addition, the worker holds one LISTEN connection for `step_ready`, and the API holds one for `run_events`, opened when the first stream starts. The total is at most 12 connections per `all` process, inside `max_connections=20` ([docs/local.md](local.md)). The pool sizes and the 20-connection Postgres were sized for the free host **[hosted plan]**. The spec's budget says "a pool of at most 5 plus 1 LISTEN", which does not match the code (section 10).
 - **Threads.** Expression evaluation runs in a pool of 4 threads, so it never blocks the event loop (`infra/expressions.py`).
 - **Worker.** `Worker.run_forever` keeps up to 4 Steps in flight (`engine/worker.py`, default concurrency). The scheduler tick runs once a second beside it (`SCHEDULER_INTERVAL_S = 1.0`).
-- **Shutdown.** SIGTERM sets the stop flag at once (`infra/shutdown.py`). The worker then claims nothing more and waits `SHUTDOWN_GRACE_S` (default 25 s) for running Steps. Steps still running at the deadline are abandoned without a write, so their leases lapse and another worker recovers them. The host's kill timeout must be longer than the grace (section 6.8).
-- **Memory.** An RSS watchdog logs a WARNING above `RSS_WARN_MB` (default 250). The budget of roughly 500 MB for app plus Postgres was set for Railway's free plan, and is kept on the VM to keep the demo small (section 9, ADR-0011).
+- **Shutdown.** SIGTERM sets the stop flag at once (`infra/shutdown.py`). The worker then claims nothing more and waits `SHUTDOWN_GRACE_S` (default 25 s) for running Steps. Steps still running at the deadline are abandoned without a write, so their leases lapse and another worker recovers them. Whatever stops the process (`docker compose stop` waits 10 s by default) must wait longer than the grace for the drain to finish; otherwise the leases recover the Steps (section 6.8). The drain was built for safe redeploys **[hosted plan]**.
+- **Memory.** An RSS watchdog logs a WARNING above `RSS_WARN_MB` (default 250). The budget of roughly 500 MB for app plus Postgres was set for the free host **[hosted plan]** and is kept (section 9).
 
 ### 2.2 Modules and import rules
 
@@ -358,7 +358,7 @@ A Job handler error marks that Job `failed`, with no retry (ticket 31). A failed
 
 ### 6.8 Shutdown
 
-On SIGTERM, the stop flag is set at once, before uvicorn drains HTTP connections (`infra/shutdown.py`; uvicorn alone waits for open SSE streams, which can stay open for minutes). The worker claims nothing more and waits `SHUTDOWN_GRACE_S`. Steps still running at the deadline are cancelled without a write, and their leases lapse. Another worker then recovers them under the budget (`tests/faults/test_graceful_shutdown.py::test_sigterm_abandons_a_step_past_the_grace_and_another_worker_recovers_it`). The host's stop timeout must exceed the grace (`docs/deploy.md`).
+On SIGTERM, the stop flag is set at once, before uvicorn drains HTTP connections (`infra/shutdown.py`; uvicorn alone waits for open SSE streams, which can stay open for minutes). The worker claims nothing more and waits `SHUTDOWN_GRACE_S`. Steps still running at the deadline are cancelled without a write, and their leases lapse. Another worker then recovers them under the budget (`tests/faults/test_graceful_shutdown.py::test_sigterm_abandons_a_step_past_the_grace_and_another_worker_recovers_it`). The stopper's timeout must exceed the grace for the drain to complete.
 
 ### 6.9 The clock
 
@@ -422,12 +422,14 @@ Each row gives the guarantee, the mechanism, the gap that remains, and the test 
 | JSONata evaluation is bounded, and it agrees with the JS library on the shared corpus | Guardrails: stack 200, sequence 10,000, 200 ms timeout, RE2; one `Expressions` interface (ADR-0007) | Nine known divergences, pinned on each side in `tests/corpus/known_divergences.json`. The Python engine is authoritative, so an editor preview can differ from a Run in those cases. | `tests/infra/test_expressions.py::test_endless_loop_times_out_within_a_second`; `tests/infra/test_expression_corpus.py::test_corpus_case` |
 | Metrics carry no Workspace or Workflow label | Label set in `infra/metrics.py` | The `now()` lint matches text only, so another spelling of the clock is not caught | `tests/engine/test_observability.py::test_metrics_count_a_run_and_carry_only_the_allowed_labels`; `tests/test_lint_no_now.py::test_source_tree_is_clean` |
 | A Run's trace has one root and one span per Attempt | Trace id is the Run id; root span id derived from it (`infra/tracing.py`) | A timed-out or cancelled Run has no root span (ticket 56). A child Run starts its own trace rather than joining its parent's. An Attempt whose worker crashed is exported only when its lease lapses. | `tests/engine/test_tracing.py::test_three_step_run_is_one_trace_parented_to_the_derived_root`; `tests/engine/test_tracing.py::test_an_attempt_whose_lease_lapsed_is_exported_as_a_lease_expired_span` |
-| A reconnecting client resumes its stream without a gap | Event ids are `run_events.seq`, bumped under the Run lock, so resume is in commit order | Five streams per Workspace per process, not per cluster (section 11). A stream closes after 4 minutes. | `tests/api/test_sse.py::test_reconnect_resumes_after_last_event_id`; `tests/api/test_sse.py::test_stream_closes_itself_after_max_stream_s` |
+| A reconnecting client resumes its stream without a gap | Event ids are `run_events.seq`, bumped under the Run lock, so resume is in commit order | Five streams per Workspace per process, not per cluster (section 11). A stream closes after 4 minutes (the free host cut streams at 5 minutes idle **[hosted plan]**). | `tests/api/test_sse.py::test_reconnect_resumes_after_last_event_id`; `tests/api/test_sse.py::test_stream_closes_itself_after_max_stream_s` |
 | A Run's output is set only when its output Expression succeeds | The output Expression is evaluated at finalize, and a failure fails the Run as `output_failed` | A Run whose Steps all succeeded still ends `failed` when its output Expression fails | `tests/engine/test_subworkflow.py::test_an_output_expression_that_fails_to_evaluate_fails_the_run` |
 | A suspending Node's resumed Attempt is retried only within its budget | Only failure Attempts count against the budget. A lapsed resumed Attempt is a `lease_expired` Attempt. | Delay, Wait, Approval, Loop and Sub-workflow default to one Attempt, so a crash during their resumed Attempt fails the Step as `lease_expired` (an Error edge can take it) | `tests/engine/test_suspend.py::test_a_resumed_attempt_that_lapses_counts_against_the_budget` |
 | Run history is append-only | Trigger on `run_events` (`0012_run_events.py`) | None known | `tests/engine/test_run_events.py::test_run_events_are_append_only` |
 
 ## 8. Tenancy and security
+
+Multi-tenancy, sign-up, Guest Workspaces, quotas and the outbound protections were built so that strangers could share one public instance **[hosted plan]**. They remain in the code and apply locally too.
 
 ### 8.1 Isolation
 
@@ -453,7 +455,7 @@ A guest is a user with `is_guest=true` and no email or password, and a session o
 
 - **Encryption.** AES-256-GCM with a fresh 96-bit nonce for each write. The AAD is `workspace_id || credential_id` (`infra/crypto.py`), so a ciphertext moved to another row or Workspace fails to decrypt.
 - **Keyring.** `SECRET_KEYS` is `vN:<base64 32 bytes>,...`. The first entry encrypts, and every entry decrypts. There is no default: an unset value stops the process. A canary row is decrypted at startup, and the process refuses to serve if it cannot be read.
-- **Rotation.** Prepend a key. The `reencrypt_credentials` Job moves rows to it in batches. `ops/key_status.py` prints the rows per key version, and an old key is removed only after it reports zero rows on that key. A process that still runs the old keyring during a rolling deploy can write an old-key row after the Job has finished. The Job is not re-armed for the same version, so the status check is the safeguard (ticket 33, [docs/deploy.md](deploy.md)).
+- **Rotation.** Prepend a key. The `reencrypt_credentials` Job moves rows to it in batches. `ops/key_status.py` prints the rows per key version, and an old key is removed only after it reports zero rows on that key. A process that still runs the old keyring while another runs the new one can write an old-key row after the Job has finished. The Job is not re-armed for the same version, so the status check is the safeguard (ticket 33, [docs/local.md](local.md)).
 - **Binding.** A credential is referenced only through a typed field (`x-aw-widget: credential_field`). A Template cannot reach it (`tests/nodes/test_http_credentials.py::test_a_template_cannot_reach_a_credential`). A secret of the wrong kind is refused before any request (for example, a Discord credential used by HTTP). The API returns metadata only, and never the secret.
 - **Engine reads.** Executors that need a credential read it through the `aw_api` path, with the Step's Workspace set (ADR-0005).
 
@@ -464,13 +466,13 @@ A per-Step redactor registers each secret that the Step resolves, in its raw, ba
 ### 8.6 Outbound protection
 
 - **SSRF guard.** Only `http` and `https`, on ports 80 and 443. The guard resolves the name itself, rejects the name if any answer is in a blocked range, and connects to the checked address with the original Host and SNI. So the address it checked is the one it uses, and there is no rebinding window between check and connect. Blocked ranges are listed in the spec; `tests/infra/test_ssrf.py::test_blocked_ranges` covers them, and IPv4-mapped IPv6 addresses are unwrapped and checked. Redirects are followed by hand, at most five, and each is checked again. The HTTP client has no cookie jar, so one Workspace's cookies cannot reach another (`tests/nodes/test_http.py::test_one_workers_cookies_are_never_sent_to_another_request`).
-- **Policy.** The production policy is the strict one, and no configuration can change it. Only test fixtures inject an allowlist (ADR-0010; `tests/infra/test_ssrf_policy_only_in_tests.py`).
-- **Email.** Brevo's HTTPS API only. The platform budget is 250 Workflow emails and 50 account emails per UTC day, counted in `platform_usage_counters`. A Workflow email goes only to the owner's verified address.
+- **Policy.** The policy is always the strict one, and no configuration can change it **[hosted plan]**. Only test fixtures inject an allowlist (ADR-0010; `tests/infra/test_ssrf_policy_only_in_tests.py`).
+- **Email.** Brevo's HTTPS API only (the free host blocked SMTP) **[hosted plan]**. The platform budget is 250 Workflow emails and 50 account emails per UTC day, counted in `platform_usage_counters`. A Workflow email goes only to the owner's verified address.
 - **Webhook intake.** A per-Trigger bucket, `webhook:{trigger_id}`, allows 60 deliveries, then refills at one a second. It is checked before the body is read or the HMAC verified, and a refused delivery takes no token and creates no Run. Payloads are at most 1 MB. HMAC supports `generic`, `stripe` and `slack` schemes, with `sha256` or `sha1`, hex or base64, and an optional timestamp with a ±5 minute tolerance.
 
 ### 8.7 Quotas and rate limits
 
-Each quota is set by an env var named `AW_QUOTA_<NAME>` (for example `AW_QUOTA_RUNS_PER_DAY`), and none can be unlimited (`infra/settings.py`, `_quota`: at most 10× the default):
+Each quota is set by an env var named `AW_QUOTA_<NAME>` (for example `AW_QUOTA_RUNS_PER_DAY`), and none can be unlimited (`infra/settings.py`, `_quota`: at most 10× the default). The quotas exist to protect a shared public instance **[hosted plan]**:
 
 | Limit | Default | Where it is enforced |
 |---|---|---|
@@ -490,33 +492,33 @@ An exhausted daily quota refuses a new Run with 429 and names the quota and the 
 
 ### 8.8 The space guard
 
-`infra/storage.py` measures `pg_database_size` and caches it for 60 seconds. Above 70% of `DB_STORAGE_BUDGET` (500 MB by default), retention drops to 2 days, and new Guest Workspaces are refused. Above 90%, new Runs get 503 `storage_full`. The thresholds are in the spec, and the tests (`tests/engine/test_retention.py`, `tests/api/test_storage_guard.py`) check the boundaries.
+`infra/storage.py` measures `pg_database_size` and caches it for 60 seconds. Above 70% of `DB_STORAGE_BUDGET` (500 MB by default, the free database's cap **[hosted plan]**), retention drops to 2 days, and new Guest Workspaces are refused. Above 90%, new Runs get 503 `storage_full`. The thresholds are in the spec, and the tests (`tests/engine/test_retention.py`, `tests/api/test_storage_guard.py`) check the boundaries.
 
-### 8.9 Deployment context
+### 8.9 Running context
 
-The only deployment is the author's free hosted demo ([ADR-0010](adr/0010-hosted-only-no-self-hosting.md)): one Oracle Cloud Always Free VM running the image, Postgres and Caddy from `deploy/compose.prod.yml` ([ADR-0011](adr/0011-host-on-an-always-free-vm.md)). Only Caddy publishes ports; the app, which trusts `X-Forwarded-For`, is reachable only through it. There is no demo mode and no self-host configuration, so the limits above are the only limits. There are no backups: losing the database resets the demo, and the README says so.
+The project runs locally only ([ADR-0010](adr/0010-local-only-no-deployment.md)): `docker compose up` starts Postgres and the app on one machine. There is no production configuration, so the limits above are the only limits. There are no backups: `docker compose down -v` resets the database. The tenancy, guest, quota, email and SSRF rules of this section were built for a public hosted demo **[hosted plan]**; ADR-0010 lists each one and where it lives.
 
 ## 9. Measured limits
 
-Planned values come from the spec. Measured values are recorded from runs of the app. Numbers on the hosted VM are still to be measured, because the deploy has not happened yet (ticket 02).
+Planned values come from the spec. Measured values are recorded from local runs of the app. The memory budget itself comes from the free host the project was first planned for **[hosted plan]**.
 
 | Metric | Planned | Measured |
 |---|---|---|
-| App idle RSS (`AW_ROLE=all`, no traffic) | Whole app within about 500 MB (spec, user story 101). Watchdog warns above 250 MB (`RSS_WARN_MB`). | VM (pending, ticket 02). Local, idle: 86.5 MB (Linux, Python 3.12, uvicorn, one process, Postgres 17 container with the production flags). |
-| App loaded RSS (under light load) | Same as above. | VM (pending, ticket 02). Local, after 3,000 `GET /api/v1/health` requests at concurrency 20: 86.6 MB. This is the health endpoint only, not a workflow load. |
-| Postgres memory | No figure in the spec. It shares the roughly 500 MB budget with the app. Production settings: `max_connections=20`, `shared_buffers=64MB`, `work_mem=2MB`. | VM (pending, ticket 02). Local container memory (`docker stats`, Postgres 17 with the production flags): 27.7 MiB idle, 36.4 MiB after the same load as above. |
+| App idle RSS (`AW_ROLE=all`, no traffic) | Whole app within about 500 MB (spec, user story 101). Watchdog warns above 250 MB (`RSS_WARN_MB`). | Idle: 86.5 MB (Linux, Python 3.12, uvicorn, one process, Postgres 17 container with the compose flags). |
+| App loaded RSS (under light load) | Same as above. | After 3,000 `GET /api/v1/health` requests at concurrency 20: 86.6 MB. This is the health endpoint only, not a workflow load. |
+| Postgres memory | No figure in the spec. It shares the roughly 500 MB budget with the app. Compose settings: `max_connections=20`, `shared_buffers=64MB`, `work_mem=2MB`. | Container memory (`docker stats`, Postgres 17 with the compose flags): 27.7 MiB idle, 36.4 MiB after the same load as above. |
 
 Notes on the measurements:
 
-- The local numbers come from a developer machine. They show the trend and confirm the watchdog wiring. They are not the hosted VM's figures.
-- App RSS is the process `VmRSS` from `/proc/self/status`. Postgres figures are container memory from `docker stats`, which includes more than the Postgres process. On the VM, `docker stats` reports container memory per service.
-- How to measure on the VM, and the steps to take, are in `docs/deploy.md`, "Measuring memory".
+- The numbers come from a developer machine. They show the trend and confirm the watchdog wiring.
+- App RSS is the process `VmRSS` from `/proc/self/status`. Postgres figures are container memory from `docker stats`, which includes more than the Postgres process.
+- How to measure is in [docs/local.md](local.md), "Measuring memory".
 
 ### Queue, intake and noisy-tenant limits (ticket 57)
 
-Load tests in `tests/load/`, run with `make load` (`uv run pytest -m load tests/load -s -q`, about 3 minutes). They are deselected by default, so `uv run pytest` and CI do not run them. They use the real clock and the production shape: worker processes running `Worker.run_forever` (`tests/load/worker_entry.py`), each with its own pool and 4 Steps in flight. Run on 2026-12-06. The throughput and noisy-tenant rows have two runs each (first and second values). The claim and webhook rows are one run each.
+Load tests in `tests/load/`, run with `make load` (`uv run pytest -m load tests/load -s -q`, about 3 minutes). They are deselected by default, so `uv run pytest` and CI do not run them. They use the real clock and the shape the app runs in: worker processes running `Worker.run_forever` (`tests/load/worker_entry.py`), each with its own pool and 4 Steps in flight. Run on 2026-12-06. The throughput and noisy-tenant rows have two runs each (first and second values). The claim and webhook rows are one run each.
 
-Machine: a sandboxed Linux container, 4 CPUs (`nproc`), 16 GB RAM. Python 3.12.13 (the project venv). Postgres 17 in a testcontainer with the default container flags, not the production `max_connections=20` profile. Load is generated by the test process on the same host.
+Machine: a sandboxed Linux container, 4 CPUs (`nproc`), 16 GB RAM. Python 3.12.13 (the project venv). Postgres 17 in a testcontainer with the default container flags, not the compose `max_connections=20` profile. Load is generated by the test process on the same host.
 
 | Measurement | Setup | Measured (run 1 / run 2) |
 |---|---|---|
@@ -540,7 +542,7 @@ Notes on the measurements:
 - Worker scaling flattens at 2 workers. Each worker process used a full CPU, and the 4 CPUs are shared with the test process and Postgres. The 4-worker rows are therefore CPU-bound on this machine, not a measure of the engine on four machines.
 - Run-to-run variation is about 20 % on throughput (1 worker: 63 and 77 Steps/s). Read the rows as ranges.
 - **The claim costs more with more Workspaces, but only a little.** The claim's Workspace CTE is `ORDER BY last_claimed_at NULLS FIRST, id` and probes each Workspace in a LATERAL until one has due work. Workspaces that have never been claimed have `NULL` there, so they come first and are probed on every claim. In isolation, 200 idle Workspaces add about 0.3 ms to a 1.3 ms claim. In the whole-system runs, 200 idle Workspaces gave 87 and 112 Steps/s against 128 and 116 without them, which is inside the run-to-run variation. Not fixed here (ticket 57 does not change engine behaviour). A follow-up could join on Workspaces that have queued Steps, if the idle count grows into the thousands.
-- The hosted VM is not measured. These numbers describe this container and nothing else.
+- These numbers describe this container and nothing else.
 
 ## 10. Trade-offs, linking the ADRs
 
@@ -548,17 +550,16 @@ Each ADR is a file in [docs/adr/](adr/). The trade-off is the one the ADR accept
 
 | ADR | Decision | Trade-off accepted |
 |---|---|---|
-| [0001](adr/0001-postgres-is-the-queue.md) | Postgres is the queue (`step_runs`, `SKIP LOCKED`), with no broker | A lower throughput ceiling than a dedicated broker. Measured in section 9. Timed wake-ups and lease recovery come from the same claim query. |
+| [0001](adr/0001-postgres-is-the-queue.md) | Postgres is the queue (`step_runs`, `SKIP LOCKED`), with no broker. Partly **[hosted plan]**: one free database | A lower throughput ceiling than a dedicated broker. Measured in section 9. Timed wake-ups and lease recovery come from the same claim query. |
 | [0002](adr/0002-step-transitions-serialize-on-run-row.md) | Step transitions lock the Run row; locks go child → parent; completion is fenced on `lease_id` | Completions within one Run are serialized. Claims are not, so throughput is kept. |
 | [0003](adr/0003-trigger-rules-over-edge-states.md) | Trigger rules over Edge states; the default is `none_failed_min_one_success` | Users must learn that failure is routed through Error edges, not propagated. |
-| [0004](adr/0004-no-scheduler-singleton.md) | Every worker runs the scheduler loop; no advisory-lock singleton | Concurrent loops need unique keys and `SKIP LOCKED`, and each worker runs the tick. Advisory locks would not work behind a transaction-mode pooler. |
+| [0004](adr/0004-no-scheduler-singleton.md) | Every worker runs the scheduler loop; no advisory-lock singleton | Concurrent loops need unique keys and `SKIP LOCKED`, and each worker runs the tick. Advisory locks would not work behind a transaction-mode pooler **[hosted plan]**. |
 | [0005](adr/0005-rls-two-roles.md) | RLS enforced for `aw_api`; `aw_engine` bypasses it; composite tenant foreign keys | The engine's tenant safety is its code and tests, not the database. |
-| [0006](adr/0006-spa-served-same-origin.md) | FastAPI serves the SPA on the API's origin | No separate frontend host or CDN. A custom domain would need a proxy in front, not a split. |
+| [0006](adr/0006-spa-served-same-origin.md) | FastAPI serves the SPA on the API's origin **[hosted plan]**: free hosts' domains made a split cross-site | No separate frontend host or CDN. A custom domain would need a proxy in front, not a split. |
 | [0007](adr/0007-jsonata-expressions.md) | JSONata for Templates, Conditions and Transform | Single-maintainer Python port, nine divergences pinned in the corpus, and the Python engine is authoritative. |
 | [0008](adr/0008-database-owns-the-clock.md) | All time comparisons use `app_now()` | A lint that matches only the text `now()` and `CURRENT_TIMESTAMP`. |
 | [0009](adr/0009-child-versions-pinned-at-publish.md) | Body Workflow versions pinned at publish | A new body version applies only when the parent is published again. The editor shows a banner. |
-| [0010](adr/0010-hosted-only-no-self-hosting.md) | Hosted demo only; no self-hosting; no backups; no demo mode | No second configuration surface to build and test. Losing the database resets the demo. |
-| [0011](adr/0011-host-on-an-always-free-vm.md) | The demo runs on an Oracle Cloud Always Free VM, not Railway's free plan | The engine is never idle, so a sleep-when-idle plan cannot host it. The author operates the host: updates, firewall, disk, manual deploys. |
+| [0010](adr/0010-local-only-no-deployment.md) | Runs locally only; no deployment; no backups | The design keeps the limits and protections made for the earlier hosted plan; the ADR lists them as candidates to revisit. |
 
 Notable decisions from the ticket record, which the ADRs do not cover:
 
@@ -598,13 +599,13 @@ The numbers in this section are arithmetic on the measurements in section 9, not
 
 **LISTEN and NOTIFY.** `step_ready` is one channel with an empty payload. Each commit that queues a Step wakes every idle worker, and each woken worker tries a claim. At 100× the wake-ups multiply by the number of workers. The fallback poll (5 s) bounds the delay when a notification is lost, but it does not reduce the storm. Two more constraints apply. LISTEN needs a session connection, so it cannot sit behind a transaction-mode pooler, and each process holds one such connection. The fix is to keep LISTEN on direct connections and batch wake-ups per Workspace or per tick.
 
-**Event log growth.** `run_events` gets one row per Step status change, plus up to 200 log lines per Attempt of 2 KB each. Retention deletes finished Runs after 7 days, in batches of 1,000. At 100× the event volume, the table, its indexes and the vacuum work grow in proportion. The space guard would reach 70% and then 90% of the 500 MB budget much sooner, and then refuse Guest Workspaces and new Runs with 503. Partitioning `run_events` by time is the fix, and it is out of scope in the spec. Moving the timeline out of Postgres is the other option.
+**Event log growth.** `run_events` gets one row per Step status change, plus up to 200 log lines per Attempt of 2 KB each. Retention deletes finished Runs after 7 days, in batches of 1,000. At 100× the event volume, the table, its indexes and the vacuum work grow in proportion. The space guard would reach 70% and then 90% of the 500 MB storage budget much sooner, and then refuse Guest Workspaces and new Runs with 503. Partitioning `run_events` by time is the fix, and it is out of scope in the spec. Moving the timeline out of Postgres is the other option.
 
 **The Jobs table.** Every cancelled Child Run, Loop refill and poll adds a Job row. Finished Jobs older than 7 days are pruned hourly (section 6.7), which keeps the table bounded by the rate of recent work rather than its total. At 100× the Job rate, the prune batch size (1,000 rows per transaction) becomes the limit on how fast old Jobs are removed.
 
 **Webhook intake.** The per-Trigger bucket allows a burst of 60 and then one delivery a second (section 9). That protects one Trigger, not the database. Intake is limited by the API process's pool of 5: at 100 Triggers and 32 clients the measured p50 was 392 ms, which is queueing in the pool (Little's law). At 100× the intake needs more API processes, each with its own pool, and the per-Trigger bucket does not limit the total. A global intake limit, or a queue in front of the API, would.
 
-**SSE connections per process.** Each stream is an open HTTP connection and a task. The API process holds one LISTEN connection on `run_events` and fans each notification out to its streams. The per-Workspace limit of five streams applies per process, so a cluster of N API processes allows 5N per Workspace. At 100× the number of streams, that limit has to become a shared count, or the streams have to move to a gateway. Each process's memory also grows with its open streams, which the 500 MB budget does not allow for at scale.
+**SSE connections per process.** Each stream is an open HTTP connection and a task. The API process holds one LISTEN connection on `run_events` and fans each notification out to its streams. The per-Workspace limit of five streams applies per process, so a cluster of N API processes allows 5N per Workspace. At 100× the number of streams, that limit has to become a shared count, or the streams have to move to a gateway. Each process's memory also grows with its open streams, which the 500 MB memory budget **[hosted plan]** does not allow for at scale.
 
 **Connections.** A single `all` process uses up to 12 connections of `max_connections=20`. Each additional process needs its own pools, and a second process does not fit that budget. Request traffic can go through a transaction-mode pooler, because the tenant setting is transaction-local (ADR-0005). The LISTEN connections and the advisory-lock-like patterns cannot.
 

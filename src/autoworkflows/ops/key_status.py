@@ -1,4 +1,4 @@
-"""The key rotation check (ticket 33; docs/deploy.md "Rotating the encryption key").
+"""The key rotation check (ticket 33; docs/local.md "Rotating the encryption key").
 
     uv run python -m autoworkflows.ops.key_status
 

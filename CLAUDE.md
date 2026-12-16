@@ -15,3 +15,9 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 ## Commits
 
 Commit as `faizanazam1 <faizanazam1@users.noreply.github.com>`. Do not add `Co-Authored-By` or `Claude-Session` trailers to commit messages.
+
+This is enforced: `.claude/settings.json` turns off attribution and sets the git identity (also in cloud sessions), its SessionStart hook points `core.hooksPath` at `.githooks` (whose `commit-msg` strips Claude trailers), and the CI `authorship` job fails on any commit authored by Claude or carrying a Claude trailer. Push and open PRs only through the user's connected GitHub account (`gh` / the GitHub app), never with another identity.
+
+## Running
+
+The project runs locally only; there is no deployment (`docs/adr/0010-local-only-no-deployment.md`). Do not add deployment config, hosting docs or platform files.

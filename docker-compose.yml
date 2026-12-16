@@ -1,7 +1,7 @@
 services:
   db:
     image: postgres:17
-    # Mirror the production Postgres budget (see docs/deploy.md).
+    # The memory budget from the former hosted plan (ADR-0010, docs/local.md).
     command: ["postgres", "-c", "max_connections=20", "-c", "shared_buffers=64MB", "-c", "work_mem=2MB"]
     environment:
       POSTGRES_USER: aw
@@ -24,12 +24,12 @@ services:
       DATABASE_URL: postgresql+asyncpg://aw:aw@db:5432/autoworkflows
       AW_API_DB_PASSWORD: aw_api_dev
       AW_ENGINE_DB_PASSWORD: aw_engine_dev
-      # Development keyring only (public, in this repository). Never use it in production.
+      # Development keyring only (public, in this repository). Local data only.
       SECRET_KEYS: v1:REVWLU9OTFktYXV0b3dvcmtmbG93cy1rZXktdjEhISE=
       SPA_DIST_DIR: frontend/dist
       LOG_LEVEL: INFO
       PORT: "8000"
-      # Empty unless the observability profile is used (docs/deploy.md "Observability"). An empty
+      # Empty unless the observability profile is used (docs/local.md "Observability"). An empty
       # value means no OTLP exporter, so the app runs the same without the profile.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_SERVICE_NAME: autoworkflows
@@ -49,7 +49,7 @@ services:
     image: otel/opentelemetry-collector-contrib:0.102.1
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
-      - ./deploy/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
     ports:
       - "127.0.0.1:4318:4318"
 
@@ -57,7 +57,7 @@ services:
     profiles: ["observability"]
     image: prom/prometheus:v2.53.0
     volumes:
-      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
       - "127.0.0.1:9090:9090"
     depends_on:
@@ -77,8 +77,8 @@ services:
     environment:
       GF_SECURITY_ADMIN_PASSWORD: admin
     volumes:
-      - ./deploy/observability/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./deploy/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

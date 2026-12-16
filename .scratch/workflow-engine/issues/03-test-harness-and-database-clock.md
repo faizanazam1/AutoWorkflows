@@ -14,4 +14,4 @@
 
 ## Comments
 
-- Implemented. Fake clock is applied per connection checkout via `SET app.fake_now`; clone ≈60 ms. Migration user must be able to grant BYPASSRLS (superuser on Railway/compose).
+- Implemented. Fake clock is applied per connection checkout via `SET app.fake_now`; clone ≈60 ms. Migration user must be able to grant BYPASSRLS (superuser in compose).

@@ -4,10 +4,12 @@ Status: ready-for-agent
 
 Vocabulary follows `GLOSSARY.md`. Architectural decisions are recorded in `docs/adr/0001`–`0010`. This spec does not repeat their reasoning; it references them.
 
+> **Local only.** The project runs locally only and is not deployed (ADR-0010). The spec was written for a free hosted public demo; requirements marked **[hosted plan]** come from that plan. They are built and kept, and ADR-0010 lists them.
+
 ## Problem Statement
 
 I'm a CS graduate who has used Airflow and wants a portfolio project that proves backend reliability engineering, not CRUD. The proof needs two things:
-- **A clickable demo.** Recruiters and interviewers must be able to see a working workflow tool without signing up or installing anything.
+- **A working tool to try.** Recruiters and interviewers can run it locally with one command and try it without signing up (a Guest Workspace).
 - **Evidence the guarantees hold.** Engineers reviewing it must be able to confirm that queues, retries, idempotency, crash recovery, parallel graph execution, tenant isolation and secret handling actually work.
 
 On the user side, people who automate across web services (webhooks, schedules, HTTP APIs, Discord, email) need workflows that:
@@ -15,11 +17,11 @@ On the user side, people who automate across web services (webhooks, schedules, 
 - show exactly what happened in each Step
 - can be replayed from the point of failure
 
-Everything must run at $0 on free tiers.
+It runs locally on one machine. (The original plan, a public demo at $0 on free tiers **[hosted plan]**, set several of the limits below.)
 
 ## Solution
 
-AutoWorkflows is a hosted, multi-tenant workflow tool. Users build Workflows in a visual editor as graphs of Nodes (HTTP, Transform, Condition, Delay, Wait, Approval, Loop, Sub-workflow, Email, Discord) and Publish them as immutable Workflow Versions.
+AutoWorkflows is a multi-tenant workflow tool that runs locally. Users build Workflows in a visual editor as graphs of Nodes (HTTP, Transform, Condition, Delay, Wait, Approval, Loop, Sub-workflow, Email, Discord) and Publish them as immutable Workflow Versions.
 
 Triggers start Runs: webhook, cron schedule, polling, or manual. A durable engine executes each Run as Steps. The engine is built on Postgres alone: the queue, the leases and the clock all live in the database (ADR-0001, ADR-0008). It provides:
 - at-least-once execution, made effectively-once where providers allow it through idempotency keys
@@ -145,38 +147,40 @@ Recruiters click **Try the demo** and get a pre-loaded Guest Workspace. Engineer
 89. As a Workspace owner, I want an audit log of publishes, credential changes, API key changes, settings changes, Cancellations, Replays and Approvals, so that I know who changed what.
 90. As a Workspace owner, I want a clear 429 naming the exhausted quota and when it resets, so that limits are understandable.
 
-### Operating the service (the author)
+### Operating the service
+
+Stories 91 to 101 were written for a public hosted demo **[hosted plan]**. They are built and still apply locally.
+
 91. As the operator, I want outbound HTTP blocked from private, loopback, link-local, metadata and reserved addresses, re-checked on every redirect, so that the demo can't be used to attack internal networks.
 92. As the operator, I want per-Workspace quotas on Runs, Steps, HTTP calls, emails, Discord posts, webhook intake, Workflows and Nodes, so that abuse is limited.
 93. As the operator, I want fair round-robin scheduling with a per-Workspace running cap, so that one noisy tenant can't starve others.
 94. As the operator, I want 50 emails a day reserved for account email (verification and password reset), so that a busy Workspace can't block sign-ups.
-95. As the operator, I want finished Runs pruned after 7 days, and a guard that tightens retention at 70% of the storage budget and rejects new Runs at 90%, so that the free database never fills up.
-96. As the operator, I want the app to refuse to start if its encryption keys can't decrypt a canary, so that a bad deploy config can't corrupt credentials.
+95. As the operator, I want finished Runs pruned after 7 days, and a guard that tightens retention at 70% of the storage budget and rejects new Runs at 90%, so that the database never fills up (the free database's cap **[hosted plan]**).
+96. As the operator, I want the app to refuse to start if its encryption keys can't decrypt a canary, so that a bad config can't corrupt credentials.
 97. As the operator, I want credentials re-encrypted under a new key by a background Job, so that I can rotate keys.
-98. As the operator, I want traces with one trace per Run and one span per Attempt, plus low-cardinality metrics exported to a free observability backend, so that I can see the engine's health.
+98. As the operator, I want traces with one trace per Run and one span per Attempt, plus low-cardinality metrics exported to any OTLP backend, so that I can see the engine's health.
 99. As the operator, I want structured JSON logs carrying Run, Step, Attempt and trace ids, so that I can correlate problems.
-100. As the operator, I want a redeploy to drain in-flight Steps for 25 seconds and recover the rest through lease expiry, so that deploys are safe.
-101. As the operator, I want the whole app (API, worker, scheduler loop and frontend) to run as one process within about 500 MB, so that it fits the free host.
+100. As the operator, I want a shutdown to drain in-flight Steps for 25 seconds and recover the rest through lease expiry, so that restarts are safe.
+101. As the operator, I want the whole app (API, worker, scheduler loop and frontend) to run as one process within about 500 MB, so that it fits the free host **[hosted plan]**.
 
 ### Evaluating the code
 102. As an interviewer, I want to clone the repo and run it with one command and no setup, so that I can evaluate it locally.
 103. As an interviewer, I want one command to run the unit, integration and fault-injection suites, so that I can verify the reliability claims myself.
 104. As an interviewer, I want a design doc that maps each guarantee to its mechanism, its gap and the test that proves it, so that I can judge the engineering quickly.
 105. As an interviewer, I want ADRs explaining the surprising decisions, so that I understand the trade-offs.
-106. As an interviewer, I want a local observability profile with dashboards and traces, so that I can see what the free deployment can't host.
+106. As an interviewer, I want a local observability profile with dashboards and traces, so that I can see the engine's traces and metrics.
 
 ## Implementation Decisions
 
 ### Architecture and process model
-- **One Python codebase and one image.** `AW_ROLE` chooses `all` (production), `api` or `worker`. In `all`, uvicorn runs a single process, and the worker and scheduler loops run as background tasks in the same event loop.
+- **One Python codebase and one image.** `AW_ROLE` chooses `all` (the default), `api` or `worker`. In `all`, uvicorn runs a single process, and the worker and scheduler loops run as background tasks in the same event loop.
 - **Every worker process runs the scheduler loop.** There is no singleton (ADR-0004).
 - **The React SPA is served by FastAPI on the same origin** as `/api`, `/hooks` and SSE (ADR-0006).
 - **Fully async:** asyncpg with SQLAlchemy 2.0 async, and httpx.
-- **Production budget:** `WORKER_CONCURRENCY=4`, a database pool of at most 5 plus 1 dedicated LISTEN connection, an expression thread pool of 4. Postgres runs with `max_connections=20`, `shared_buffers=64MB` and `work_mem=2MB`. Idle and loaded RSS are measured in M0 before these numbers are final.
+- **Runtime budget [hosted plan]:** `WORKER_CONCURRENCY=4`, a database pool of at most 5 plus 1 dedicated LISTEN connection, an expression thread pool of 4. Postgres runs with `max_connections=20`, `shared_buffers=64MB` and `work_mem=2MB`. Idle and loaded RSS are measured locally (design doc, section 9).
 - **Graceful shutdown:** on SIGTERM, stop claiming, wait up to 25 s for in-flight Steps, then exit. Lease expiry recovers anything left.
-- **Deployment:**
-  - One Oracle Cloud Always Free VM running the image, Postgres 17 and Caddy (`deploy/compose.prod.yml`, ADR-0011). Railway's Hobby plan is the documented paid alternative. (Originally: Railway free plan, with Render web + Aiven Postgres as fallback; changed at deploy time, see below.)
-  - Self-hosting is not supported (ADR-0010).
+- **Running:**
+  - Locally only, with `docker compose up` (ADR-0010). There is no deployment.
   - All configuration comes from environment variables.
   - There is no "demo mode": the limits below are the only limits, tunable through env vars but never unlimited.
 
@@ -429,7 +433,7 @@ Recruiters click **Try the demo** and get a pre-loaded Guest Workspace. Engineer
 - **SSE for a Run:**
   - Event `id` is the `run_events` id, so reconnects resume with `Last-Event-ID`.
   - `: ping` every 15 s.
-  - The server closes the stream every 4 min.
+  - The server closes the stream every 4 min **[hosted plan]**: the free host cut streams at 5 min idle.
   - An `end` event is sent when the Run finishes.
   - At most 5 streams per Workspace.
   - Fed by NOTIFY `run_events` to the API process.
@@ -473,7 +477,7 @@ Recruiters click **Try the demo** and get a pre-loaded Guest Workspace. Engineer
   - Redirects are followed by hand, at most 5, each re-checked.
   - The strict policy can't be loosened by configuration. Only test fixtures can inject an allowlist (ADR-0010).
 - **Email:**
-  - Sent through an `EmailSender` interface. The Brevo HTTPS API is the only production backend (Railway blocks SMTP). A console/Mailpit backend is used in tests and when no key is set.
+  - Sent through an `EmailSender` interface. The Brevo HTTPS API is the only real backend (chosen because the free host blocked SMTP **[hosted plan]**). A console/Mailpit backend is used in tests and when no key is set.
   - From is the platform sender, with Reply-To set.
   - Platform budget 300/day: 250/day for Workflow emails, 50/day reserved for account emails.
 - **Discord:** the webhook URL is a credential. `retry_after` on 429 is honoured.
@@ -513,7 +517,7 @@ Recruiters click **Try the demo** and get a pre-loaded Guest Workspace. Engineer
   - `runs_finished_total{status}`
   - `queue_depth{status}`
   - No Workspace or Workflow labels.
-- **Exporters:** OTLP configured only through `OTEL_*` env vars. Production sends to Grafana Cloud Free. Local compose has an opt-in `observability` profile.
+- **Exporters:** OTLP configured only through `OTEL_*` env vars. Compose has an opt-in `observability` profile.
 - **Logs:** JSON to stdout, carrying `run_id`, `step_id`, `attempt` and `trace_id`.
 
 ### Frontend
@@ -523,18 +527,18 @@ Recruiters click **Try the demo** and get a pre-loaded Guest Workspace. Engineer
 
 ### Tooling
 - Python 3.12, uv, ruff, pyright (strict in domain and engine), pre-commit, Alembic, Postgres 17.
-- The repo is public with no license. The README allows cloning and running locally to evaluate it, and states that production self-hosting is not supported.
+- The repo is public with no license. The README allows cloning and running it locally.
 
 ### Milestones
 Each milestone is done only when:
 - its exit criteria are tested and green in CI
-- it is deployed with RSS within budget
+- its RSS is within budget, measured locally
 - its ADRs and the glossary are updated
 - its section of the design doc is written
 
 | # | Milestone | Scope |
 |---|---|---|
-| M0 | Walking skeleton | FastAPI, Postgres 17, Alembic and CI. Deployed to Railway with the SPA on the same origin. RSS measured. |
+| M0 | Walking skeleton | FastAPI, Postgres 17, Alembic and CI. The SPA on the same origin. RSS measured. |
 | M1 | Tenancy and auth | Workspaces, sessions, the Guest Workspace, the two roles and RLS, composite foreign keys, the catalog and cross-tenant tests, `app_now()`, the audit log. |
 | M2 | Headless linear engine | Graph schema and validation, Draft and Publish, Runs and Admission, queue, claim and fencing, `run_events` and SSE, the manual Trigger, HTTP with the SSRF guard, Transform, JSONata and the golden corpus, failpoints, the tracing spike. |
 | M3 | Graph semantics | Ports, Edge states, trigger rules, Condition, Error edges, Hypothesis invariants. |
@@ -611,28 +615,25 @@ Each milestone is done only when:
 
 ## Out of Scope
 
-- **Self-hosting** in production, and any configuration that only self-hosting would need (ADR-0010).
+- **Deployment** of any kind, and any configuration that only a deployment would need (ADR-0010).
 - **Integrations:** OAuth app integrations, and a large integration catalogue.
 - **User code:** user code execution of any kind, beyond the JSONata Expressions.
 - **Nodes and plugins:** LLM and AI-agent Nodes; third-party Node plugins through entry points.
 - **Workspace features:** the KV store; Workspace invites and multiple members in the UI; a usage-metering page; JSON import/export and Workflow templates; pinned data in Test Runs.
 - **Triggers and approvals:** synchronous webhook responses; email approval links; Loop pagination over sources larger than 100 items.
-- **Platform:** partitioning `run_events`; database backups; digest and batching; Git sync of Workflows; a custom domain.
+- **Platform:** partitioning `run_events`; database backups; digest and batching; Git sync of Workflows.
 - **Licensing:** an open-source license.
 
 ## Further Notes
 
 - **Facts checked on 2026-12-06 that drive decisions:**
-  - Railway's free plan: $5/month of usage, about 500 MB of RAM running continuously, a 0.5 GB volume, no SMTP, sleeps without outbound traffic, SSE cut at 5 min idle and 15 min maximum.
+  - The free host first planned for the demo had about 500 MB of RAM, a 0.5 GB volume, no SMTP, and cut SSE streams at 5 minutes idle and 15 minutes maximum. The memory budget, storage budget, Brevo-only email and the 4-minute stream close come from it **[hosted plan]**.
   - Brevo is the only free email provider that sends to any recipient without a domain you own.
-  - Grafana Cloud Free: 10k metric series, 50 GB of traces and logs.
   - `jsonata-python` 0.7.2 supports `??` and `?:`, but its per-evaluation timeout fix is unreleased.
-  - Re-check these at deploy time.
-- **Re-checked at deploy time (2026-12-06):** Railway now gives a one-time 30-day trial with $5 of credit, then a Free plan with $1 of credit a month on which idle services sleep. The engine is never idle (a 1 s scheduler tick and a LISTEN connection), so it would not sleep and would exceed the credit. The demo moved to an Oracle Cloud Always Free VM (ADR-0011).
 - **Spikes needed before relying on them:**
   - SKIP LOCKED inside a LATERAL subquery (M5)
   - the custom OTel IdGenerator (M2)
-  - idle and loaded RSS on Railway (M0)
+  - idle and loaded RSS (M0)
 - **Design doc outline:**
   1. Problem and Airflow mapping
   2. Architecture

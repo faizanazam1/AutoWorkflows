@@ -7,3 +7,5 @@ Reasons:
 - A singleton is one more process to keep alive and monitor.
 
 This departs on purpose from Airflow's single-scheduler model.
+
+> **Hosted plan.** The pooler reason came from free Postgres hosts. Locally there is no pooler ([ADR-0010](0010-local-only-no-deployment.md)), so only the second reason still applies; the decision is unchanged.

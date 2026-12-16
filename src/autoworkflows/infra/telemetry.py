@@ -7,7 +7,7 @@ signal's endpoint is set and non-empty, the signal-specific variable or the gene
 When neither is set, the signal has no exporter: traces get no provider (the Worker emits no
 spans) and metrics stay on the no-op instruments of infra/metrics.py. No AW-specific setting is
 involved. The OTLP exporters read the rest of their configuration (headers, protocol, service
-name, intervals) from the same OTEL_* variables themselves, so Grafana Cloud needs only env vars.
+name, intervals) from the same OTEL_* variables themselves, so an OTLP backend needs only env vars.
 """
 
 import os

@@ -9,3 +9,5 @@ The claim query and Step transitions must see every Workspace, so there are two 
 Neither role owns the tables. Some hosts' default roles bypass RLS (for example Neon's `neon_superuser`), so the app never connects as them. The design doc states that tenant isolation in the scheduling core depends on application code and tests, not on RLS.
 
 RLS stops a tenant reading another tenant's rows, but not referencing them. So every tenant table also has `UNIQUE (workspace_id, id)`, and every foreign key between tenant tables is composite: `(workspace_id, x_id) REFERENCES x (workspace_id, id)`. A CI test inspects `pg_catalog` after migrations and fails the build if a non-allowlisted table is missing `workspace_id NOT NULL`, RLS enabled and forced, a policy, or composite tenant foreign keys. A second test checks that reading as Workspace B returns no rows written by Workspace A, for every tenant table.
+
+> **Hosted plan.** Tenant isolation was needed because strangers would share one public instance. The project now runs locally only ([ADR-0010](0010-local-only-no-deployment.md)); the isolation stays.

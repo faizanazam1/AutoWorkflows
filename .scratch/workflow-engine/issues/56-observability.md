@@ -1,6 +1,6 @@
 # 56: Observability
 
-**What to build:** The operator sees the engine's health. Interviewers see a full local observability stack.
+**What to build:** The operator sees the engine's health through a local observability stack.
 
 **Blocked by:** 18 (Tracing spike)
 
@@ -8,7 +8,7 @@
 
 - [x] The spec's metrics are exported through OTLP with no Workspace or Workflow labels
 - [x] Structured JSON logs carry `run_id`, `step_id`, `attempt` and `trace_id`
-- [x] Exporters are configured only through `OTEL_*` env vars: Grafana Cloud in production, off when unset
+- [x] Exporters are configured only through `OTEL_*` env vars: any OTLP backend, off when unset
 - [x] The compose `observability` profile runs the collector, Prometheus, Grafana and Jaeger, with a provisioned dashboard
 
 ## Comments

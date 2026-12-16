@@ -1,7 +1,7 @@
 """The `reencrypt_credentials` Job: moves every credential and the canary to the keyring's current
 key (spec "Secrets", ticket 33).
 
-An operator prepends a new first key to SECRET_KEYS and deploys. New writes use it at once. The
+An operator prepends a new first key to SECRET_KEYS and restarts. New writes use it at once. The
 Job then walks the rows still on an older key version, in id order, in batches. Each batch is one
 transaction on the engine role (BYPASSRLS, which is why only this package does it), locks its rows
 with FOR UPDATE SKIP LOCKED, decrypts each with the old key and encrypts with the current key and

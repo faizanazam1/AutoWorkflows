@@ -51,8 +51,8 @@ class Settings(BaseSettings):
     # their leases lapse so another worker recovers them.
     shutdown_grace_s: float = Field(default=25.0, gt=0)
     # Credential encryption keyring: "vN:<base64 32 bytes>,...". The first key encrypts, all keys
-    # decrypt (infra/crypto.py). No default: an unset SECRET_KEYS fails startup, so a deploy can
-    # never silently encrypt with the public development key (docs/deploy.md).
+    # decrypt (infra/crypto.py). No default: an unset SECRET_KEYS fails startup, so the app can
+    # never silently encrypt with the public development key (docs/local.md).
     secret_keys: str = ""
     # Per-Workspace quotas (spec "Outbound integrations and protection"). Stored here; each is
     # enforced by the ticket that owns its resource, except those in quotas() below.
@@ -71,7 +71,7 @@ class Settings(BaseSettings):
     # for account email (sign-up, verification, password reset). Both are counted in the database.
     aw_platform_emails_workflow_per_day: int = _quota(250)
     aw_platform_emails_account_per_day: int = _quota(50)
-    # Brevo's HTTPS API is the production email backend. Without a key, email goes to the log.
+    # Brevo's HTTPS API is the email backend. Without a key, email goes to the log.
     brevo_api_key: SecretStr | None = None
     brevo_base_url: str = "https://api.brevo.com"
     # The platform sender. It must be a sender verified with Brevo.
@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     # and no Guest Workspaces are created, above 90 % new Runs get 503.
     db_storage_budget: int = Field(default=500 * 1024 * 1024, gt=0)
     # Tests only: replaces the measured size, so a test can sit at any fraction of the budget.
-    # Its env name says so, so it cannot be mistaken for a real setting; never set it in a deploy.
+    # Its env name says so, so it cannot be mistaken for a real setting; never set it outside tests.
     db_storage_used_override: int | None = Field(
         default=None, validation_alias="AW_TEST_ONLY_DB_STORAGE_USED_BYTES"
     )

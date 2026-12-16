@@ -1,16 +1,16 @@
 # AutoWorkflows
 
-A hosted, multi-tenant workflow engine with a visual editor. Workflows are graphs of Nodes (HTTP,
+A multi-tenant workflow engine with a visual editor. Workflows are graphs of Nodes (HTTP,
 Transform, Condition, Delay, Wait, Approval, Loop, Sub-workflow, Email, Discord). Each Run is
 durable: its Steps are queued in Postgres, retried with backoff, and recovered after a crash, and
 every Step's status and output is recorded in an append-only event log that the UI streams live.
 
-- **Live demo:** the link will be added after deployment.
-- **Hosted demo only.** The project is deployed by its author on free tiers. Self-hosting is not
-  supported ([ADR-0010](docs/adr/0010-hosted-only-no-self-hosting.md)). Running it locally is for
-  evaluation.
+It runs locally only, on your own machine. There is no deployment
+([ADR-0010](docs/adr/0010-local-only-no-deployment.md)). Some parts of the design (the memory
+budget, quotas, Guest Workspaces, multi-tenancy) were shaped by an earlier plan to host it as a
+public demo; ADR-0010 lists them.
 
-## Quickstart (local)
+## Quickstart
 
 You need Docker, [uv](https://docs.astral.sh/uv/) with Python 3.12, and Node.js 22.
 
@@ -42,13 +42,13 @@ make typecheck     # pyright
   use an installed Chromium instead of the Playwright one. CI runs it after `docker compose up --build`.
 - To see traces and dashboards, start the opt-in observability profile:
   `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 docker compose --profile observability up --build`.
-  The setup is in [docs/deploy.md](docs/deploy.md).
+  The setup is in [docs/local.md](docs/local.md).
 
 ## Documentation
 
 - [docs/design.md](docs/design.md): the design doc. Section 7 maps each guarantee to its mechanism,
   its gap and the test that proves it.
-- [docs/deploy.md](docs/deploy.md): how the hosted demo is deployed, and how to rotate the
+- [docs/local.md](docs/local.md): settings, email, observability, measuring memory and rotating the
   encryption key.
 - [docs/adr/](docs/adr/): the architecture decision records, including the trade-offs.
 - [GLOSSARY.md](GLOSSARY.md): the vocabulary (Workflow, Version, Run, Step, Attempt, and so on).
@@ -56,5 +56,5 @@ make typecheck     # pyright
 ## License
 
 No license is granted. The repository has no LICENSE file, so all rights are reserved. The only
-permission given is to clone the repository and run it locally to evaluate it. You may not use,
+permission given is to clone the repository and run it locally. You may not use,
 modify, distribute or deploy it, or run it as a service, without the author's written permission.
