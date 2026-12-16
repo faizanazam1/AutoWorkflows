@@ -1,9 +1,23 @@
+import { Play } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { toApiError } from "../api/client";
-import { useRunHistoryQuery, useWorkflowsQuery } from "../api/queries";
+import { useRunHistoryQuery } from "../api/queries/runs";
+import { useWorkflowsQuery } from "../api/queries/workflows";
 import type { RunFilters } from "../api/runs";
 import type { RunStatus } from "../api/types";
+import {
+  DataTable,
+  ErrorNote,
+  LoadingNote,
+  Page,
+  PageHeader,
+} from "../components/page";
+import { StatusBadge } from "../components/StatusBadge";
+import { Button } from "../components/ui/button";
+import { EmptyState } from "../components/ui/empty-state";
+import { Label } from "../components/ui/input";
+import { NativeSelect } from "../components/ui/native-select";
 import { durationText, timeText } from "./runFormat";
 
 const STATUSES: RunStatus[] = [
@@ -30,13 +44,18 @@ export function RunsPage() {
     workflows.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <section>
-      <h1>Runs</h1>
+    <Page>
+      <PageHeader title="Runs" description="Every run of every workflow." />
 
-      <form className="inline-form" aria-label="Run filters">
-        <label>
-          Status
-          <select
+      <form
+        className="mb-5 flex items-end gap-3"
+        aria-label="Run filters"
+        onSubmit={(event) => event.preventDefault()}
+      >
+        <div className="flex w-44 flex-col gap-1.5">
+          <Label htmlFor="run-status">Status</Label>
+          <NativeSelect
+            id="run-status"
             value={status}
             onChange={(event) =>
               setStatus(event.target.value as RunStatus | "")
@@ -48,11 +67,12 @@ export function RunsPage() {
                 {value}
               </option>
             ))}
-          </select>
-        </label>
-        <label>
-          Workflow
-          <select
+          </NativeSelect>
+        </div>
+        <div className="flex w-56 flex-col gap-1.5">
+          <Label htmlFor="run-workflow">Workflow</Label>
+          <NativeSelect
+            id="run-workflow"
             value={workflowId}
             onChange={(event) => setWorkflowId(event.target.value)}
           >
@@ -62,18 +82,19 @@ export function RunsPage() {
                 {workflow.name}
               </option>
             ))}
-          </select>
-        </label>
+          </NativeSelect>
+        </div>
       </form>
 
-      {runs.error && <p role="alert">{toApiError(runs.error).title}</p>}
+      {runs.error && <ErrorNote>{toApiError(runs.error).title}</ErrorNote>}
+      {runs.isPending && <LoadingNote>Loading runs…</LoadingNote>}
 
       {runs.isSuccess && items.length === 0 && (
-        <p>No runs match these filters.</p>
+        <EmptyState icon={Play} title="No runs match these filters." />
       )}
 
       {items.length > 0 && (
-        <table className="run-table">
+        <DataTable>
           <thead>
             <tr>
               <th scope="col">Workflow</th>
@@ -90,30 +111,33 @@ export function RunsPage() {
                   <Link
                     to={`/runs/${run.id}`}
                     aria-label={`Open run of ${run.workflow_name}`}
+                    className="font-medium hover:underline"
                   >
                     {run.workflow_name}
                   </Link>
                 </td>
-                <td>{run.status}</td>
+                <td>
+                  <StatusBadge status={run.status} />
+                </td>
                 <td>{run.trigger_kind}</td>
                 <td>{timeText(run.started_at ?? run.created_at)}</td>
                 <td>{durationText(run)}</td>
               </tr>
             ))}
           </tbody>
-        </table>
+        </DataTable>
       )}
 
       {runs.hasNextPage && (
-        <button
-          type="button"
-          className="secondary"
+        <Button
+          variant="outline"
+          className="mt-4"
           onClick={() => void runs.fetchNextPage()}
           disabled={runs.isFetchingNextPage}
         >
           Load more
-        </button>
+        </Button>
       )}
-    </section>
+    </Page>
   );
 }

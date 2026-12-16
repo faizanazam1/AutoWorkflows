@@ -78,3 +78,27 @@ if (typeof SVGElement !== "undefined" && !("getBBox" in SVGElement.prototype)) {
     value: () => ({ x: 0, y: 0, width: 40, height: 16 }),
   });
 }
+
+// Radix primitives (select, popover, dialog) use pointer capture and scrollIntoView, which jsdom
+// does not implement.
+if (typeof Element !== "undefined") {
+  const proto = Element.prototype as unknown as Record<string, unknown>;
+  proto.hasPointerCapture ??= () => false;
+  proto.setPointerCapture ??= () => undefined;
+  proto.releasePointerCapture ??= () => undefined;
+  proto.scrollIntoView ??= () => undefined;
+}
+
+// jsdom has no matchMedia. Report "no preference", which the theme reads as dark.
+if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+}

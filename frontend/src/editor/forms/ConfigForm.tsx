@@ -6,6 +6,7 @@
 import Form from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
 import { useMemo } from "react";
+import "./forms.css";
 import { type JsonSchema, prepareSchema, uiSchemaFor } from "./schema";
 import {
   CredentialWidget,
@@ -45,7 +46,11 @@ export function ConfigForm({
   );
 
   if (Object.keys(prepared.properties ?? {}).length === 0) {
-    return <p>This Node type has no settings.</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        This Node type has no settings.
+      </p>
+    );
   }
 
   return (

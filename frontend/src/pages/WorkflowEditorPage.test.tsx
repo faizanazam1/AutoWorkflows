@@ -5,7 +5,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ValidationIssue } from "../api/client";
 import { createQueryClient } from "../api/queryClient";
-import type { Account, Draft, NodeTypeInfo, Workflow } from "../api/types";
+import type { Draft, NodeTypeInfo, Workflow } from "../api/types";
 import realSchemas from "../editor/forms/fixtures/real-node-schemas.json";
 import { routes } from "../routes";
 import {
@@ -14,22 +14,6 @@ import {
   problemResponse,
   stubFetch,
 } from "../test/fetchStub";
-
-const ACCOUNT: Account = {
-  user: {
-    id: "u1",
-    email: "ada@example.com",
-    email_verified: true,
-    is_guest: false,
-  },
-  workspace: {
-    id: "w1",
-    name: "Ada Workspace",
-    kind: "normal",
-    last_activity_at: "2026-12-06T00:00:00Z",
-  },
-  role: "owner",
-};
 
 const CATALOG: NodeTypeInfo[] = [
   {
@@ -134,7 +118,6 @@ function stubEditor(options: {
   let stored = workflow(options.draft ?? DRAFT);
   let storedIssues = options.draftIssues ?? [];
   const calls = stubFetch({
-    "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
     "GET /api/v1/node-types": () => jsonResponse(200, CATALOG),
     "GET /api/v1/workflows/wf1": () =>
       jsonResponse(200, { ...stored, draft_issues: storedIssues }),
@@ -156,9 +139,7 @@ function stubEditor(options: {
  * needs; user-event's pointer events do not, so they are not used for this.
  */
 function selectNode(key: string) {
-  const target = document.querySelector(
-    `[data-node-key="${key}"] .aw-node__title`,
-  );
+  const target = document.querySelector(`[data-node-key="${key}"]`);
   if (!target) throw new Error(`No node card for ${key}`);
   act(() => {
     for (const type of [
@@ -262,9 +243,11 @@ describe("problems in a saved Draft", () => {
       await screen.findByText("Saved, 1 problem", {}, { timeout: 3000 }),
     ).toBeTruthy();
     expect(patches(calls)).toHaveLength(1);
-    expect(document.querySelector('[data-node-key="b"]')?.classList).toContain(
-      "aw-node--error",
-    );
+    expect(
+      document
+        .querySelector('[data-node-key="b"]')
+        ?.getAttribute("data-invalid"),
+    ).toBe("true");
     const problems = screen.getByRole("list", { name: "Problems" });
     expect(
       within(problems).getByText(/steps.zz is not an ancestor/),
@@ -278,8 +261,10 @@ describe("problems in a saved Draft", () => {
 
     await waitFor(() =>
       expect(
-        document.querySelector('[data-node-key="b"]')?.classList,
-      ).toContain("aw-node--error"),
+        document
+          .querySelector('[data-node-key="b"]')
+          ?.getAttribute("data-invalid"),
+      ).toBe("true"),
     );
     const problems = screen.getByRole("list", { name: "Problems" });
     expect(problems.textContent).toContain("steps.zz is not an ancestor");
@@ -339,12 +324,16 @@ describe("publish", () => {
       within(problems).getByText(/Port main is not on this node/),
     ).toBeTruthy();
 
-    expect(document.querySelector('[data-node-key="b"]')?.classList).toContain(
-      "aw-node--error",
-    );
     expect(
-      document.querySelector('[data-node-key="a"]')?.classList,
-    ).not.toContain("aw-node--error");
+      document
+        .querySelector('[data-node-key="b"]')
+        ?.getAttribute("data-invalid"),
+    ).toBe("true");
+    expect(
+      document
+        .querySelector('[data-node-key="a"]')
+        ?.getAttribute("data-invalid"),
+    ).toBeNull();
     expect(document.querySelector('[data-id="e1"]')?.classList).toContain(
       "aw-edge--error",
     );

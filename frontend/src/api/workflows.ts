@@ -3,8 +3,6 @@ import type {
   BodyUpdate,
   Draft,
   Page,
-  Run,
-  RunStep,
   Workflow,
   WorkflowVersion,
 } from "./types";
@@ -66,30 +64,6 @@ export const publishWorkflow = (id: string) =>
     }),
   );
 
-/** Starts a Test Run of the stored Draft (ticket 46). The server returns the Run, 201. */
-export const startTestRun = (id: string, payload: Record<string, unknown>) =>
-  unwrap<Run>(
-    api.POST("/api/v1/workflows/{workflow_id}/test-runs", {
-      params: { path: { workflow_id: id } },
-      body: { payload },
-    }),
-  );
-
-export const getRun = (runId: string) =>
-  unwrap<Run>(
-    api.GET("/api/v1/runs/{run_id}", {
-      params: { path: { run_id: runId } },
-    }),
-  );
-
-/** All Steps of a Run. The route returns one page; a Run's Steps always fit in it. */
-export const listRunSteps = (runId: string) =>
-  unwrap<{ items: RunStep[] }>(
-    api.GET("/api/v1/runs/{run_id}/steps", {
-      params: { path: { run_id: runId } },
-    }),
-  );
-
 /** One page of the published Versions, newest first (ticket 55's version history). */
 export const listVersions = (id: string, cursor?: string | null) =>
   unwrap<Page<WorkflowVersion>>(
@@ -115,5 +89,14 @@ export const listBodyUpdates = (id: string) =>
   unwrap<BodyUpdate[]>(
     api.GET("/api/v1/workflows/{workflow_id}/body-updates", {
       params: { path: { workflow_id: id } },
+    }),
+  );
+
+/** Renames a Workflow. The route is the same PATCH that saves the Draft. */
+export const renameWorkflow = (id: string, name: string) =>
+  unwrap<Workflow>(
+    api.PATCH("/api/v1/workflows/{workflow_id}", {
+      params: { path: { workflow_id: id } },
+      body: { name },
     }),
   );

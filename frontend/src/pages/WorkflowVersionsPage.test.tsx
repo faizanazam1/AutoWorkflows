@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "../api/queryClient";
-import type { Account, Workflow } from "../api/types";
+import type { Workflow } from "../api/types";
 import { routes } from "../routes";
 import {
   type FetchCall,
@@ -12,24 +12,6 @@ import {
   problemResponse,
   stubFetch,
 } from "../test/fetchStub";
-
-function account(role: Account["role"]): Account {
-  return {
-    user: {
-      id: "u1",
-      email: "ada@example.com",
-      email_verified: true,
-      is_guest: false,
-    },
-    workspace: {
-      id: "w1",
-      name: "Ada Workspace",
-      kind: "normal",
-      last_activity_at: "2026-12-06T00:00:00Z",
-    },
-    role,
-  };
-}
 
 const WORKFLOW: Workflow = {
   id: "wf1",
@@ -48,8 +30,6 @@ const WORKFLOW: Workflow = {
 interface StubVersion {
   id: string;
   version_no: number;
-  created_by: string | null;
-  created_by_email: string | null;
   created_at: string;
 }
 
@@ -57,15 +37,11 @@ const VERSIONS: StubVersion[] = [
   {
     id: "v2",
     version_no: 2,
-    created_by: "u1",
-    created_by_email: "ada@example.com",
     created_at: "2026-12-05T10:00:00Z",
   },
   {
     id: "v1",
     version_no: 1,
-    created_by: "u2",
-    created_by_email: "grace@example.com",
     created_at: "2026-12-04T09:00:00Z",
   },
 ];
@@ -96,14 +72,12 @@ function renderVersions() {
 }
 
 function stubVersions(
-  role: Account["role"],
   options: {
     rollback?: (call: FetchCall) => Response;
     versions?: StubVersion[];
   } = {},
 ) {
   return stubFetch({
-    "GET /api/v1/auth/me": () => jsonResponse(200, account(role)),
     "GET /api/v1/workflows/wf1": () => jsonResponse(200, WORKFLOW),
     "GET /api/v1/workflows/wf1/versions": () =>
       jsonResponse(200, listing(options.versions ?? VERSIONS)),
@@ -119,40 +93,20 @@ afterEach(() => {
 });
 
 describe("version history", () => {
-  it("lists published versions newest first with number, author, time and the active one", async () => {
-    stubVersions("owner");
+  it("lists published versions newest first with number, time and the active one", async () => {
+    stubVersions();
     renderVersions();
 
     const rows = await screen.findAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("Version 2");
-    expect(rows[0].textContent).toContain("ada@example.com");
     expect(rows[0].textContent).toContain("Active");
     expect(rows[1].textContent).toContain("Version 1");
-    expect(rows[1].textContent).toContain("grace@example.com");
     expect(rows[1].textContent).not.toContain("Active");
   });
 
-  it("says when an author is no longer known", async () => {
-    stubVersions("owner", {
-      versions: [
-        {
-          id: "v2",
-          version_no: 2,
-          created_by: null,
-          created_by_email: null,
-          created_at: "2026-12-05T10:00:00Z",
-        },
-      ],
-    });
-    renderVersions();
-
-    const row = (await screen.findAllByRole("listitem"))[0];
-    expect(row.textContent).toContain("Unknown author");
-  });
-
-  it("offers rollback on the older versions only, to editors", async () => {
-    stubVersions("editor");
+  it("offers rollback on the older versions only", async () => {
+    stubVersions();
     renderVersions();
 
     await screen.findByText("Version 1");
@@ -166,20 +120,12 @@ describe("version history", () => {
       ).getByRole("button", { name: /roll back to this version/i }),
     ).not.toBeNull();
   });
-
-  it("offers no rollback to viewers", async () => {
-    stubVersions("viewer");
-    renderVersions();
-
-    await screen.findByText("Version 1");
-    expect(screen.queryByRole("button", { name: /roll back/i })).toBeNull();
-  });
 });
 
 describe("rolling back", () => {
   it("re-publishes the chosen version after the author confirms", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    const calls = stubVersions("owner");
+    const calls = stubVersions();
     renderVersions();
     const user = userEvent.setup();
 
@@ -195,7 +141,7 @@ describe("rolling back", () => {
 
   it("does nothing when the author cancels the confirmation", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
-    const calls = stubVersions("owner");
+    const calls = stubVersions();
     renderVersions();
     const user = userEvent.setup();
 
@@ -209,7 +155,7 @@ describe("rolling back", () => {
 
   it("shows the server's refusal and keeps the list", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    stubVersions("owner", {
+    stubVersions({
       rollback: () =>
         problemResponse(404, "not_found", "Workflow version not found"),
     });

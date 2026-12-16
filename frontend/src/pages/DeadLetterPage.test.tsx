@@ -3,25 +3,9 @@ import { render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../api/queryClient";
-import type { Account, DeadLetterItem } from "../api/types";
+import type { DeadLetterItem } from "../api/types";
 import { routes } from "../routes";
 import { jsonResponse, stubFetch } from "../test/fetchStub";
-
-const ACCOUNT: Account = {
-  user: {
-    id: "u1",
-    email: "ada@example.com",
-    email_verified: true,
-    is_guest: false,
-  },
-  workspace: {
-    id: "w1",
-    name: "Ada Workspace",
-    kind: "normal",
-    last_activity_at: "2026-12-06T00:00:00Z",
-  },
-  role: "owner",
-};
 
 describe("the dead-letter queue", () => {
   it("lists unhandled failures with their workflow, step, error and a link to the run", async () => {
@@ -40,12 +24,11 @@ describe("the dead-letter queue", () => {
       },
     ];
     stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
       "GET /api/v1/dead-letter": () =>
         jsonResponse(200, { items, next_cursor: null }),
     });
     const router = createMemoryRouter(routes, {
-      initialEntries: ["/dead-letter"],
+      initialEntries: ["/failed-runs"],
     });
     render(
       <QueryClientProvider client={createQueryClient()}>
@@ -65,12 +48,11 @@ describe("the dead-letter queue", () => {
 
   it("says when nothing is waiting", async () => {
     stubFetch({
-      "GET /api/v1/auth/me": () => jsonResponse(200, ACCOUNT),
       "GET /api/v1/dead-letter": () =>
         jsonResponse(200, { items: [], next_cursor: null }),
     });
     const router = createMemoryRouter(routes, {
-      initialEntries: ["/dead-letter"],
+      initialEntries: ["/failed-runs"],
     });
     render(
       <QueryClientProvider client={createQueryClient()}>
@@ -78,8 +60,6 @@ describe("the dead-letter queue", () => {
       </QueryClientProvider>,
     );
 
-    expect(
-      await screen.findByText("Nothing is waiting in the dead-letter queue."),
-    ).toBeTruthy();
+    expect(await screen.findByText("Nothing is waiting here.")).toBeTruthy();
   });
 });

@@ -1,28 +1,48 @@
+import { AlertOctagon } from "lucide-react";
 import { Link } from "react-router";
 import { toApiError } from "../api/client";
-import { useDeadLetterQuery } from "../api/queries";
+import { useDeadLetterQuery } from "../api/queries/runs";
+import {
+  DataTable,
+  ErrorNote,
+  LoadingNote,
+  Page,
+  PageHeader,
+} from "../components/page";
+import { Button } from "../components/ui/button";
+import { EmptyState } from "../components/ui/empty-state";
 import { errorSummary, timeText } from "./runFormat";
 
-/** Unhandled failures in failed Runs that no Replay has been made of. */
+/**
+ * Failed runs: unhandled failures in failed Runs that no Replay has been made of (the
+ * dead-letter queue). The route is /failed-runs.
+ */
 export function DeadLetterPage() {
   const deadLetter = useDeadLetterQuery();
   const items = deadLetter.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <section>
-      <h1>Dead letter</h1>
-      <p>Failed Steps in failed Runs that have not been replayed.</p>
+    <Page>
+      <PageHeader
+        title="Failed runs"
+        description="Failed steps in failed runs that have not been replayed."
+      />
 
       {deadLetter.error && (
-        <p role="alert">{toApiError(deadLetter.error).title}</p>
+        <ErrorNote>{toApiError(deadLetter.error).title}</ErrorNote>
       )}
+      {deadLetter.isPending && <LoadingNote>Loading failed runs…</LoadingNote>}
 
       {deadLetter.isSuccess && items.length === 0 && (
-        <p>Nothing is waiting in the dead-letter queue.</p>
+        <EmptyState
+          icon={AlertOctagon}
+          title="Nothing is waiting here."
+          description="Failed runs that have not been replayed will show up in this list."
+        />
       )}
 
       {items.length > 0 && (
-        <table className="run-table">
+        <DataTable>
           <thead>
             <tr>
               <th scope="col">Workflow</th>
@@ -35,32 +55,41 @@ export function DeadLetterPage() {
           <tbody>
             {items.map((item) => (
               <tr key={item.step_id}>
-                <td>{item.workflow_name}</td>
+                <td className="font-medium">{item.workflow_name}</td>
                 <td>
                   {item.node_key}{" "}
-                  <span className="muted">({item.node_type})</span>
+                  <span className="text-muted-foreground">
+                    ({item.node_type})
+                  </span>
                 </td>
-                <td>{errorSummary(item.error)}</td>
+                <td className="max-w-xs truncate text-danger">
+                  {errorSummary(item.error)}
+                </td>
                 <td>{timeText(item.failed_at)}</td>
                 <td>
-                  <Link to={`/runs/${item.run_id}`}>View run</Link>
+                  <Link
+                    to={`/runs/${item.run_id}`}
+                    className="text-brand hover:underline"
+                  >
+                    View run
+                  </Link>
                 </td>
               </tr>
             ))}
           </tbody>
-        </table>
+        </DataTable>
       )}
 
       {deadLetter.hasNextPage && (
-        <button
-          type="button"
-          className="secondary"
+        <Button
+          variant="outline"
+          className="mt-4"
           onClick={() => void deadLetter.fetchNextPage()}
           disabled={deadLetter.isFetchingNextPage}
         >
           Load more
-        </button>
+        </Button>
       )}
-    </section>
+    </Page>
   );
 }

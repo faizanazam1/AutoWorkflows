@@ -1,3 +1,8 @@
+/**
+ * The Workflows page (home). Ticket 07 replaces this file's body with the dashboard. Until then
+ * it keeps what the old page did: create (by name), list, enable or disable, open and archive.
+ */
+import { Archive, Pencil, Plus, Workflow as WorkflowIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { Link } from "react-router";
 import { toApiError } from "../api/client";
@@ -6,8 +11,16 @@ import {
   useCreateWorkflow,
   useToggleWorkflow,
   useWorkflowsQuery,
-} from "../api/queries";
+} from "../api/queries/workflows";
 import type { Workflow } from "../api/types";
+import { ErrorNote, LoadingNote, Page, PageHeader } from "../components/page";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { EmptyState } from "../components/ui/empty-state";
+import { Input, Label } from "../components/ui/input";
+import { Switch } from "../components/ui/switch";
+import { Hint } from "../components/ui/tooltip";
+import { timeText } from "./runFormat";
 
 export function WorkflowsPage() {
   const workflows = useWorkflowsQuery();
@@ -38,70 +51,99 @@ export function WorkflowsPage() {
   }
 
   return (
-    <section>
-      <h1>Workflows</h1>
+    <Page>
+      <PageHeader
+        title="Workflows"
+        description="Everything your automations do starts here."
+      />
 
-      <form className="inline-form" onSubmit={submit}>
-        <label>
-          Workflow name
-          <input
+      <form className="mb-6 flex items-end gap-3" onSubmit={submit}>
+        <div className="flex w-72 flex-col gap-1.5">
+          <Label htmlFor="new-workflow-name">Workflow name</Label>
+          <Input
+            id="new-workflow-name"
             value={name}
             onChange={(event) => setName(event.target.value)}
             maxLength={100}
           />
-        </label>
-        <button type="submit" disabled={name.trim() === "" || create.isPending}>
-          Create workflow
-        </button>
+        </div>
+        <Button type="submit" disabled={name.trim() === "" || create.isPending}>
+          <Plus /> Create workflow
+        </Button>
       </form>
 
-      {failure && <p role="alert">{toApiError(failure).title}</p>}
+      {failure && <ErrorNote>{toApiError(failure).title}</ErrorNote>}
+      {workflows.isPending && <LoadingNote>Loading workflows…</LoadingNote>}
 
-      {workflows.isSuccess && items.length === 0 && <p>No workflows yet.</p>}
+      {workflows.isSuccess && items.length === 0 && (
+        <EmptyState
+          icon={WorkflowIcon}
+          title="No workflows yet."
+          description="Create your first workflow to start automating."
+        />
+      )}
 
       {items.length > 0 && (
-        <ul className="workflow-list">
+        <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
           {items.map((workflow) => (
-            <li key={workflow.id}>
-              <span className="workflow-name">{workflow.name}</span>
-              <span className="workflow-status">
+            <li
+              key={workflow.id}
+              className="flex items-center gap-4 px-4 py-3 transition-colors hover:bg-accent/40"
+            >
+              <div className="min-w-0 flex-1">
+                <Link
+                  to={`/workflows/${workflow.id}/edit`}
+                  className="truncate font-medium hover:underline"
+                >
+                  {workflow.name}
+                </Link>
+                <p className="text-xs text-muted-foreground">
+                  Updated {timeText(workflow.updated_at)}
+                </p>
+              </div>
+              <Badge variant={workflow.enabled ? "success" : "default"}>
                 {workflow.enabled ? "Enabled" : "Disabled"}
-              </span>
-              <button
-                type="button"
+              </Badge>
+              <Switch
+                checked={workflow.enabled}
                 aria-label={`${workflow.enabled ? "Disable" : "Enable"} ${workflow.name}`}
-                onClick={() => toggle.mutate(workflow)}
-              >
-                {workflow.enabled ? "Disable" : "Enable"}
-              </button>
-              <Link
-                to={`/workflows/${workflow.id}/edit`}
-                aria-label={`Edit ${workflow.name}`}
-              >
-                Edit
-              </Link>
-              <button
-                type="button"
-                aria-label={`Archive ${workflow.name}`}
-                onClick={() => archiveAfterConfirm(workflow)}
-              >
-                Archive
-              </button>
+                onCheckedChange={() => toggle.mutate(workflow)}
+              />
+              <Hint label="Edit">
+                <Button variant="ghost" size="icon-sm" asChild>
+                  <Link
+                    to={`/workflows/${workflow.id}/edit`}
+                    aria-label={`Edit ${workflow.name}`}
+                  >
+                    <Pencil />
+                  </Link>
+                </Button>
+              </Hint>
+              <Hint label="Archive">
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={`Archive ${workflow.name}`}
+                  onClick={() => archiveAfterConfirm(workflow)}
+                >
+                  <Archive />
+                </Button>
+              </Hint>
             </li>
           ))}
         </ul>
       )}
 
       {workflows.hasNextPage && (
-        <button
-          type="button"
-          className="secondary"
+        <Button
+          variant="outline"
+          className="mt-4"
           onClick={() => void workflows.fetchNextPage()}
           disabled={workflows.isFetchingNextPage}
         >
           Load more
-        </button>
+        </Button>
       )}
-    </section>
+    </Page>
   );
 }

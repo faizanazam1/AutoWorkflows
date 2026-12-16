@@ -1,0 +1,82 @@
+/*
+ * Canvas theme: maps React Flow's CSS variables onto the app's design tokens so the canvas follows
+ * the light and dark themes. Owned by ticket 04.
+ */
+.react-flow {
+  --xy-background-color: var(--canvas);
+  --xy-background-pattern-dots-color-default: color-mix(
+    in oklab,
+    var(--foreground) 18%,
+    transparent
+  );
+  --xy-edge-stroke-default: color-mix(
+    in oklab,
+    var(--foreground) 42%,
+    transparent
+  );
+  --xy-edge-stroke-selected-default: var(--ring);
+  --xy-edge-stroke-width-default: 1.75;
+  --xy-edge-label-background-color-default: var(--card);
+  --xy-edge-label-color-default: var(--muted-foreground);
+  --xy-handle-background-color-default: var(--muted-foreground);
+  --xy-handle-border-color-default: var(--card);
+  --xy-connectionline-stroke-default: var(--ring);
+  --xy-controls-button-background-color-default: var(--card);
+  --xy-controls-button-background-color-hover-default: var(--accent);
+  --xy-controls-button-color-default: var(--foreground);
+  --xy-controls-button-color-hover-default: var(--foreground);
+  --xy-controls-button-border-color-default: var(--border);
+  --xy-minimap-background-color-default: var(--card);
+  --xy-minimap-mask-background-color-default: color-mix(
+    in oklab,
+    var(--background) 70%,
+    transparent
+  );
+  --xy-attribution-background-color-default: transparent;
+  --xy-selection-background-color-default: color-mix(
+    in oklab,
+    var(--ring) 12%,
+    transparent
+  );
+  --xy-selection-border-default: 1px dashed var(--ring);
+  --xy-node-boxshadow-selected-default: none;
+  --xy-node-background-color-default: transparent;
+  --xy-node-border-default: none;
+  font-family: var(--font-sans);
+}
+
+.react-flow__node-draftNode,
+.react-flow__node-triggerCard {
+  background: transparent;
+  border: none;
+  padding: 0;
+  width: auto;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.react-flow__controls {
+  box-shadow: var(--shadow-tile);
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.react-flow__attribution {
+  display: none;
+}
+
+/* Edges a Run touched (ticket 06): fired ones are bright, skipped and upstream-failed are dim. */
+.react-flow__edge.aw-edge--fired .react-flow__edge-path {
+  stroke: var(--success);
+  stroke-width: 2.25;
+}
+.react-flow__edge.aw-edge--skipped .react-flow__edge-path,
+.react-flow__edge.aw-edge--upstream_failed .react-flow__edge-path {
+  opacity: 0.35;
+  stroke-dasharray: 5 4;
+}
+.react-flow__edge.aw-edge--error .react-flow__edge-path {
+  stroke: var(--danger);
+  stroke-width: 2.25;
+}

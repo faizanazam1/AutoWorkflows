@@ -5,7 +5,7 @@
  */
 import type { WidgetProps } from "@rjsf/utils";
 import { useEffect, useState } from "react";
-import { useCredentialsQuery } from "../../api/queries";
+import { useCredentialsQuery } from "../../api/queries/credentials";
 import {
   ampersandWarning,
   placeholdersOf,

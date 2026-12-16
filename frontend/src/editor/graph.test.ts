@@ -162,6 +162,65 @@ describe("toFlowNodes", () => {
   });
 });
 
+describe("the Run overlay on the canvas", () => {
+  it("gives every node a status, idle when no Run is shown", () => {
+    const flow = toFlowNodes(DRAFT, lookup, highlightsFor([]), null);
+
+    expect(flow.every((n) => n.data.status === "idle")).toBe(true);
+  });
+
+  it("takes each node's status and Child Runs from the overlay, and ignores unknown keys", () => {
+    const flow = toFlowNodes(DRAFT, lookup, highlightsFor([]), null, {
+      runId: "r1",
+      nodes: {
+        fetch: { status: "succeeded" },
+        check: {
+          status: "running",
+          childRuns: { count: 3, href: "/runs?parent=r1" },
+        },
+        gone: { status: "failed" },
+      },
+      edges: {},
+    });
+
+    expect(flow.find((n) => n.id === "fetch")?.data.status).toBe("succeeded");
+    expect(flow.find((n) => n.id === "check")?.data.status).toBe("running");
+    expect(flow.find((n) => n.id === "check")?.data.childRuns).toEqual({
+      count: 3,
+      href: "/runs?parent=r1",
+    });
+    expect(flow.find((n) => n.id === "mystery")?.data.status).toBe("idle");
+    expect(flow).toHaveLength(DRAFT.nodes.length);
+  });
+
+  it("selects several nodes at once", () => {
+    const flow = toFlowNodes(DRAFT, lookup, highlightsFor([]), [
+      "fetch",
+      "check",
+    ]);
+
+    expect(flow.filter((n) => n.selected).map((n) => n.id)).toEqual([
+      "fetch",
+      "check",
+    ]);
+  });
+
+  it("classes an Edge by what the Run did on it, next to an issue highlight", () => {
+    const edges = toFlowEdges(
+      DRAFT,
+      highlightsFor([
+        { path: "/edges/1", code: "x", message: "x", edge_id: "e2" },
+      ]),
+      { runId: "r1", nodes: {}, edges: { e1: "fired", e2: "skipped" } },
+    );
+
+    expect(edges.find((e) => e.id === "e1")?.className).toBe("aw-edge--fired");
+    expect(edges.find((e) => e.id === "e2")?.className).toBe(
+      "aw-edge--error aw-edge--skipped",
+    );
+  });
+});
+
 describe("toFlowEdges", () => {
   it("draws each Edge from its named port to the target's input", () => {
     const edges = toFlowEdges(DRAFT, highlightsFor([]));

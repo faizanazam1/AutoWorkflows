@@ -1,0 +1,262 @@
+@import "tailwindcss";
+
+/* Dark is the default; `.dark` on <html> is set by src/theme.ts (and index.html before first paint). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans:
+    "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-canvas: var(--canvas);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-brand: var(--brand);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-danger: var(--danger);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+
+  --shadow-pop: 0 8px 30px rgb(0 0 0 / 0.35), 0 0 0 1px var(--border);
+  --shadow-tile: 0 1px 2px rgb(0 0 0 / 0.25);
+
+  --animate-fade-in: fade-in 120ms ease-out;
+  --animate-pop-in: pop-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-slide-in-right: slide-in-right 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-spin-slow: spin 1.4s linear infinite;
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @keyframes slide-in-right {
+    from {
+      transform: translateX(24px);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+}
+
+/* Light theme tokens. Text colours were checked against their backgrounds for WCAG AA (4.5:1). */
+:root {
+  --background: #f5f5f7;
+  --foreground: #1a1b1f;
+  --card: #ffffff;
+  --card-foreground: #1a1b1f;
+  --popover: #ffffff;
+  --popover-foreground: #1a1b1f;
+  --sidebar: #ffffff;
+  --canvas: #f0f0f3;
+  --muted: #eeeff2;
+  --muted-foreground: #5d616b;
+  --accent: #e9eaee;
+  --accent-foreground: #1a1b1f;
+  --primary: #d6402b;
+  --primary-hover: #bf3623;
+  --primary-foreground: #ffffff;
+  --brand: #c4361f;
+  --destructive: #c62f27;
+  --destructive-foreground: #ffffff;
+  --border: #dcdde3;
+  --input: #cfd1d8;
+  --ring: #e0523c;
+  --success: #0e6a42;
+  --warning: #7d5008;
+  --info: #1a58b0;
+  --danger: #b42a23;
+}
+
+.dark {
+  --background: #17181c;
+  --foreground: #e7e8eb;
+  --card: #1e2025;
+  --card-foreground: #e7e8eb;
+  --popover: #24262c;
+  --popover-foreground: #e7e8eb;
+  --sidebar: #121316;
+  --canvas: #1a1b1f;
+  --muted: #24262c;
+  --muted-foreground: #9a9eab;
+  --accent: #2a2c33;
+  --accent-foreground: #f1f2f4;
+  --primary: #d6402b;
+  --primary-hover: #bf3623;
+  --primary-foreground: #ffffff;
+  --brand: #ff7a66;
+  --destructive: #c8362e;
+  --destructive-foreground: #ffffff;
+  --border: #2b2d35;
+  --input: #363944;
+  --ring: #ff7a66;
+  --success: #42d392;
+  --warning: #f5b049;
+  --info: #62aaff;
+  --danger: #ff7b72;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  [role="button"],
+  summary {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--ring) 35%, transparent);
+  }
+
+  /* Thin, quiet scrollbars. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--input) transparent;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+  }
+
+  /*
+   * Bare form controls get the app's field look, so generated markup (the config forms) and any
+   * plain control match the primitives without extra classes. Primitives set their own utilities,
+   * which win over this layer.
+   */
+  :where(
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]),
+    select,
+    textarea
+  ) {
+    width: 100%;
+    border: 1px solid var(--input);
+    border-radius: var(--radius-md);
+    background: var(--background);
+    color: var(--foreground);
+    padding: 0.3rem 0.7rem;
+    font: inherit;
+    font-size: 14px;
+    min-height: 2rem;
+    transition:
+      border-color 120ms,
+      box-shadow 120ms;
+  }
+  :where(textarea) {
+    min-height: 4rem;
+    padding-block: 0.5rem;
+  }
+  :where(input, select, textarea):focus-visible {
+    outline: none;
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 28%, transparent);
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: var(--primary);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted-foreground);
+  }
+  label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+  }
+  .rjsf .form-group,
+  .rjsf .field {
+    margin-bottom: 0.9rem;
+  }
+  .rjsf .field-description,
+  .rjsf .help-block {
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must beat every utility. */
+    animation-duration: 0.01ms !important;
+    /* biome-ignore lint/complexity/noImportantStyles: reduced motion must beat every utility. */
+    transition-duration: 0.01ms !important;
+  }
+}

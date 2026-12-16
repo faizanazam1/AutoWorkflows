@@ -1,3 +1,9 @@
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+} from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { toApiError } from "../api/client";
@@ -7,9 +13,14 @@ import {
   useRerunRunMutation,
   useRunViewQuery,
   useStepAttemptsQuery,
-} from "../api/queries";
+} from "../api/queries/runs";
 import { useRunStream } from "../api/runStream";
 import type { RunEvent, RunStep, StepAttempt } from "../api/types";
+import { ErrorNote, LoadingNote, Page } from "../components/page";
+import { StatusBadge } from "../components/StatusBadge";
+import { Button } from "../components/ui/button";
+import { Label } from "../components/ui/input";
+import { NativeSelect } from "../components/ui/native-select";
 import { durationText, errorSummary, prettyJson, timeText } from "./runFormat";
 
 const FINISHED = new Set(["succeeded", "failed", "cancelled"]);
@@ -37,15 +48,17 @@ function describe(event: RunEvent): string {
 }
 
 function AttemptList({ attempts }: { attempts: StepAttempt[] }) {
-  if (attempts.length === 0) return <p>No attempts yet.</p>;
+  if (attempts.length === 0) {
+    return <p className="text-sm text-muted-foreground">No attempts yet.</p>;
+  }
   return (
-    <ol aria-label="Attempts">
+    <ol aria-label="Attempts" className="mt-2 space-y-1 text-sm">
       {attempts.map((attempt) => (
         <li key={attempt.attempt_no}>
           Attempt {attempt.attempt_no}: {attempt.outcome ?? "running"}
           {attempt.error_class && <> · error class {attempt.error_class}</>}
           {attempt.message && <> · {attempt.message}</>}
-          <span className="muted">
+          <span className="text-muted-foreground">
             {" "}
             started {timeText(attempt.started_at)}
             {attempt.finished_at &&
@@ -57,6 +70,19 @@ function AttemptList({ attempts }: { attempts: StepAttempt[] }) {
   );
 }
 
+function DataBlock({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="mt-3">
+      <h4 className="mb-1 text-xs font-medium text-muted-foreground">
+        {label}
+      </h4>
+      <pre className="max-h-64 overflow-auto rounded-md bg-muted p-3 text-xs">
+        {value}
+      </pre>
+    </div>
+  );
+}
+
 /** A Step, with its input, output and error, and its Attempts read when opened. */
 function StepItem({ runId, step }: { runId: string; step: RunStep }) {
   const [open, setOpen] = useState(false);
@@ -65,50 +91,63 @@ function StepItem({ runId, step }: { runId: string; step: RunStep }) {
   const output = prettyJson(step.output);
   const error = prettyJson(step.error);
   return (
-    <li className="step">
-      <h3>
-        {step.node_key} <span className="muted">({step.node_type})</span>
-      </h3>
-      <p>
+    <li className="rounded-xl border border-border bg-card p-4">
+      <div className="flex items-center gap-3">
+        <h3 className="font-medium">
+          {step.node_key}{" "}
+          <span className="font-normal text-muted-foreground">
+            ({step.node_type})
+          </span>
+        </h3>
+        <StatusBadge status={step.status} />
+      </div>
+      <p className="mt-1 text-sm text-muted-foreground">
         Status: <span className="step-status">{step.status}</span>
         {step.emitted_port && <> · emitted {step.emitted_port}</>}
         {step.attempt > 0 && <> · attempt {step.attempt}</>}
       </p>
       {step.node_type === "approval" && step.status === "waiting" && (
-        <p>
-          <Link to="/approvals">Review the pending approval</Link>
+        <p className="mt-2 text-sm">
+          <Link to="/approvals" className="text-brand hover:underline">
+            Review the pending approval
+          </Link>
         </p>
       )}
-      {input && (
-        <>
-          <h4>Input</h4>
-          <pre>{input}</pre>
-        </>
-      )}
-      {output && (
-        <>
-          <h4>Output</h4>
-          <pre>{output}</pre>
-        </>
-      )}
+      {input && <DataBlock label="Input" value={input} />}
+      {output && <DataBlock label="Output" value={output} />}
       {error && (
-        <>
-          <h4>Error</h4>
-          <pre role="alert">{error}</pre>
-          {errorSummary(step.error) && <p>{errorSummary(step.error)}</p>}
-        </>
+        <div className="mt-3">
+          <h4 className="mb-1 text-xs font-medium text-muted-foreground">
+            Error
+          </h4>
+          <pre
+            role="alert"
+            className="max-h-64 overflow-auto rounded-md bg-danger/10 p-3 text-xs text-danger"
+          >
+            {error}
+          </pre>
+          {errorSummary(step.error) && (
+            <p className="mt-1 text-sm">{errorSummary(step.error)}</p>
+          )}
+        </div>
       )}
-      <button
-        type="button"
-        className="secondary"
+      <Button
+        variant="ghost"
+        size="sm"
+        className="mt-3"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
+        {open ? <ChevronDown /> : <ChevronRight />}
         {open ? "Hide attempts" : "Show attempts"}
-      </button>
-      {open && attempts.isPending && <p>Loading attempts…</p>}
+      </Button>
+      {open && attempts.isPending && (
+        <p className="text-sm text-muted-foreground">Loading attempts…</p>
+      )}
       {open && attempts.error && (
-        <p role="alert">{toApiError(attempts.error).title}</p>
+        <p role="alert" className="text-sm text-danger">
+          {toApiError(attempts.error).title}
+        </p>
       )}
       {open && attempts.data && <AttemptList attempts={attempts.data} />}
     </li>
@@ -126,8 +165,20 @@ export function RunPage() {
   const rerun = useRerunRunMutation(runId);
   const [replayFrom, setReplayFrom] = useState("");
 
-  if (view.isPending) return <p>Loading run…</p>;
-  if (view.error) return <p role="alert">{toApiError(view.error).title}</p>;
+  if (view.isPending) {
+    return (
+      <Page>
+        <LoadingNote>Loading run…</LoadingNote>
+      </Page>
+    );
+  }
+  if (view.error) {
+    return (
+      <Page>
+        <ErrorNote>{toApiError(view.error).title}</ErrorNote>
+      </Page>
+    );
+  }
   const { run, steps } = view.data;
   const finished = FINISHED.has(run.status);
   const failure = cancel.error ?? replay.error ?? rerun.error;
@@ -168,31 +219,49 @@ export function RunPage() {
   }
 
   return (
-    <section>
-      <p>
-        <Link to="/runs">All runs</Link>
-      </p>
-      <h1>
-        Run <span className="muted">{run.id.slice(0, 8)}</span>{" "}
-        <span className="run-status">{run.status}</span>
+    <Page className="max-w-4xl">
+      <Link
+        to="/runs"
+        className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <ArrowLeft className="size-4" /> All runs
+      </Link>
+      <h1 className="mb-4 flex items-center gap-3 text-xl font-semibold tracking-tight">
+        <span>
+          Run{" "}
+          <span className="font-mono text-base text-muted-foreground">
+            {run.id.slice(0, 8)}
+          </span>
+        </span>
+        <span className="run-status">
+          <StatusBadge status={run.status} />
+        </span>
       </h1>
 
-      <dl className="run-meta">
-        <dt>Trigger</dt>
+      <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 rounded-xl border border-border bg-card p-4 text-sm">
+        <dt className="text-muted-foreground">Trigger</dt>
         <dd>{run.trigger_kind}</dd>
-        <dt>Started</dt>
+        <dt className="text-muted-foreground">Started</dt>
         <dd>{timeText(run.started_at ?? run.created_at)}</dd>
-        <dt>Duration</dt>
+        <dt className="text-muted-foreground">Duration</dt>
         <dd>{durationText(run)}</dd>
-        <dt>Workflow</dt>
+        <dt className="text-muted-foreground">Workflow</dt>
         <dd>
-          <Link to={`/workflows/${run.workflow_id}/edit`}>Open workflow</Link>
+          <Link
+            to={`/workflows/${run.workflow_id}/edit`}
+            className="inline-flex items-center gap-1 text-brand hover:underline"
+          >
+            Open workflow <ExternalLink className="size-3.5" />
+          </Link>
         </dd>
         {run.replay_of_run_id && (
           <>
-            <dt>Replay of</dt>
+            <dt className="text-muted-foreground">Replay of</dt>
             <dd>
-              <Link to={`/runs/${run.replay_of_run_id}`}>
+              <Link
+                to={`/runs/${run.replay_of_run_id}`}
+                className="text-brand hover:underline"
+              >
                 {run.replay_of_run_id}
               </Link>
             </dd>
@@ -200,32 +269,36 @@ export function RunPage() {
         )}
         {run.rerun_of_run_id && (
           <>
-            <dt>Re-run of</dt>
+            <dt className="text-muted-foreground">Re-run of</dt>
             <dd>
-              <Link to={`/runs/${run.rerun_of_run_id}`}>
+              <Link
+                to={`/runs/${run.rerun_of_run_id}`}
+                className="text-brand hover:underline"
+              >
                 {run.rerun_of_run_id}
               </Link>
             </dd>
           </>
         )}
       </dl>
-      {run.failure_reason && <p role="alert">{run.failure_reason}</p>}
+      {run.failure_reason && <ErrorNote>{run.failure_reason}</ErrorNote>}
 
-      <div className="run-actions">
+      <div className="mb-4 flex flex-wrap items-end gap-3">
         {!finished && (
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => void cancelRun()}
             disabled={cancel.isPending}
           >
             Cancel run
-          </button>
+          </Button>
         )}
         {(run.status === "failed" || run.status === "cancelled") && (
           <>
-            <label>
-              Replay from
-              <select
+            <div className="flex w-56 flex-col gap-1.5">
+              <Label htmlFor="replay-from">Replay from</Label>
+              <NativeSelect
+                id="replay-from"
                 value={replayFrom}
                 onChange={(event) => setReplayFrom(event.target.value)}
               >
@@ -235,53 +308,59 @@ export function RunPage() {
                     {key}
                   </option>
                 ))}
-              </select>
-            </label>
-            <button
-              type="button"
+              </NativeSelect>
+            </div>
+            <Button
               onClick={() => void replayRun()}
               disabled={replay.isPending}
             >
               Replay run
-            </button>
+            </Button>
           </>
         )}
         {finished && (
-          <button
-            type="button"
+          <Button
+            variant="outline"
             onClick={() => void rerunRun()}
             disabled={rerun.isPending}
           >
             Re-run
-          </button>
+          </Button>
         )}
       </div>
-      {failure && <p role="alert">{toApiError(failure).title}</p>}
+      {failure && <ErrorNote>{toApiError(failure).title}</ErrorNote>}
 
-      <h2>Timeline</h2>
-      <p role="status" className="stream-state">
+      <h2 className="mt-6 mb-2 text-sm font-semibold">Timeline</h2>
+      <p role="status" className="mb-2 text-xs text-muted-foreground">
         {STREAM_LABEL[stream.state]}
       </p>
       {stream.events.length === 0 ? (
-        <p>No events yet.</p>
+        <p className="text-sm text-muted-foreground">No events yet.</p>
       ) : (
-        <ol aria-label="Timeline">
+        <ol
+          aria-label="Timeline"
+          className="space-y-1 rounded-xl border border-border bg-card p-4 text-sm"
+        >
           {stream.events.map((event: RunEvent) => (
             <li key={event.seq}>
-              <span className="muted">{timeText(event.created_at)}</span>{" "}
+              <span className="text-muted-foreground">
+                {timeText(event.created_at)}
+              </span>{" "}
               {describe(event)}
             </li>
           ))}
         </ol>
       )}
 
-      <h2>Steps</h2>
-      {steps.length === 0 && <p>No steps yet.</p>}
-      <ol className="steps" aria-label="Steps">
+      <h2 className="mt-6 mb-2 text-sm font-semibold">Steps</h2>
+      {steps.length === 0 && (
+        <p className="text-sm text-muted-foreground">No steps yet.</p>
+      )}
+      <ol className="space-y-3" aria-label="Steps">
         {steps.map((step) => (
           <StepItem key={step.id} runId={runId} step={step} />
         ))}
       </ol>
-    </section>
+    </Page>
   );
 }

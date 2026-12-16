@@ -1,32 +1,28 @@
+import { ArrowLeft, RotateCcw } from "lucide-react";
 import { Link, useParams } from "react-router";
 import { toApiError } from "../api/client";
 import {
-  useAccountQuery,
   useRollbackMutation,
   useVersionsQuery,
   useWorkflowQuery,
-} from "../api/queries";
+} from "../api/queries/workflows";
 import type { WorkflowVersion } from "../api/types";
+import { ErrorNote, LoadingNote, Page, PageHeader } from "../components/page";
+import { Badge } from "../components/ui/badge";
+import { Button } from "../components/ui/button";
+import { EmptyState } from "../components/ui/empty-state";
 import { timeText } from "./runFormat";
 
-function authorText(version: WorkflowVersion): string {
-  if (version.created_by_email !== null) return version.created_by_email;
-  return version.created_by === null ? "Unknown author" : "Guest";
-}
-
 /**
- * The published Versions of one Workflow (/workflows/:id/versions), newest first. Editors and
- * owners can roll back to an older one: the server re-points the active Version at it.
+ * The published Versions of one Workflow (/workflows/:id/versions), newest first. Any version but
+ * the active one can be rolled back to: the server re-points the active Version at it.
  */
 export function WorkflowVersionsPage() {
   const { id = "" } = useParams();
   const workflow = useWorkflowQuery(id);
-  const account = useAccountQuery();
   const versions = useVersionsQuery(id);
   const rollback = useRollbackMutation(id);
 
-  const role = account.data?.role;
-  const canRollBack = role === "owner" || role === "editor";
   const items = versions.data?.pages.flatMap((page) => page.items) ?? [];
   // Whichever request failed most recently.
   const failure = [workflow.error, versions.error, rollback.error].find(
@@ -42,39 +38,44 @@ export function WorkflowVersionsPage() {
   }
 
   return (
-    <section>
-      <p>
-        <Link to={`/workflows/${id}/edit`}>Back to the editor</Link>
-      </p>
-      <h1>Version history</h1>
-      {workflow.data && <p>{workflow.data.name}</p>}
+    <Page className="max-w-3xl">
+      <Link
+        to={`/workflows/${id}/edit`}
+        className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <ArrowLeft className="size-4" /> Back to the editor
+      </Link>
+      <PageHeader title="Version history" description={workflow.data?.name} />
 
-      {failure && <p role="alert">{toApiError(failure).title}</p>}
+      {failure && <ErrorNote>{toApiError(failure).title}</ErrorNote>}
+      {versions.isPending && <LoadingNote>Loading versions…</LoadingNote>}
 
       {versions.isSuccess && items.length === 0 && (
-        <p>This workflow has no published versions yet.</p>
+        <EmptyState title="This workflow has no published versions yet." />
       )}
 
       {items.length > 0 && (
-        <ul className="version-list">
+        <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
           {items.map((version) => (
-            <li key={version.id}>
-              <strong>Version {version.version_no}</strong>{" "}
-              {version.is_active && (
-                <span className="workflow-status">Active</span>
-              )}
-              <div>
-                Published {timeText(version.created_at)} by{" "}
-                {authorText(version)}
+            <li key={version.id} className="flex items-center gap-4 px-4 py-3">
+              <div className="flex-1">
+                <p className="flex items-center gap-2 font-medium">
+                  Version {version.version_no}
+                  {version.is_active && <Badge variant="success">Active</Badge>}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Published {timeText(version.created_at)}
+                </p>
               </div>
-              {canRollBack && !version.is_active && (
-                <button
-                  type="button"
+              {!version.is_active && (
+                <Button
+                  variant="outline"
+                  size="sm"
                   disabled={rollback.isPending}
                   onClick={() => rollBackTo(version)}
                 >
-                  Roll back to this version
-                </button>
+                  <RotateCcw /> Roll back to this version
+                </Button>
               )}
             </li>
           ))}
@@ -82,14 +83,15 @@ export function WorkflowVersionsPage() {
       )}
 
       {versions.hasNextPage && (
-        <button
-          type="button"
+        <Button
+          variant="outline"
+          className="mt-4"
           onClick={() => void versions.fetchNextPage()}
           disabled={versions.isFetchingNextPage}
         >
           Load more
-        </button>
+        </Button>
       )}
-    </section>
+    </Page>
   );
 }

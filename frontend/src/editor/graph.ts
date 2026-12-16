@@ -8,17 +8,19 @@
 import type { Edge, Node } from "@xyflow/react";
 import type { ValidationIssue } from "../api/client";
 import type { Draft, DraftEdge, DraftNode, NodeTypeInfo } from "../api/types";
+import type { NodeStatus } from "./nodeStatus";
+import type { NodeOverlayEntry, RunOverlay } from "./seams";
 
 /** The implicit port every Node has (domain/graph.py ERROR_PORT). */
 export const NODE_ERROR_PORT = "error";
 /** The one input handle every Node has. Edges always arrive here. */
 export const NODE_INPUT_HANDLE = "in";
-/** Set on an Edge that an issue names. Styled in styles.css. */
+/** Set on an Edge that an issue names. Styled in canvas/canvas.css. */
 export const EDGE_ERROR_CLASS = "aw-edge--error";
 
 const KEY_BASE_MAX = 30;
 
-export interface NodeCardData extends Record<string, unknown> {
+export interface DraftNodeData extends Record<string, unknown> {
   key: string;
   type: string;
   typeVersion: number;
@@ -28,9 +30,13 @@ export interface NodeCardData extends Record<string, unknown> {
   known: boolean;
   /** True when a validation issue names this Node. */
   invalid: boolean;
+  /** What the Run overlay says about this Node. `idle` when no Run is shown. Ticket 06 sets it. */
+  status: NodeStatus;
+  /** Child Runs of a Loop or Sub-workflow Node, when the overlay has them. */
+  childRuns?: NodeOverlayEntry["childRuns"];
 }
 
-export type DraftFlowNode = Node<NodeCardData, "draftNode">;
+export type DraftFlowNode = Node<DraftNodeData, "draftNode">;
 
 export type NodeTypeLookup = (
   type: string,
@@ -89,16 +95,25 @@ export function toFlowNodes(
   draft: Draft,
   lookup: NodeTypeLookup,
   highlights: IssueHighlights,
-  selectedKey: string | null,
+  selected: string | readonly string[] | null,
+  overlay: RunOverlay | null = null,
 ): DraftFlowNode[] {
+  const selectedKeys = new Set(
+    selected === null
+      ? []
+      : typeof selected === "string"
+        ? [selected]
+        : selected,
+  );
   return draft.nodes.map((node, index) => {
     const info = lookup(node.type, node.type_version);
     const ports = [...(info?.ports ?? []), NODE_ERROR_PORT];
+    const entry = overlay?.nodes[node.key];
     return {
       id: node.key,
       type: "draftNode",
       position: nodePosition(node, index),
-      selected: node.key === selectedKey,
+      selected: selectedKeys.has(node.key),
       data: {
         key: node.key,
         type: node.type,
@@ -106,12 +121,23 @@ export function toFlowNodes(
         ports,
         known: info !== undefined,
         invalid: highlights.nodeKeys.has(node.key),
+        status: entry?.status ?? "idle",
+        childRuns: entry?.childRuns,
       },
     };
   });
 }
 
-export function toFlowEdges(draft: Draft, highlights: IssueHighlights): Edge[] {
+/** The class an Edge gets for what a Run did on it, so playback can style fired and dimmed Edges. */
+export function edgeRunClass(state: string | undefined): string | undefined {
+  return state === undefined ? undefined : `aw-edge--${state}`;
+}
+
+export function toFlowEdges(
+  draft: Draft,
+  highlights: IssueHighlights,
+  overlay: RunOverlay | null = null,
+): Edge[] {
   return draft.edges.map((edge: DraftEdge) => ({
     id: edge.id,
     source: edge.from,
@@ -119,7 +145,13 @@ export function toFlowEdges(draft: Draft, highlights: IssueHighlights): Edge[] {
     target: edge.to,
     targetHandle: NODE_INPUT_HANDLE,
     label: edge.port,
-    className: highlights.edgeIds.has(edge.id) ? EDGE_ERROR_CLASS : undefined,
+    className:
+      [
+        highlights.edgeIds.has(edge.id) ? EDGE_ERROR_CLASS : undefined,
+        edgeRunClass(overlay?.edges[edge.id]),
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined,
   }));
 }
 
