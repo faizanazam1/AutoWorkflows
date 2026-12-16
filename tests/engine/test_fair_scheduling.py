@@ -55,30 +55,26 @@ async def _succeeded_runs(db: TestDatabase, workflow_id: str) -> int:
 
 
 async def _counters(db: TestDatabase, ws_id: Any) -> tuple[int, int, int]:
-    """(running_steps counter, running Steps, pending slot releases) of a Workspace."""
+    """(running_steps counter, running Steps, pending slot releases) of a Workspace.
+
+    One statement, so the three values come from one snapshot. Separate statements could see a
+    claim commit between them (counter read before it, running Steps after).
+    """
     async with db.owner_engine.connect() as conn:
-        counter = (
-            await conn.execute(
-                text("SELECT running_steps FROM workspaces WHERE id = :ws"), {"ws": ws_id}
-            )
-        ).scalar_one()
-        running = (
+        row = (
             await conn.execute(
                 text(
-                    "SELECT count(*) FROM step_runs WHERE workspace_id = :ws AND status = 'running'"
+                    "SELECT w.running_steps,"
+                    " (SELECT count(*) FROM step_runs s"
+                    "  WHERE s.workspace_id = w.id AND s.status = 'running'),"
+                    " (SELECT count(*) FROM step_runs s"
+                    "  WHERE s.workspace_id = w.id AND s.pending_slot_release)"
+                    " FROM workspaces w WHERE w.id = :ws"
                 ),
                 {"ws": ws_id},
             )
-        ).scalar_one()
-        pending = (
-            await conn.execute(
-                text(
-                    "SELECT count(*) FROM step_runs WHERE workspace_id = :ws "
-                    "AND pending_slot_release"
-                ),
-                {"ws": ws_id},
-            )
-        ).scalar_one()
+        ).one()
+    counter, running, pending = row
     return int(counter), int(running), int(pending)
 
 
