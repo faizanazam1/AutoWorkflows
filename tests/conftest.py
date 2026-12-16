@@ -64,7 +64,21 @@ def alembic_config(url: str) -> Config:
 
 @pytest.fixture(scope="session")
 def postgres_server() -> Iterator[ServerAddress]:
-    """One Postgres 17 container, with aw_template migrated to head."""
+    """One Postgres 17 container, with aw_template migrated to head.
+
+    `AW_TEST_PG=host:port:user:password` points the tests at an existing superuser-accessible
+    server instead (for machines without Docker). Each test run recreates the template.
+    """
+    external = os.environ.get("AW_TEST_PG")
+    if external:
+        host, port, user, password = external.split(":", 3)
+        server = ServerAddress(host=host, port=int(port), user=user, password=password)
+        asyncio.run(drop_database(server, TEMPLATE_DB))
+        asyncio.run(create_template(server))
+        command.upgrade(alembic_config(server.url(TEMPLATE_DB)), "head")
+        asyncio.run(mark_template(server))
+        yield server
+        return
     with PostgresContainer("public.ecr.aws/docker/library/postgres:17") as pg:
         server = ServerAddress(
             host=pg.get_container_host_ip(),
