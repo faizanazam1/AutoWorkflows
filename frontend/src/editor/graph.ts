@@ -22,12 +22,16 @@ const KEY_BASE_MAX = 30;
 
 export interface DraftNodeData extends Record<string, unknown> {
   key: string;
+  /** The Node's own name, shown under its tile. The key is shown when there is none. */
+  name?: string;
   type: string;
   typeVersion: number;
   /** The declared output ports, then the error port. */
   ports: string[];
   /** False when the type is not in the catalog, so the Node cannot be checked or configured. */
   known: boolean;
+  /** The ports that already have an Edge leaving them. A "+" is shown on the others. */
+  connectedPorts: string[];
   /** True when a validation issue names this Node. */
   invalid: boolean;
   /** What the Run overlay says about this Node. `idle` when no Run is shown. Ticket 06 sets it. */
@@ -109,6 +113,13 @@ export function toFlowNodes(
     const info = lookup(node.type, node.type_version);
     const ports = [...(info?.ports ?? []), NODE_ERROR_PORT];
     const entry = overlay?.nodes[node.key];
+    const connectedPorts = [
+      ...new Set(
+        draft.edges
+          .filter((edge) => edge.from === node.key)
+          .map((edge) => edge.port),
+      ),
+    ];
     return {
       id: node.key,
       type: "draftNode",
@@ -116,9 +127,11 @@ export function toFlowNodes(
       selected: selectedKeys.has(node.key),
       data: {
         key: node.key,
+        name: node.name,
         type: node.type,
         typeVersion: node.type_version,
         ports,
+        connectedPorts,
         known: info !== undefined,
         invalid: highlights.nodeKeys.has(node.key),
         status: entry?.status ?? "idle",
@@ -140,6 +153,7 @@ export function toFlowEdges(
 ): Edge[] {
   return draft.edges.map((edge: DraftEdge) => ({
     id: edge.id,
+    type: "draftEdge",
     source: edge.from,
     sourceHandle: edge.port,
     target: edge.to,
