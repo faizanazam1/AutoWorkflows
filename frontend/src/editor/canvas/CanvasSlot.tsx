@@ -298,6 +298,15 @@ function Canvas() {
           edges={flowEdges}
           nodeTypes={CANVAS_NODE_TYPES}
           edgeTypes={EDGE_TYPES}
+          // A focused Node (React Flow makes each one focusable) opens with Enter, as a double-click
+          // does. A key on a button inside a tile is that button's own; only the Node's wrapper counts.
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || !(event.target instanceof HTMLElement))
+              return;
+            if (!event.target.classList.contains("react-flow__node")) return;
+            const id = event.target.dataset.id;
+            if (id && !isTriggerFlowId(id)) store.openNode(id);
+          }}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}

@@ -126,17 +126,22 @@ export function usePlayback(): Playback {
     if (!sameOverlay(current, next)) store.setOverlay(next);
   }, [store, runId, source, steps, children]);
 
-  // Clicking a Node while a Run is shown opens its Step data in the panel.
+  // Clicking a Node while a Run is shown opens its Step data in the panel. Starting a Run does not:
+  // the Node that was already selected stays selected, and it must not slide the panel over the
+  // canvas the moment the playback begins.
   useEffect(() => {
     let previous: string | null = null;
+    let shown = false;
     return store.subscribe(() => {
       const state = store.getState();
+      const overlayShown = state.overlay !== null;
       const key =
-        state.overlay !== null && state.selection.nodeKeys.length === 1
+        overlayShown && state.selection.nodeKeys.length === 1
           ? state.selection.nodeKeys[0]
           : null;
-      if (key !== null && key !== previous) store.openNode(key);
+      if (key !== null && key !== previous && shown) store.openNode(key);
       previous = key;
+      shown = overlayShown;
     });
   }, [store]);
 

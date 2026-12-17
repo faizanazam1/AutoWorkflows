@@ -263,6 +263,19 @@ describe("undo and redo", () => {
     expect(keys(store())).toEqual(["a", "c"]);
   });
 
+  it("opens a focused Node with Enter, as a double-click does", async () => {
+    const { store, user } = await renderEditor();
+    const wrapper = document.querySelector<HTMLElement>(
+      '.react-flow__node[data-id="b"]',
+    );
+    expect(wrapper).not.toBeNull();
+    wrapper?.focus();
+
+    await user.keyboard("{Enter}");
+
+    expect(store().getState().openedNodeKey).toBe("b");
+  });
+
   it("counts a grouped drag as one step", async () => {
     const { store } = await renderEditor();
     const s = store();

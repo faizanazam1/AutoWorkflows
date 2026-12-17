@@ -559,6 +559,18 @@ describe("leaving playback", () => {
     expect(tile("a").dataset.status).toBe("idle");
   });
 
+  it("does not open the panel when a Run starts, even with a Node already selected", async () => {
+    current = { run: run(), steps: [step({ id: "s1", node_key: "a" })] };
+    stubApi();
+    renderEditor();
+    act(() => store().selectNode("a"));
+
+    await startTest();
+    await waitFor(() => expect(tile("a").dataset.status).toBe("succeeded"));
+
+    expect(store().getState().openedNodeKey).toBeNull();
+  });
+
   it("opens the Step's data in the panel when a Node is clicked during playback", async () => {
     current = { run: run(), steps: [step({ id: "s1", node_key: "a" })] };
     stubApi();
