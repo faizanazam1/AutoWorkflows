@@ -231,11 +231,15 @@ describe("the editor skeleton", () => {
     const problems = await screen.findByRole("list", { name: "Problems" });
     await user.click(within(problems).getByRole("button", { name: "b" }));
 
-    const inspector = await screen.findByLabelText("Selected node");
-    expect(within(inspector).getByLabelText("Node key")).toHaveProperty(
-      "value",
-      "b",
+    // Selecting does not open the panel; the Node is selected on the canvas.
+    await waitFor(() =>
+      expect(
+        document
+          .querySelector('[data-node-key="b"]')
+          ?.closest(".react-flow__node")?.classList,
+      ).toContain("selected"),
     );
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 

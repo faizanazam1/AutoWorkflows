@@ -5,7 +5,7 @@
  */
 import type { WidgetProps } from "@rjsf/utils";
 import { useEffect, useState } from "react";
-import { useCredentialsQuery } from "../../api/queries/credentials";
+import { CredentialSelect } from "../../credentials/CredentialSelect";
 import {
   ampersandWarning,
   placeholdersOf,
@@ -13,18 +13,30 @@ import {
   syntaxProblem,
   type TemplatePreview,
 } from "../../expressions/template";
-import { sampleInput } from "./autocomplete";
+import { sampleInput, type TemplateSamples } from "./autocomplete";
 import { CompletingInput } from "./CompletingInput";
 
 /** What ConfigForm passes to every widget through rjsf's formContext. */
 export interface FormContext {
   /** The keys of the Nodes upstream of the one being edited. */
   ancestors: string[];
+  /** The last Run's data, for completion and the preview. */
+  samples?: TemplateSamples;
+  /** Problems the server reported for this Node's config, by top-level field name. */
+  issues?: Readonly<Record<string, string>>;
+}
+
+function contextOf(props: WidgetProps): FormContext | undefined {
+  return props.registry.formContext as FormContext | undefined;
 }
 
 function ancestorsOf(props: WidgetProps): string[] {
-  const context = props.registry.formContext as FormContext | undefined;
-  return context?.ancestors ?? [];
+  return contextOf(props)?.ancestors ?? [];
+}
+
+/** The server's message for this field, if the Draft's last validation named it. */
+function serverProblem(props: WidgetProps): string | undefined {
+  return contextOf(props)?.issues?.[props.name];
 }
 
 function textOf(value: unknown): string {
@@ -34,7 +46,7 @@ function textOf(value: unknown): string {
 function Warnings({ messages }: { messages: string[] }) {
   if (messages.length === 0) return null;
   return (
-    <ul className="aw-warnings" role="status">
+    <ul className="grid gap-0.5 text-xs text-warning" role="status">
       {messages.map((message) => (
         <li key={message}>{message}</li>
       ))}
@@ -46,6 +58,7 @@ function Warnings({ messages }: { messages: string[] }) {
 function useTemplatePreview(
   text: string,
   ancestors: string[],
+  samples: TemplateSamples | undefined,
 ): TemplatePreview | null {
   const key = ancestors.join("\n");
   const [result, setResult] = useState<{
@@ -56,22 +69,25 @@ function useTemplatePreview(
   useEffect(() => {
     if (!text.includes("{{")) return;
     let live = true;
-    const sample = sampleInput(key === "" ? [] : key.split("\n"));
+    const sample = sampleInput(key === "" ? [] : key.split("\n"), samples);
     void renderTemplate(text, sample).then((preview) => {
       if (live) setResult({ text, preview });
     });
     return () => {
       live = false;
     };
-  }, [text, key]);
+  }, [text, key, samples]);
 
   return result !== null && result.text === text ? result.preview : null;
 }
 
 function PreviewLines({ preview }: { preview: TemplatePreview }) {
   return (
-    <section aria-label="Preview" className="aw-preview">
-      <ul>
+    <section
+      aria-label="Preview"
+      className="grid gap-1 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground"
+    >
+      <ul className="grid gap-0.5">
         {preview.placeholders.map((placeholder) => (
           <li key={placeholder.start}>
             <code>{`{{ ${placeholder.source} }}`}</code> → {placeholder.display}
@@ -96,7 +112,9 @@ function PreviewLines({ preview }: { preview: TemplatePreview }) {
 export function TemplateWidget(props: WidgetProps) {
   const text = textOf(props.value);
   const ancestors = ancestorsOf(props);
-  const preview = useTemplatePreview(text, ancestors);
+  const samples = contextOf(props)?.samples;
+  const preview = useTemplatePreview(text, ancestors, samples);
+  const problem = serverProblem(props);
   const warnings = placeholdersOf(text)
     .map((placeholder) => ampersandWarning(placeholder.source))
     .filter((message): message is string => message !== null);
@@ -108,11 +126,18 @@ export function TemplateWidget(props: WidgetProps) {
         value={text}
         onChange={props.onChange}
         ancestors={ancestors}
+        samples={samples}
+        invalid={problem !== undefined}
         required={props.required}
         disabled={props.disabled || props.readonly}
         onBlur={() => props.onBlur(props.id, props.value)}
         onFocus={() => props.onFocus(props.id, props.value)}
       />
+      {problem !== undefined && (
+        <p role="alert" className="text-xs text-danger">
+          {problem}
+        </p>
+      )}
       {preview !== null && <PreviewLines preview={preview} />}
       <Warnings messages={warnings} />
     </>
@@ -122,7 +147,8 @@ export function TemplateWidget(props: WidgetProps) {
 export function ExpressionWidget(props: WidgetProps) {
   const text = textOf(props.value);
   const ancestors = ancestorsOf(props);
-  const problem = text === "" ? null : syntaxProblem(text);
+  const local = text === "" ? null : syntaxProblem(text);
+  const problem = serverProblem(props) ?? local;
   const warning = ampersandWarning(text);
 
   return (
@@ -132,6 +158,8 @@ export function ExpressionWidget(props: WidgetProps) {
         value={text}
         onChange={props.onChange}
         ancestors={ancestors}
+        samples={contextOf(props)?.samples}
+        invalid={problem !== null}
         multiline
         required={props.required}
         disabled={props.disabled || props.readonly}
@@ -139,7 +167,7 @@ export function ExpressionWidget(props: WidgetProps) {
         onFocus={() => props.onFocus(props.id, props.value)}
       />
       {problem !== null && (
-        <p role="alert" className="aw-problem">
+        <p role="alert" className="text-xs text-danger">
           {problem}
         </p>
       )}
@@ -150,43 +178,18 @@ export function ExpressionWidget(props: WidgetProps) {
 
 /** Picks one of the Workspace's credentials, offering only the kinds the field allows. */
 export function CredentialWidget(props: WidgetProps) {
-  const query = useCredentialsQuery();
   const kinds = Array.isArray(props.schema["x-aw-credential-kinds"])
     ? (props.schema["x-aw-credential-kinds"] as string[])
     : [];
-  const options = (query.data?.items ?? []).filter(
-    (credential) => kinds.length === 0 || kinds.includes(credential.kind),
-  );
-  const value = typeof props.value === "string" ? props.value : "";
-
   return (
-    <div className="aw-field">
-      <select
-        id={props.id}
-        value={value}
-        disabled={props.disabled || props.readonly || query.isPending}
-        onChange={(event) =>
-          props.onChange(
-            event.target.value === "" ? undefined : event.target.value,
-          )
-        }
-        onBlur={() => props.onBlur(props.id, props.value)}
-        onFocus={() => props.onFocus(props.id, props.value)}
-      >
-        <option value="">No credential</option>
-        {options.map((credential) => (
-          <option key={credential.id} value={credential.id}>
-            {credential.name} ({credential.kind})
-          </option>
-        ))}
-      </select>
-      {query.isError && <p role="alert">Could not load credentials.</p>}
-      {query.isSuccess && options.length === 0 && (
-        <p className="aw-hint">
-          No credential of kind {kinds.join(" or ")} yet. Add one under
-          Credentials.
-        </p>
-      )}
-    </div>
+    <CredentialSelect
+      id={props.id}
+      value={typeof props.value === "string" ? props.value : undefined}
+      kinds={kinds}
+      disabled={props.disabled || props.readonly}
+      onChange={props.onChange}
+      onBlur={() => props.onBlur(props.id, props.value)}
+      onFocus={() => props.onFocus(props.id, props.value)}
+    />
   );
 }

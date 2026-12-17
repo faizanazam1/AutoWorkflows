@@ -6,7 +6,17 @@ import {
   useRef,
   useState,
 } from "react";
-import { activePlaceholder, suggestionsFor } from "./autocomplete";
+import { fieldClasses } from "../../components/ui/input";
+import { cn } from "../../lib/cn";
+import {
+  activePlaceholder,
+  suggestionsFor,
+  type TemplateSamples,
+} from "./autocomplete";
+
+/** The wavy red underline of an invalid Expression. */
+const invalidText =
+  "underline decoration-danger decoration-wavy decoration-1 underline-offset-4";
 
 export interface CompletingInputProps {
   id: string;
@@ -14,6 +24,10 @@ export interface CompletingInputProps {
   onChange: (value: string | undefined) => void;
   /** The Nodes upstream of this one. Their outputs are what the author may reference. */
   ancestors: readonly string[];
+  /** The last Run's real data: completion follows its shape. */
+  samples?: TemplateSamples;
+  /** Set when the text is not valid: the text is underlined, the message is read by assistive tech. */
+  invalid?: boolean;
   multiline?: boolean;
   required?: boolean;
   disabled?: boolean;
@@ -32,6 +46,8 @@ export function CompletingInput({
   value,
   onChange,
   ancestors,
+  samples,
+  invalid = false,
   multiline = false,
   required = false,
   disabled = false,
@@ -46,7 +62,9 @@ export function CompletingInput({
 
   const active = caret === null ? null : activePlaceholder(value, caret);
   const suggestions =
-    active === null || dismissed ? [] : suggestionsFor(ancestors, active.token);
+    active === null || dismissed
+      ? []
+      : suggestionsFor(ancestors, active.token, samples);
   const listId = `${id}-suggestions`;
   const selected = Math.min(highlight, Math.max(suggestions.length - 1, 0));
 
@@ -99,6 +117,7 @@ export function CompletingInput({
     required,
     disabled,
     "aria-autocomplete": "list" as const,
+    "aria-invalid": invalid ? true : undefined,
     "aria-controls": suggestions.length > 0 ? listId : undefined,
     "aria-expanded": suggestions.length > 0,
     onBlur,
@@ -116,7 +135,7 @@ export function CompletingInput({
   };
 
   return (
-    <div className="aw-field">
+    <div className="relative grid gap-1">
       {multiline ? (
         <textarea
           ref={(el) => {
@@ -124,7 +143,11 @@ export function CompletingInput({
           }}
           rows={3}
           spellCheck={false}
-          className="aw-code"
+          className={cn(
+            fieldClasses,
+            "min-h-20 py-2 font-mono text-[13px]",
+            invalid && invalidText,
+          )}
           {...common}
         />
       ) : (
@@ -133,6 +156,8 @@ export function CompletingInput({
             field.current = el;
           }}
           type="text"
+          spellCheck={false}
+          className={cn(fieldClasses, "h-8", invalid && invalidText)}
           {...common}
         />
       )}
@@ -141,7 +166,7 @@ export function CompletingInput({
           id={listId}
           role="listbox"
           aria-label="Suggestions"
-          className="aw-suggestions"
+          className="absolute top-full right-0 left-0 z-20 mt-1 max-h-48 overflow-auto rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-pop"
         >
           {suggestions.map((candidate, index) => (
             <button
@@ -149,11 +174,10 @@ export function CompletingInput({
               type="button"
               role="option"
               aria-selected={index === selected}
-              className={
-                index === selected
-                  ? "aw-suggestions__item aw-suggestions__item--on"
-                  : "aw-suggestions__item"
-              }
+              className={cn(
+                "block w-full rounded px-2 py-1 text-left font-mono text-xs",
+                index === selected && "bg-accent",
+              )}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => accept(candidate)}
             >
