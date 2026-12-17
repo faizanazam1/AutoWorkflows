@@ -64,11 +64,9 @@ export function RunsTab() {
                 >
                   <StatusBadge status={run.status} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">
-                      {run.trigger_kind} ·{" "}
-                      {timeText(run.started_at ?? run.created_at)}
-                    </span>
-                    <span className="block text-xs text-muted-foreground">
+                    <span className="block truncate">{run.trigger_kind}</span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {timeText(run.started_at ?? run.created_at)} ·{" "}
                       {durationText(run)}
                     </span>
                   </span>

@@ -85,7 +85,7 @@ export function RunBanner({ playback }: { playback: Playback }) {
     <section
       aria-label="Run playback"
       data-playback-banner
-      className="pointer-events-auto absolute top-3 left-1/2 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-border bg-card/95 px-3 py-2 text-sm shadow-pop backdrop-blur"
+      className="pointer-events-auto absolute bottom-4 left-1/2 flex max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-border bg-card/95 px-3 py-2 text-sm shadow-pop backdrop-blur"
     >
       <span className="font-medium">
         Run{" "}
@@ -169,7 +169,7 @@ export function ClearedNotice() {
   return (
     <p
       role="status"
-      className="pointer-events-auto absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-card/95 px-3 py-2 text-sm shadow-pop backdrop-blur"
+      className="pointer-events-auto absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-card/95 px-3 py-2 text-sm shadow-pop backdrop-blur"
     >
       Editing cleared the Run view. Test the workflow again to see new results.
       <Button
