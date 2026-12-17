@@ -1,4 +1,4 @@
-"""Retention, Guest Workspace cleanup and the hourly `prune` Job (ticket 31, spec "Data limits and
+"""Retention and the hourly `prune` Job (ticket 31, spec "Data limits and
 storage"). Retention is the `retention_days` setting (30 by default). Everything goes through the
 HTTP API, the engine harness and the fake clock. The few database reads below only confirm what
 the API cannot show (a deleted Workspace, a job row).
