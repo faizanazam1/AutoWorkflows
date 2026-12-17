@@ -14,8 +14,6 @@ from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
-from autoworkflows.domain.quotas import Quotas
-
 PortName = str
 
 # Widget markers the editor reads from a config field's JSON Schema (ticket 44). The frontend picks
@@ -263,8 +261,8 @@ class SideEffectPort(Protocol):
 
 
 class EmailRefused(Exception):
-    """The Workspace may not send this email: no verified address, a guest Workspace, or a quota.
-    The Step fails fatally with `code`."""
+    """The email cannot be sent as asked (a bad recipient, a wrong Credential kind). The Step fails
+    fatally with `code`."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -295,11 +293,28 @@ class EmailReceipt:
     message_id: str | None
 
 
-class EmailPort(Protocol):
-    """Sends one email to the Workspace's verified address (spec "Email"). The engine checks the
-    address and the budgets, then sends. Raises EmailRefused or EmailFailed."""
+SmtpSecurity = Literal["none", "starttls", "ssl"]
 
-    async def send(self, subject: str, text: str) -> EmailReceipt: ...
+
+@dataclass(frozen=True)
+class SmtpServer:
+    """The SMTP server of an `smtp` Credential, as the Email Node hands it to the engine.
+    `security` is none, starttls or ssl; an empty `username` means no login."""
+
+    host: str
+    port: int
+    username: str
+    password: str
+    security: SmtpSecurity
+
+
+class EmailPort(Protocol):
+    """Sends one email to `to` (spec "Email"): through `smtp` when given, otherwise through the
+    engine's own sender (Brevo with a key, the log without). Raises EmailRefused or EmailFailed."""
+
+    async def send(
+        self, subject: str, text: str, *, to: tuple[str, ...], smtp: SmtpServer | None = None
+    ) -> EmailReceipt: ...
 
 
 class _NoSideEffects:
@@ -311,7 +326,9 @@ class _NoSideEffects:
 
 
 class _NoEmail:
-    async def send(self, subject: str, text: str) -> EmailReceipt:
+    async def send(
+        self, subject: str, text: str, *, to: tuple[str, ...], smtp: SmtpServer | None = None
+    ) -> EmailReceipt:
         raise RuntimeError("this StepContext was built without an email port")
 
 
@@ -338,8 +355,7 @@ class StepContext:
     It returns None when the expression is undefined, and raises ExpressionFailed on error.
 
     `evaluate_with(expr, data)` evaluates an Expression against arbitrary data, with the same
-    rules. `http` is the SSRF-guarded client (spec "Outbound integrations and protection").
-    `quotas` are the Workspace's quota values (settings), for a limit a Node enforces itself.
+    rules. `http` is the guarded client (spec "Outbound integrations and protection").
     """
 
     run_id: uuid.UUID
@@ -351,7 +367,6 @@ class StepContext:
     trigger: Any
     steps: Mapping[str, Mapping[str, Any]]
     evaluate: Callable[[str], Awaitable[Any]]
-    quotas: Quotas
     resume: dict[str, Any] | None = None
     state: Any = None
     log: LogSink = _discard_log
@@ -388,17 +403,18 @@ class NodeType(ABC):
     local_expression_roots: ClassVar[Mapping[str, str]] = {}
     default_retry: ClassVar[RetryPolicy] = RetryPolicy()
     # The outbound token bucket a Step draws on before its Attempt begins (spec "Outbound
-    # integrations and protection"): `rate_limit_for(quotas)` is (capacity, per_seconds), and
+    # integrations and protection"): `rate_limit_for(config)` is (capacity, per_seconds), and
     # `rate_limit_key(config)` names the bucket within the Workspace, or None for no bucket. An
-    # empty bucket defers the Step (engine-design.md "Attempt begin"); it spends no Attempt. A
-    # Node type whose capacity is a Workspace quota overrides rate_limit_for; the default returns
-    # the class attribute `rate_limit`.
+    # empty bucket defers the Step (engine-design.md "Attempt begin"); it spends no Attempt. Only
+    # destinations that enforce their own limit have one (Discord), or a Node whose config asks for
+    # one (HTTP `rate_limit_per_min`). A Node type whose capacity depends on its config overrides
+    # rate_limit_for; the default returns the class attribute `rate_limit`.
     rate_limit: ClassVar[tuple[int, float] | None] = None
 
     @classmethod
-    def rate_limit_for(cls, quotas: Quotas) -> tuple[int, float] | None:
-        """The bucket's (capacity, per_seconds) for this Workspace, or None for no bucket."""
-        del quotas
+    def rate_limit_for(cls, config: BaseModel) -> tuple[int, float] | None:
+        """The bucket's (capacity, per_seconds) for this resolved, validated config, or None."""
+        del config
         return cls.rate_limit
 
     @classmethod

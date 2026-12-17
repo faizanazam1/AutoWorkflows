@@ -23,7 +23,7 @@ CODE_INVALID = "cron_invalid"
 CODE_TIMEZONE_INVALID = "timezone_invalid"
 CODE_INTERVAL_TOO_SHORT = "cron_interval_too_short"
 
-# The minimum gap between two consecutive fires (the `min_schedule_interval_s` quota) is checked
+# The minimum gap between two consecutive fires (a caller's `min_interval_s`) is checked
 # over the next INTERVAL_CHECK_FIRES fires from a fixed reference (so the answer does not depend
 # on when the check runs).
 INTERVAL_CHECK_FIRES = 100

@@ -61,7 +61,6 @@ async def _open_worker() -> AsyncIterator[Worker]:
         Keyring.parse(DEV_SECRET_KEYS),
         worker_id=os.environ.get("AW_WORKER_ID", f"proc-{os.getpid()}"),
         concurrency=1,
-        quotas=settings.quotas(),
         public_base_url=settings.public_base_url,
         heartbeat_interval_s=float(os.environ.get("AW_HEARTBEAT_INTERVAL_S", "10")),
         settings=settings,

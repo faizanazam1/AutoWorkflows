@@ -27,7 +27,6 @@ from autoworkflows.infra.schema import (
     step_attempts,
     step_runs,
     triggers,
-    usage_counters,
     users,
     workflow_versions,
     workflows,
@@ -43,10 +42,8 @@ TENANT_TABLE_ALLOWLIST: dict[str, str] = {
     "email_tokens": "global single-use email links: hold only a token hash, no tenant data",
     "login_attempts": "global failed-login log for throttling: IP and email, no tenant data",
     "crypto_canary": "global encryption canary: one ciphertext that checks the keyring at startup",
-    "platform_usage_counters": "global platform email budget per UTC day: metric and count only",
     "jobs": "global system Jobs queue: system work spans Workspaces; workspace_id only names the "
     "Workspace a Job is about, and holds no tenant rows",
-    "system_state": "global key/value state: the space guard's cached database size, no tenants",
 }
 
 RowFactory = Callable[[AsyncConnection, uuid.UUID], Awaitable[None]]
@@ -238,19 +235,6 @@ async def _trigger_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
     )
 
 
-async def _usage_counter_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
-    await ensure_workspace(conn, workspace_id)
-    await conn.execute(
-        insert(usage_counters).values(
-            id=new_id(),
-            workspace_id=workspace_id,
-            metric="runs",
-            window_start=text("date_trunc('day', app_now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"),
-            count=0,
-        )
-    )
-
-
 async def _run_event_row(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
     run_id, _step_id = await _run_chain(conn, workspace_id)
     await conn.execute(
@@ -370,7 +354,6 @@ TENANT_ROW_FACTORIES: dict[str, RowFactory] = {
     "step_attempts": _step_attempt_row,
     "triggers": _trigger_row,
     "run_events": _run_event_row,
-    "usage_counters": _usage_counter_row,
     "approvals": _approval_row,
     "poll_seen_keys": _poll_seen_key_row,
 }

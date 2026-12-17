@@ -24,7 +24,7 @@ WORKFLOWS = "/api/v1/workflows"
 RUNS = "/api/v1/runs"
 ECHO = "test.echo"
 LONG_DELAY_S = 3600
-ITEMS_LIMIT = 100
+ITEMS = 150  # more than the old hundred-item cap, which no longer exists
 # Enough steps for a 100-child loop with its refills, and small enough to catch a loop.
 MANY_STEPS = 5000
 
@@ -142,26 +142,6 @@ async def test_items_that_are_not_an_array_fail_the_step_fatally(
     assert (await get_run(client, run_id))["status"] == "failed"
 
 
-async def test_more_than_one_hundred_items_fail_the_step_and_no_child_starts(
-    db: TestDatabase,
-    workspace_factory: WorkspaceFactory,
-    as_workspace: AsWorkspace,
-    engine_harness: EngineHarness,
-) -> None:
-    client = await _client(workspace_factory, as_workspace)
-    body_id = await _published(client, graph([node("echo", ECHO)]), "Body")
-    parent_id = await _published(
-        client, graph([loop("loop", body_id, f"[1..{ITEMS_LIMIT + 1}]")]), "Parent"
-    )
-    run_id = await _start(client, parent_id)
-
-    await engine_harness.run_until_idle()
-
-    step = await _step(client, run_id)
-    assert step["error"]["error_class"] == "loop_items_too_many"
-    assert await _children(db, run_id) == []
-
-
 async def test_items_over_256_kib_of_compact_json_fail_the_step(
     db: TestDatabase,
     workspace_factory: WorkspaceFactory,
@@ -184,7 +164,7 @@ async def test_items_over_256_kib_of_compact_json_fail_the_step(
     assert await _children(db, run_id) == []
 
 
-async def test_exactly_one_hundred_items_are_allowed(
+async def test_more_than_one_hundred_items_are_allowed(
     db: TestDatabase,
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
@@ -193,15 +173,15 @@ async def test_exactly_one_hundred_items_are_allowed(
     client = await _client(workspace_factory, as_workspace)
     body_id = await _published(client, graph([node("echo", ECHO)]), "Body")
     parent_id = await _published(
-        client, graph([loop("loop", body_id, f"[1..{ITEMS_LIMIT}]", concurrency=20)]), "Parent"
+        client, graph([loop("loop", body_id, f"[1..{ITEMS}]", concurrency=20)]), "Parent"
     )
     run_id = await _start(client, parent_id)
 
     await engine_harness.run_until_idle(MANY_STEPS)
 
     assert (await get_run(client, run_id))["status"] == "succeeded"
-    assert len(await _children(db, run_id)) == ITEMS_LIMIT
-    assert len((await _step(client, run_id))["output"]) == ITEMS_LIMIT
+    assert len(await _children(db, run_id)) == ITEMS
+    assert len((await _step(client, run_id))["output"]) == ITEMS
 
 
 async def test_an_empty_array_completes_at_once_with_no_children(

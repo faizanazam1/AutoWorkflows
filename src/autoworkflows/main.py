@@ -22,7 +22,6 @@ from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import GuardedHttpClient
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.logging_setup import configure_logging
-from autoworkflows.infra.memory import rss_watchdog
 from autoworkflows.infra.settings import get_settings
 from autoworkflows.infra.shutdown import stop_on_signals
 from autoworkflows.infra.telemetry import Telemetry, build_telemetry
@@ -46,11 +45,10 @@ email_client = GuardedHttpClient()
 email_sender = build_email_sender(settings, email_client)
 email_service = EmailService(
     sender=email_sender,
-    workspace_per_day=settings.quotas().emails_per_day,
-    budget=settings.email_budget(),
+    from_address=settings.email_from_address,
+    from_name=settings.email_from_name,
     reply_to=settings.email_reply_to,
 )
-memory_log = logging.getLogger("autoworkflows.memory")
 logger = logging.getLogger("autoworkflows")
 # Seconds past the worker's shutdown grace period that lifespan shutdown waits for the loops.
 SHUTDOWN_MARGIN_S = 5.0
@@ -60,7 +58,7 @@ async def _run_worker(stop: asyncio.Event) -> None:
     worker_engine = build_engine(settings.engine_database_url)
     expressions = Expressions()
     try:
-        # http_policy is left at its default, STRICT_POLICY: no configuration reaches it.
+        # The HTTP policy and the concurrency come from the settings (the Worker reads them).
         worker = Worker(
             worker_engine,
             engine,
@@ -69,7 +67,6 @@ async def _run_worker(stop: asyncio.Event) -> None:
             keyring,
             worker_id=f"worker-{new_id()}",
             email=email_service,
-            quotas=settings.quotas(),
             public_base_url=settings.public_base_url,
             settings=settings,
             tracer_provider=telemetry.tracer_provider,
@@ -93,14 +90,6 @@ async def start_background_loops(stop: asyncio.Event) -> list[asyncio.Task[None]
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    watchdog = asyncio.create_task(
-        rss_watchdog(
-            threshold_bytes=settings.rss_warn_mb * 1024 * 1024,
-            interval_s=settings.rss_check_interval_s,
-            log=memory_log,
-        ),
-        name="rss-watchdog",
-    )
     stop = asyncio.Event()
     loops: list[asyncio.Task[None]] = []
     # SIGTERM stops claiming at once, before uvicorn drains its HTTP connections (infra/shutdown).
@@ -130,9 +119,6 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
                 if isinstance(result, BaseException):
                     logger.error("background loop stopped with an error", exc_info=result)
         signals.close()
-        watchdog.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await watchdog
         await email_client.aclose()
         await engine.dispose()
         telemetry.shutdown()

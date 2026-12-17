@@ -339,7 +339,7 @@ async def test_another_client_error_is_fatal(
     assert steps["discord"]["attempt"] == 1
 
 
-# ---- rate limit: 20 posts a minute per Workspace (spec "Quotas") -----------------------------
+# ---- rate limit: 20 posts a minute per Workspace -----------------------------
 
 
 async def test_discord_posts_are_limited_to_twenty_a_minute_per_workspace(

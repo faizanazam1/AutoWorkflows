@@ -163,7 +163,7 @@ def _to_json(value: Any) -> Any:
 class Expressions:
     """Parses and evaluates JSONata expressions. Create one per application."""
 
-    def __init__(self, max_workers: int = 4) -> None:
+    def __init__(self, max_workers: int | None = None) -> None:
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="jsonata")
 
     def parse(self, expr: str) -> ParsedExpression:

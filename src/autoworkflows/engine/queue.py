@@ -20,60 +20,26 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs
-from autoworkflows.infra.workspace_slots import release_running_slots
 from autoworkflows.runs.events import NewEvent, append_events, step_status_event
-from autoworkflows.runs.quotas import STEPS_METRIC, bump_daily
 
 # A claim holds a Step for this many seconds of the database clock unless its heartbeat renews it
 # (engine/heartbeat.py). Recovery is the claim after that.
 LEASE_S = 30
 
-# One claim: the next Workspace in round-robin order (least recently claimed first) that has a
-# Step it may run, and that Step. The shape is spiked in docs/agents/spike-lateral-skip-locked.md:
-# the Workspaces are sorted in a MATERIALIZED CTE and the LATERAL is evaluated lazily in that
-# order, so the LIMIT stops it at the first Workspace with a claimable Step. A plain ORDER BY above
-# the LATERAL would lock one Step in every Workspace.
-#
-# A Workspace is eligible for a new Step while running_steps < max_running_steps. A lapsed
-# `running` Step is always eligible: it already holds a slot, so its recovery takes none, and a
-# capped Workspace could otherwise never recover it. The pick's Step row is locked with SKIP
-# LOCKED, so no two claims return the same Step. The Workspace row is then updated with the cap
-# re-checked, so the check and the increment are one atomic step (waiting, if needed, for the
-# other claim's Workspace update). A due `waiting` Step is claimed as a timer resume: its resume is
-# set here, and the executor is called with it. A Step recovered from a lapsed lease keeps the
-# resume it had.
+# One claim: the oldest due Step, or a running Step whose lease has lapsed (a recovery). The pick's
+# Step row is locked with SKIP LOCKED, so no two claims return the same Step. A due `waiting` Step
+# is claimed as a timer resume: its resume is set here, and the executor is called with it. A Step
+# recovered from a lapsed lease keeps the resume it had.
 _CLAIM_SQL = text(
     """
-    WITH ws AS MATERIALIZED (
-      SELECT id, running_steps, max_running_steps, last_claimed_at
-      FROM workspaces
-      ORDER BY last_claimed_at NULLS FIRST, id
-    ),
-    pick AS MATERIALIZED (
-      SELECT w.id AS workspace_id, p.id AS step_id, p.prev_status
-      FROM ws w
-      CROSS JOIN LATERAL (
-        SELECT s.id, s.status AS prev_status
-        FROM step_runs s
-        WHERE s.workspace_id = w.id
-          AND ((s.status IN ('queued', 'waiting') AND s.available_at <= app_now()
-                AND w.running_steps < w.max_running_steps)
-            OR (s.status = 'running' AND s.lease_expires_at <= app_now()))
-        ORDER BY s.available_at, s.id
-        LIMIT 1
-        FOR UPDATE OF s SKIP LOCKED
-      ) p
+    WITH pick AS MATERIALIZED (
+      SELECT s.id AS step_id, s.status AS prev_status
+      FROM step_runs s
+      WHERE (s.status IN ('queued', 'waiting') AND s.available_at <= app_now())
+         OR (s.status = 'running' AND s.lease_expires_at <= app_now())
+      ORDER BY s.available_at, s.id
       LIMIT 1
-    ),
-    won AS (
-      UPDATE workspaces x
-      SET last_claimed_at = app_now(),
-          running_steps = x.running_steps
-            + CASE WHEN pick.prev_status = 'running' THEN 0 ELSE 1 END
-      FROM pick
-      WHERE x.id = pick.workspace_id
-        AND (pick.prev_status = 'running' OR x.running_steps < x.max_running_steps)
-      RETURNING pick.step_id
+      FOR UPDATE OF s SKIP LOCKED
     )
     UPDATE step_runs s
     SET status = 'running', lease_id = :lease_id, claimed_by = :worker_id,
@@ -82,7 +48,6 @@ _CLAIM_SQL = text(
                       THEN jsonb_build_object('reason', 'timer', 'payload', CAST(NULL AS jsonb))
                       ELSE s.resume END
     FROM pick
-    JOIN won ON won.step_id = pick.step_id
     WHERE s.id = pick.step_id
     RETURNING s.id, s.run_id, s.workspace_id, s.node_key, s.node_type, s.type_version,
               s.lease_id, s.available_at, app_now() AS claimed_at
@@ -257,10 +222,6 @@ async def begin_attempt(
             .returning(step_runs.c.attempt)
         )
     ).scalar_one()
-    if attempt == 1:
-        # A Step counts once against steps_per_day, however many Attempts it takes. The count
-        # is informational here: a Step that is already queued or running is never blocked.
-        await bump_daily(conn, claimed.workspace_id, STEPS_METRIC, 1)
     await conn.execute(
         insert(step_attempts).values(
             id=new_id(),
@@ -351,5 +312,4 @@ async def defer_step(conn: AsyncConnection, claimed: ClaimedStep, wait_s: float)
             )
         ],
     )
-    await release_running_slots(conn, claimed.workspace_id)
     return True

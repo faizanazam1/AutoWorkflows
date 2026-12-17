@@ -16,7 +16,6 @@ from autoworkflows.api.bodies import pin_bodies
 from autoworkflows.api.guest_samples import SAMPLES
 from autoworkflows.api.routes.workflow_versions import content_hash
 from autoworkflows.domain.graph import Graph
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import validate_graph
 from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.expression_references import JsonataReferences
@@ -33,15 +32,12 @@ async def seed_guest_workspace(
     *,
     registry: NodeRegistry,
     expressions: Expressions,
-    quotas: Quotas,
 ) -> None:
     """Add the sample Workflows, published, to a new Guest Workspace.
 
     A sample that fails validation is a bug in guest_samples.py, so it raises and the Guest
     Workspace is not created at all.
     """
-    if len(SAMPLES) > quotas.workflows:
-        raise RuntimeError("the sample Workflows exceed the Workflow quota")
     catalog = RegistryCatalog(registry)
     analyzer = JsonataReferences(expressions)
     ids: dict[str, uuid.UUID] = {}
@@ -57,7 +53,6 @@ async def seed_guest_workspace(
             catalog,
             raw_size_bytes=raw_size,
             analyzer=analyzer,
-            node_quota=quotas.nodes_per_workflow,
         )
         if issues:
             problems = [issue.to_dict() for issue in issues]

@@ -29,7 +29,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.domain.expression_data import build_expression_data
 from autoworkflows.domain.graph import Graph, RetrySpec
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.engine.credentials import EngineCredentials
 from autoworkflows.engine.email import (
     EmailService,
@@ -232,7 +231,7 @@ async def run_claimed_step(
     # so it costs no Attempt and no retry budget. A Step that failed before execute makes no
     # outbound request, so it does not draw on a bucket.
     if isinstance(outcome, _Ready):
-        wait_s = await _take_outbound_token(engine, claimed, outcome, error_workflow.quotas)
+        wait_s = await _take_outbound_token(engine, claimed, outcome)
         if wait_s is not None:
             async with engine.begin() as conn:
                 deferred = await defer_step(conn, claimed, wait_s)
@@ -282,11 +281,7 @@ async def run_claimed_step(
         )
         credentials = EngineCredentials(api_engine, keyring, redactor, claimed.workspace_id)
         side_effects = EngineSideEffects(api_engine, claimed.workspace_id)
-        mail: EmailPort = (
-            UnconfiguredEmail()
-            if email is None
-            else EngineEmail(email, api_engine, claimed.workspace_id)
-        )
+        mail: EmailPort = UnconfiguredEmail() if email is None else EngineEmail(email)
         stop_flushing = asyncio.Event()
         flusher = asyncio.create_task(flush_periodically(engine, logs, stop_flushing))
         try:
@@ -305,7 +300,6 @@ async def run_claimed_step(
                     redactor,
                     side_effects,
                     mail,
-                    quotas=error_workflow.quotas,
                 ),
             )
         finally:
@@ -365,13 +359,13 @@ async def _with_lease(
 
 
 async def _take_outbound_token(
-    engine: AsyncEngine, claimed: ClaimedStep, ready: _Ready, quotas: Quotas
+    engine: AsyncEngine, claimed: ClaimedStep, ready: _Ready
 ) -> float | None:
-    """Take one token from the Step's outbound bucket, if its Node type has one. Returns None
-    when the Step may run now, otherwise the seconds until a token is available. The bucket's
-    capacity is the Workspace's quota for it (`rate_limit_for`)."""
+    """Take one token from the Step's outbound bucket, if its Node type or its config has one.
+    Returns None when the Step may run now, otherwise the seconds until a token is available. The
+    bucket's capacity comes from the Node (`rate_limit_for`)."""
     key = ready.node_cls.rate_limit_key(ready.config)
-    limit = ready.node_cls.rate_limit_for(quotas)
+    limit = ready.node_cls.rate_limit_for(ready.config)
     if key is None or limit is None:
         return None
     capacity, per_seconds = limit
@@ -487,8 +481,6 @@ async def _execute(
     redactor: Redactor,
     side_effects: SideEffectPort,
     mail: EmailPort,
-    *,
-    quotas: Quotas,
 ) -> NodeResult:
     ctx = StepContext(
         run_id=claimed.run_id,
@@ -506,7 +498,6 @@ async def _execute(
         credentials=credentials,
         side_effect=side_effects,
         email=mail,
-        quotas=quotas,
         resume=inputs.resume,
         state=inputs.state,
     )

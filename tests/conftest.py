@@ -15,7 +15,6 @@ from httpx import ASGITransport, AsyncClient
 from testcontainers.community.postgres import PostgresContainer
 
 from autoworkflows.api.app import create_app
-from autoworkflows.domain.quotas import EmailBudget
 from autoworkflows.engine.email import EmailService
 from autoworkflows.infra.clock import FakeClock
 from autoworkflows.infra.crypto import Keyring
@@ -223,8 +222,7 @@ async def engine_harness(
             sender_email="noreply@example.test",
             sender_name="AutoWorkflows",
         ),
-        workspace_per_day=10,
-        budget=EmailBudget(workflow_per_day=250, account_per_day=50),
+        from_address="noreply@example.test",
     )
     harness = EngineHarness(
         db,
@@ -233,7 +231,6 @@ async def engine_harness(
         policy,
         keyring,
         email=email,
-        quotas=settings.quotas(),
         settings=settings,
     )
     try:

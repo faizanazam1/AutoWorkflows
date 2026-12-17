@@ -18,14 +18,12 @@ from typing import Any
 from sqlalchemy import func, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.engine.queue import LEASE_S
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, jobs
-from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.nodes.sdk import HttpClientPort
 
 # A Job gets this many claims: the first run and two recoveries after a lapsed lease.
@@ -99,19 +97,18 @@ class JobContext:
 
     The rest serve the poll Job (ticket 54), which makes an outbound request and starts Runs:
     `api_engine` reads credentials under RLS, `http` is the SSRF-guarded client, `expressions`
-    evaluates the items, and `catalog` and `quotas` are what create_run needs."""
+    evaluates the items, and `catalog` is what create_run needs."""
 
     payload: dict[str, Any]
     engine: AsyncEngine
-    space: SpaceGuard
     batch_size: int
+    retention_days: int
     renew: Callable[[], Awaitable[None]]
     keyring: Keyring
     api_engine: AsyncEngine
     http: HttpClientPort
     expressions: Expressions
     catalog: NodeCatalog
-    quotas: Quotas
 
 
 async def claim_job(conn: AsyncConnection, worker_id: str) -> ClaimedJob | None:

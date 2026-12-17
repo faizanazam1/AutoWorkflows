@@ -99,7 +99,7 @@ async def patch_workspace(
                 await conn.execute(
                     select(*_COLUMNS)
                     .where(workspaces.c.id == ctx.workspace_id)
-                    # NO KEY UPDATE, as every other Workspace lock (engine/fairness.py).
+                    # NO KEY UPDATE, so it does not block foreign-key checks.
                     .with_for_update(key_share=True)
                 )
             ).one_or_none()

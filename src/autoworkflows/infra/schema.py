@@ -50,25 +50,6 @@ workspaces = Table(
         server_default=APP_NOW,
     ),
     Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-    # Fair scheduling (ticket 41, engine-design.md "Fair scheduling"). running_steps counts this
-    # Workspace's `running` Steps (and the pending_slot_release ones). The claim takes a slot and
-    # every exit from running gives one back; the scheduler recounts it every minute. The API role
-    # cannot change these (migration 0033).
-    Column(
-        "running_steps",
-        Integer,
-        CheckConstraint("running_steps >= 0", name="workspaces_running_steps_check"),
-        nullable=False,
-        server_default=text("0"),
-    ),
-    Column(
-        "max_running_steps",
-        Integer,
-        CheckConstraint("max_running_steps >= 1", name="workspaces_max_running_steps_check"),
-        nullable=False,
-        server_default=text("3"),
-    ),
-    Column("last_claimed_at", TIMESTAMP(timezone=True), nullable=True),
     # The Workspace's error workflow (ticket 29). The composite FK keeps it in this Workspace;
     # ON DELETE SET NULL names only the column, so the Workspace id is never nulled.
     Column("error_workflow_id", UUID(as_uuid=True), nullable=True),
@@ -544,9 +525,6 @@ step_runs = Table(
     Column("state", JSONB, nullable=True),
     # The resume the next Attempt receives (ticket 48, migration 0024). Null until a timer wake.
     Column("resume", JSONB, nullable=True),
-    # Set when a Run is ended while this Step was running. Its Workspace slot is released by the
-    # scheduler (engine/fairness.py), which clears the flag in the same step (ticket 41).
-    Column("pending_slot_release", Boolean, nullable=False, server_default=text("false")),
     # A Wait's resume token (ticket 49, migration 0027): the sha256 hex of the token, UNIQUE, the
     # lookup key of POST /hooks/resume/{token}; the time it resumed the Step; and the resume URL,
     # sealed with the keyring while the Step waits (cleared when it leaves waiting).
@@ -570,19 +548,6 @@ step_runs = Table(
     ),
     Index(
         "step_runs_lease_expires_at_idx",
-        "lease_expires_at",
-        postgresql_where=text("status = 'running'"),
-    ),
-    # The fair claim probes one Workspace's due Steps and lapsed leases (engine/queue.py).
-    Index(
-        "step_runs_workspace_available_at_idx",
-        "workspace_id",
-        "available_at",
-        postgresql_where=text("status IN ('queued', 'waiting')"),
-    ),
-    Index(
-        "step_runs_workspace_lease_expires_at_idx",
-        "workspace_id",
         "lease_expires_at",
         postgresql_where=text("status = 'running'"),
     ),
@@ -846,26 +811,6 @@ poll_seen_keys = Table(
 )
 
 
-# Tenant table (migration 0015). One row per Workspace, metric and window; the counter for a
-# daily quota is bumped with an upsert. The daily window starts at UTC midnight.
-usage_counters = Table(
-    "usage_counters",
-    metadata,
-    Column("id", UUID(as_uuid=True), primary_key=True),
-    Column(
-        "workspace_id",
-        UUID(as_uuid=True),
-        ForeignKey("workspaces.id", ondelete="CASCADE"),
-        nullable=False,
-    ),
-    Column("metric", Text, nullable=False),
-    Column("window_start", TIMESTAMP(timezone=True), nullable=False),
-    Column("count", Integer, nullable=False, server_default=text("0")),
-    CheckConstraint("count >= 0", name="usage_counters_count_check"),
-    UniqueConstraint("workspace_id", "metric", "window_start", name="usage_counters_window_key"),
-    UniqueConstraint("workspace_id", "id", name="usage_counters_workspace_id_id_key"),
-)
-
 # Tenant table (migration 0018, ticket 38). One token bucket per Workspace and bucket key (a Node
 # type's rate_limit_key, or webhook:<trigger id>). The refill is computed from updated_at, the
 # time of the last grant, in SQL (infra/rate_limits.py). A denied take writes nothing.
@@ -910,17 +855,6 @@ side_effects = Table(
     CheckConstraint("status IN ('pending', 'done')", name="side_effects_status_check"),
     UniqueConstraint("workspace_id", "key", name="side_effects_workspace_id_key_key"),
     UniqueConstraint("workspace_id", "id", name="side_effects_workspace_id_id_key"),
-)
-
-# Global table (migration 0019): the platform-wide email budget per UTC day. Not a tenant table.
-platform_usage_counters = Table(
-    "platform_usage_counters",
-    metadata,
-    Column("metric", Text, nullable=False),
-    Column("window_start", TIMESTAMP(timezone=True), nullable=False),
-    Column("count", Integer, nullable=False, server_default=text("0")),
-    CheckConstraint("count >= 0", name="platform_usage_counters_count_check"),
-    PrimaryKeyConstraint("metric", "window_start", name="platform_usage_counters_pkey"),
 )
 
 # Global table (migration 0023): system Jobs, the queue that Steps are drained ahead of. Not a
@@ -974,16 +908,6 @@ jobs = Table(
     ),
 )
 
-# Global table (migration 0023): a small key/value row set. The space guard keeps its database
-# size measurement here, so requests do not measure per call (infra/storage.py).
-system_state = Table(
-    "system_state",
-    metadata,
-    Column("key", Text, primary_key=True),
-    Column("value", JSONB, nullable=False),
-    Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=APP_NOW),
-)
-
 # Tenant table. The secret is AES-256-GCM (infra/crypto.py). key_version names the keyring key
 # that encrypted it, and the AAD is workspace_id || id. Plaintext never leaves the server.
 credentials = Table(
@@ -1006,7 +930,7 @@ credentials = Table(
         "kind",
         Text,
         CheckConstraint(
-            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook')",
+            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'smtp')",
             name="credentials_kind_check",
         ),
         nullable=False,

@@ -1,8 +1,6 @@
 services:
   db:
     image: public.ecr.aws/docker/library/postgres:17
-    # The memory budget from the former hosted plan (ADR-0010, docs/local.md).
-    command: ["postgres", "-c", "max_connections=20", "-c", "shared_buffers=64MB", "-c", "work_mem=2MB"]
     environment:
       POSTGRES_USER: aw
       POSTGRES_PASSWORD: aw
@@ -22,6 +20,10 @@ services:
     environment:
       AW_ROLE: all
       DATABASE_URL: postgresql+asyncpg://aw:aw@db:5432/autoworkflows
+      # The mail catcher below: the Email Node's fallback SMTP server, so mail sent from a Workflow
+      # with no Credential is caught and shown at http://127.0.0.1:8025 instead of leaving the machine.
+      SMTP_HOST: mailcatcher
+      SMTP_PORT: "1025"
       AW_API_DB_PASSWORD: aw_api_dev
       AW_ENGINE_DB_PASSWORD: aw_engine_dev
       # Development keyring only (public, in this repository). Local data only.
@@ -39,6 +41,16 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      mailcatcher:
+        condition: service_started
+
+  # Local mail catcher: accepts any mail over SMTP (service name `mailcatcher`, port 1025, no
+  # authentication) and shows it in a web page on this machine only. Pick it in an Email Node
+  # with an `smtp` Credential of host `mailcatcher`, port 1025, security none.
+  mailcatcher:
+    image: axllent/mailpit:v1.20
+    ports:
+      - "127.0.0.1:8025:8025"
 
   # Opt-in local observability stack (ticket 56): `docker compose --profile observability up`,
   # with OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 set in the environment for the app.

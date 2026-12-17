@@ -10,16 +10,10 @@ from `Idempotency-Key`, else (only with dedupe_on_body) from the sha256 of the b
 a Run of the same Workflow with that key is found first. The same body hash gives the existing
 Run (200). A different hash gives 409. runs.idempotency_body_hash holds the hash of every webhook
 Run, so the two cases can be told apart.
-
-Rate limiting (ticket 38). Each Trigger has a token bucket of 60 deliveries, refilled at one a
-second (60 a minute). It is checked right after the Trigger is found and before the body is read,
-so an over-limit delivery costs no body read, no HMAC and no Run. A refusal is 429 with
-`Retry-After` in whole seconds. A delivery that is refused takes no token.
 """
 
 import hashlib
 import json
-import math
 import secrets
 import uuid
 from collections.abc import AsyncIterator, Mapping
@@ -33,15 +27,11 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.crypto import DecryptionError, Keyring, credential_aad
-from autoworkflows.infra.rate_limits import take_token
 from autoworkflows.infra.schema import credentials, runs, triggers, workflows
-from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
-from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, StorageFull, create_run
-from autoworkflows.runs.quotas import QuotaExceeded
+from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
 from autoworkflows.triggers.signature import HmacConfig, SignatureRefused, verify_signature
 
 WEBHOOK_BODY_LIMIT = 1024 * 1024
@@ -76,7 +66,7 @@ class WebhookError(Exception):
     """An intake refusal. The API layer maps it to a problem response with the same code.
 
     `detail`, `headers` and `extra` carry the members of a problem response that need them
-    (a quota refusal's `quota`, `limit`, `resets_at` and `Retry-After`).
+    (for a refusal that needs a `Retry-After` header or extra problem members).
     """
 
     def __init__(
@@ -349,28 +339,11 @@ async def _verify_signature(
         raise WebhookError(401, exc.code, SIGNATURE_TITLES[exc.code]) from None
 
 
-async def _take_delivery_token(
-    engine: AsyncEngine, target: WebhookTarget, per_minute: int
-) -> float | None:
-    """Take one delivery token from the Trigger's bucket, which holds `per_minute` tokens (the
-    `webhook_per_min` quota). None when taken, otherwise the seconds until the next one is due."""
-    async with tenant_transaction(engine, target.workspace_id) as conn:
-        return await take_token(
-            conn,
-            target.workspace_id,
-            f"webhook:{target.trigger_id}",
-            capacity=per_minute,
-            per_seconds=60.0,
-        )
-
-
 async def accept_webhook(
     engine: AsyncEngine,
     catalog: NodeCatalog,
-    quotas: Quotas,
     *,
     keyring: Keyring,
-    space: SpaceGuard,
     token: str,
     method: str,
     headers: Mapping[str, str],
@@ -384,17 +357,6 @@ async def accept_webhook(
 
     async with tenant_transaction(engine, target.workspace_id) as conn:
         await _check_workflow_available(conn, target.workflow_id, lock=False)
-
-    wait_s = await _take_delivery_token(engine, target, quotas.webhook_per_min)
-    if wait_s is not None:
-        retry_after = max(1, math.ceil(wait_s))
-        raise WebhookError(
-            429,
-            "rate_limited",
-            "This webhook is receiving too many requests",
-            detail=f"At most {quotas.webhook_per_min} deliveries a minute are accepted.",
-            headers={"Retry-After": str(retry_after)},
-        )
 
     raw = await read_body(stream, headers.get("content-length"))
     # Verified on the raw bytes, before parsing, and before any key or Run is recorded.
@@ -426,8 +388,6 @@ async def accept_webhook(
                     trigger_kind="webhook",
                     trigger_payload=payload,
                     catalog=catalog,
-                    quotas=quotas,
-                    space=space,
                     idempotency_key=key,
                 )
                 await conn.execute(
@@ -438,19 +398,6 @@ async def accept_webhook(
         except ConcurrencyLimitReached as exc:
             raise WebhookError(
                 429, "concurrency_limit", "Concurrency limit reached", detail=exc.message
-            ) from exc
-        except StorageFull as exc:
-            raise WebhookError(
-                503, "storage_full", "The database is full", detail=exc.message
-            ) from exc
-        except QuotaExceeded as exc:
-            raise WebhookError(
-                429,
-                "quota_exceeded",
-                exc.title(),
-                detail=exc.detail(),
-                headers=exc.headers() or None,
-                extra=exc.body(),
             ) from exc
         except IntegrityError:
             # Only the idempotency key can collide with a fresh id, so a violation is a repeat.

@@ -10,8 +10,8 @@ due Trigger is handled in one transaction:
      a row that was just advanced no longer matches the WHERE, so two loops cannot both fire it.
   2. The latest fire F at or before now is found. If it is within MISFIRE_GRACE (1 h) of now, ONE
      Run is created for F, keyed `cron:{trigger_id}:{F}`. Fires missed before F collapse into it.
-     An older F is skipped and logged. The Run is in a savepoint, so a refusal (concurrency cap,
-     quota, full database) rolls back only the Run, and the trigger still advances.
+     An older F is skipped and logged. The Run is in a savepoint, so a refusal (the Workflow's
+     concurrency cap) rolls back only the Run, and the trigger still advances.
   3. `next_fire_at` is advanced to the first fire after now, in the same transaction.
 
 A disabled, archived or unpublished Workflow does not fire, but the trigger still advances.
@@ -37,12 +37,9 @@ from autoworkflows.domain.cron import (
     check_schedule,
     next_fire,
 )
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.schema import APP_NOW, triggers, workflows
-from autoworkflows.infra.storage import SpaceGuard
-from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, StorageFull, create_run
-from autoworkflows.runs.quotas import QuotaExceeded
+from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
 
 logger = logging.getLogger("autoworkflows.triggers.cron")
 
@@ -88,14 +85,12 @@ class CronContext:
     """What a Run needs to be created, as the worker passes it (the same as the error Workflow)."""
 
     catalog: NodeCatalog
-    quotas: Quotas
-    space: SpaceGuard
 
 
 def parse_cron_config(
     raw: Mapping[str, Any], *, min_interval_s: int
 ) -> tuple[CronConfig, ZoneInfo]:
-    """Validate a cron config against the `min_schedule_interval_s` quota. Returns the normalised
+    """Validate a cron config against `min_interval_s`. Returns the normalised
     config and its zone.
 
     Raises CronConfigError."""
@@ -162,8 +157,7 @@ async def _handle_next_due(engine: AsyncEngine, ctx: CronContext) -> bool:
     return True
 
 
-# The interval quota is enforced when a Trigger is saved. A stored config is re-parsed with no
-# minimum, so raising the quota later does not disable Triggers that were valid when saved.
+# A stored config is re-parsed with no minimum interval (cron fires at most once a minute anyway).
 STORED_CONFIG_MIN_INTERVAL_S = 0
 
 
@@ -232,11 +226,9 @@ async def _start_run(
                 trigger_kind="cron",
                 trigger_payload=payload,
                 catalog=ctx.catalog,
-                quotas=ctx.quotas,
-                space=ctx.space,
                 idempotency_key=key,
             )
-    except (RunCreationError, ConcurrencyLimitReached, StorageFull, QuotaExceeded) as exc:
+    except (RunCreationError, ConcurrencyLimitReached) as exc:
         logger.warning("cron trigger %s started no run for fire %s: %s", row["id"], fire_at, exc)
     except IntegrityError:
         # The key (trigger, fire time) is already a Run: this fire happened.

@@ -6,11 +6,13 @@ every workflow is published and run through the API. The engine is driven with r
 """
 
 import asyncio
+import contextlib
 import json
 import socket
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 import httpx
@@ -30,6 +32,7 @@ from tests.harness.workflows import edge, graph, node, publish_workflow
 
 WORKSPACE_HEADER = "X-Test-Workspace"
 READ_TIMEOUT_S = 10.0
+OLD_STREAM_LIMIT_S = 240  # the server timer this behaviour replaced
 EXPECTED_EVENTS = 11  # run running, then queued/running/succeeded for a, b, c, then run succeeded
 
 
@@ -248,67 +251,45 @@ async def test_idle_stream_sends_pings(
     assert ping.get("comment") == "ping"
 
 
-async def test_stream_closes_itself_after_max_stream_s(
+async def test_a_stream_stays_open_past_the_old_time_limit(
     db: TestDatabase,
     workspace_factory: WorkspaceFactory,
     node_registry: NodeRegistry,
     tmp_path: Any,
 ) -> None:
+    """No server timer ends a stream: the old four-minute limit passes and pings keep coming."""
     ws = await workspace_factory.create()
-    app = make_app(db, node_registry, tmp_path, sse_max_stream_s=0.3)
+    app = make_app(db, node_registry, tmp_path, sse_ping_s=0.05)
     async with serving(app) as base, client_for(base, ws.id) as client:
         run_id = await _queued_run(client)
         async with client.stream("GET", f"/api/v1/runs/{run_id}/stream") as response:
-            frames = await read_until_end(response.aiter_lines())
+            lines = response.aiter_lines()
+            assert _id_sequence([await frame_within(lines), await frame_within(lines)]) == [1, 2]
+            db.advance_time(timedelta(seconds=OLD_STREAM_LIMIT_S + 60))
+            for _ in range(3):
+                frame = await frame_within(lines)
+                assert frame is not None
+                assert frame.get("comment") == "ping"
 
-    # The Run is not finished, so the stream closes without an `end` event.
-    assert _id_sequence(frames) == [1, 2]
-    assert all(f.get("event") != "end" for f in frames)
 
-
-async def test_a_workspace_has_five_stream_allowances(
+async def test_a_workspace_may_hold_many_streams_open(
     db: TestDatabase,
     workspace_factory: WorkspaceFactory,
     node_registry: NodeRegistry,
     tmp_path: Any,
 ) -> None:
     ws = await workspace_factory.create()
-    other = await workspace_factory.create()
-    app = make_app(db, node_registry, tmp_path)
-    async with (
-        serving(app) as base,
-        client_for(base, ws.id) as client,
-        client_for(base, other.id) as other_client,
-    ):
+    app = make_app(db, node_registry, tmp_path, sse_ping_s=0.05)
+    async with serving(app) as base, client_for(base, ws.id) as client:
         run_id = await _queued_run(client)
-        other_run = await _queued_run(other_client)
-        # Five open streams of this Workspace are represented by their allowances. Holding five
-        # real connections open in one process is not reliable here (see the report), so the
-        # allowances are taken directly and the HTTP answer is checked against them.
-        hub = app.state.run_stream_hub
-        slots = [hub.reserve(ws.id, 5) for _ in range(5)]
-        assert all(slot is not None for slot in slots)
-
-        refused = await client.get(f"/api/v1/runs/{run_id}/stream")
-        assert refused.status_code == 429
-        assert refused.json()["code"] == "too_many_streams"
-        assert refused.headers["content-type"].startswith("application/problem+json")
-
-        # Another Workspace has its own allowance.
-        async with other_client.stream("GET", f"/api/v1/runs/{other_run}/stream") as other_response:
-            assert other_response.status_code == 200
-
-        for slot in slots:
-            assert slot is not None
-            slot.release()
-        # With the allowances back, a stream is served again.
-        async with client.stream("GET", f"/api/v1/runs/{run_id}/stream") as response:
-            assert response.status_code == 200
-            lines = response.aiter_lines()
-            assert _id_sequence([await frame_within(lines), await frame_within(lines)]) == [
-                1,
-                2,
+        async with contextlib.AsyncExitStack() as stack:
+            responses = [
+                await stack.enter_async_context(
+                    client.stream("GET", f"/api/v1/runs/{run_id}/stream")
+                )
+                for _ in range(3)
             ]
+            assert [r.status_code for r in responses] == [200, 200, 200]
 
 
 async def test_another_workspaces_run_is_not_found(

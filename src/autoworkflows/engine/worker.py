@@ -17,7 +17,6 @@ from opentelemetry.sdk.trace import TracerProvider
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.engine import cancel_run, loop_refill, poll_trigger, reencrypt, scheduler
 from autoworkflows.engine.email import EmailService
 from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S
@@ -37,10 +36,9 @@ from autoworkflows.engine.runtime import run_claimed_step
 from autoworkflows.infra import metrics
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
-from autoworkflows.infra.http import STRICT_POLICY, GuardedHttpClient, SsrfPolicy
+from autoworkflows.infra.http import GuardedHttpClient, SsrfPolicy, policy_for
 from autoworkflows.infra.logging_setup import step_context
 from autoworkflows.infra.settings import Settings
-from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.infra.tracing import RunTracing
 from autoworkflows.nodes.registry import NodeRegistry, RegistryCatalog
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext
@@ -98,29 +96,33 @@ class Worker:
         expressions: Expressions,
         keyring: Keyring,
         worker_id: str,
-        concurrency: int = 4,
+        concurrency: int | None = None,
         *,
-        http_policy: SsrfPolicy = STRICT_POLICY,
+        http_policy: SsrfPolicy | None = None,
         tracer_provider: TracerProvider | None = None,
         email: EmailService | None = None,
         heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
-        quotas: Quotas,
         public_base_url: str,
         settings: Settings | None = None,
     ) -> None:
         """`tracer_provider` (built by infra.tracing.new_tracer_provider) turns on Run spans. None
         (the default) emits none. `email` is the Workflow email service (None: Email Nodes fail).
-        `quotas` and `public_base_url` are for the Error workflow Run a failed Root Run starts
-        (ticket 29)."""
-        if concurrency < 1:
-            raise ValueError("concurrency must be at least 1")
-        # The space guard and the prune batch size are read from these settings at each use.
+        `public_base_url` is for the Error workflow Run a failed Root Run starts (ticket 29).
+        `concurrency` (default: the `worker_concurrency` setting, 16) is how many Steps run at
+        once. `http_policy` (default: the one `http_strict_network` selects) is the outbound HTTP
+        guard."""
+        # The retention, the prune batch size and the defaults above come from these settings.
         self._settings = (
             settings
             if settings is not None
             else Settings(_env_file=None, database_url=_UNUSED_DATABASE_URL)  # type: ignore[call-arg]
         )
-        self._space = SpaceGuard(self._settings)
+        if concurrency is None:
+            concurrency = self._settings.worker_concurrency
+        if concurrency < 1:
+            raise ValueError("concurrency must be at least 1")
+        if http_policy is None:
+            http_policy = policy_for(self._settings.http_strict_network)
         self._engine = engine_engine
         self._api_engine = api_engine
         self._keyring = keyring
@@ -128,8 +130,8 @@ class Worker:
         self._expressions = expressions
         self._worker_id = worker_id
         self._concurrency = concurrency
-        # One SSRF-guarded client per worker. Production always passes STRICT_POLICY (the
-        # default); only test fixtures pass another policy.
+        # One guarded client per worker. The policy is permissive unless HTTP_STRICT_NETWORK is
+        # set; test fixtures pass their own.
         self._http = OutboundHttp(GuardedHttpClient(http_policy))
         self._tracing = RunTracing(tracer_provider) if tracer_provider is not None else None
         self._email = email
@@ -137,9 +139,7 @@ class Worker:
         self._public_base_url = public_base_url
         self._error_workflow = ErrorWorkflowContext(
             catalog=RegistryCatalog(registry),
-            quotas=quotas,
             public_base_url=public_base_url,
-            space=self._space,
         )
         # Set once run_forever is LISTENing, so a caller can avoid a missed NOTIFY.
         self.listening = asyncio.Event()
@@ -314,15 +314,14 @@ class Worker:
                     JobContext(
                         payload=job.payload,
                         engine=self._engine,
-                        space=self._space,
                         batch_size=self._settings.prune_batch_size,
+                        retention_days=self._settings.retention_days,
                         renew=lambda: self._renew_job(job),
                         keyring=self._keyring,
                         api_engine=self._api_engine,
                         http=self._http,
                         expressions=self._expressions,
                         catalog=self._error_workflow.catalog,
-                        quotas=self._error_workflow.quotas,
                     )
                 )
         except LostLease:

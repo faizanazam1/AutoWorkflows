@@ -6,7 +6,6 @@ code the production worker runs. A test drives it and then reads the results thr
 
 from opentelemetry.sdk.trace import TracerProvider
 
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.engine.email import EmailService
 from autoworkflows.engine.heartbeat import HEARTBEAT_INTERVAL_S
 from autoworkflows.engine.worker import Worker
@@ -18,19 +17,18 @@ from autoworkflows.nodes.registry import NodeRegistry
 from tests.harness.database import TestDatabase
 
 MAX_STEPS = 10_000
-# The settings defaults. Only the Error workflow Run reads them (its quota check).
+# The settings defaults. The workers read the retention and the prune batch size from them.
 DEFAULT_SETTINGS = Settings(
     _env_file=None,  # type: ignore[call-arg]
     database_url="postgresql+asyncpg://unused/unused",
 )
-DEFAULT_QUOTAS = DEFAULT_SETTINGS.quotas()
 PUBLIC_BASE_URL = "http://localhost:8000"
 
 
 class EngineHarness:
     """`http_policy` is the test SSRF policy (tests.harness.http_server.scripted_policy). It is
     the only way a test's workers reach the scripted server. `tracer_provider` (optional) is
-    passed to every worker; None emits no spans. `quotas` defaults to the settings defaults."""
+    passed to every worker; None emits no spans."""
 
     def __init__(
         self,
@@ -41,11 +39,10 @@ class EngineHarness:
         keyring: Keyring,
         tracer_provider: TracerProvider | None = None,
         email: EmailService | None = None,
-        quotas: Quotas = DEFAULT_QUOTAS,
         settings: Settings | None = None,
     ) -> None:
         self._db = db
-        # Read at each use (the space guard, the prune batch size), so a test may change them.
+        # Read at each use (the retention, the prune batch size), so a test may change them.
         self._settings = settings if settings is not None else DEFAULT_SETTINGS
         self._registry = registry
         self._expressions = expressions
@@ -53,7 +50,6 @@ class EngineHarness:
         self._keyring = keyring
         self._tracer_provider = tracer_provider
         self._email = email
-        self._quotas = quotas
         self._workers: list[Worker] = []
         self._worker = self.new_worker("harness")
 
@@ -68,13 +64,11 @@ class EngineHarness:
         heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
         keyring: Keyring | None = None,
         settings: Settings | None = None,
-        quotas: Quotas | None = None,
     ) -> Worker:
         """A separate worker on the same engine and registry, for concurrency tests. A test can
         shorten the heartbeat interval (ticket 24); production's is 10 s. `keyring` restarts the
         worker with another keyring (ticket 33); the default is the harness's own. `settings`
-        (ticket 25) overrides the harness's, e.g. a short shutdown_grace_s. `quotas` overrides the
-        harness's quotas, which the scheduler loop and the executors enforce."""
+        (ticket 25) overrides the harness's, e.g. a short shutdown_grace_s."""
         worker = Worker(
             self._db.engine_engine,
             self._db.api_engine,
@@ -85,7 +79,6 @@ class EngineHarness:
             http_policy=self._http_policy,
             tracer_provider=self._tracer_provider,
             email=self._email,
-            quotas=quotas if quotas is not None else self._quotas,
             public_base_url=PUBLIC_BASE_URL,
             heartbeat_interval_s=heartbeat_interval_s,
             settings=settings if settings is not None else self._settings,

@@ -24,20 +24,16 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, jobs, runs, step_runs, workflow_versions
-from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.runs.creation import (
     ChildLink,
     ConcurrencyLimitReached,
     RunCreationError,
-    StorageFull,
     create_run,
 )
 from autoworkflows.runs.events import append_events, step_status_event
-from autoworkflows.runs.quotas import QuotaExceeded
 
 # Run statuses that are still in progress: a sibling in one of these keeps the parent waiting.
 _OPEN_RUN_STATUSES = ("queued", "running")
@@ -130,13 +126,11 @@ async def spawn_child_runs(
     node_key: str,
     children: Sequence[dict[str, Any]],
     catalog: NodeCatalog,
-    quotas: Quotas,
-    space: SpaceGuard,
 ) -> list[uuid.UUID]:
     """Create one Child Run per entry of `children` (`{item, index, input}`) on the Body Workflow
     version the parent pinned for `node_key`. Returns the Child Run ids, in order.
 
-    Raises the refusals of Run creation (RunCreationError, QuotaExceeded, StorageFull): the caller
+    Raises the refusals of Run creation (RunCreationError): the caller
     rolls its savepoint back, and the parent Step fails. The parent's deadline caps each child."""
     parent = (
         await conn.execute(
@@ -180,8 +174,6 @@ async def spawn_child_runs(
                 "input": child.get("input"),
             },
             catalog=catalog,
-            quotas=quotas,
-            space=space,
             version_id=uuid.UUID(pinned),
             child=ChildLink(
                 parent_run_id=parent_run_id,
@@ -260,8 +252,6 @@ async def refill_loop_step(
     parent_run_id: uuid.UUID,
     parent_step_id: uuid.UUID,
     catalog: NodeCatalog,
-    quotas: Quotas,
-    space: SpaceGuard,
 ) -> int:
     """Start the next children of a Loop Step (ticket 52). Returns how many it started.
 
@@ -304,11 +294,9 @@ async def refill_loop_step(
                 node_key=step.node_key,
                 children=children,
                 catalog=catalog,
-                quotas=quotas,
-                space=space,
             )
-    except (RunCreationError, QuotaExceeded, StorageFull, ConcurrencyLimitReached) as exc:
-        message = exc.title() if isinstance(exc, QuotaExceeded) else exc.message
+    except (RunCreationError, ConcurrencyLimitReached) as exc:
+        message = exc.message
         await _refuse_loop(
             conn,
             run_id=parent_run_id,

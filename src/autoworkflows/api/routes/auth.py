@@ -22,7 +22,7 @@ from autoworkflows.api.context import (
     set_session_cookie,
 )
 from autoworkflows.api.guest import seed_guest_workspace
-from autoworkflows.api.problems import ProblemError, quota_problem
+from autoworkflows.api.problems import ProblemError
 from autoworkflows.infra.auth import hash_password, hash_token, new_raw_token, verify_password
 from autoworkflows.infra.email import EmailMessage, EmailSender
 from autoworkflows.infra.ids import new_id
@@ -35,7 +35,6 @@ from autoworkflows.infra.schema import (
     workspaces,
 )
 from autoworkflows.infra.tenancy import global_transaction, tenant_transaction
-from autoworkflows.runs.quotas import QuotaExceeded, reserve_account_email
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -186,17 +185,6 @@ def _reset_message(base_url: str, to: str, raw_token: str) -> EmailMessage:
 
 
 async def _send(request: Request, message: EmailMessage) -> None:
-    if message.category == "account":
-        # Account email has its own share of the platform's daily budget (spec "Email"). Past it,
-        # the request is refused (429) and nothing is sent. The refusal rolls the count back.
-        settings = request.app.state.settings
-        async with global_transaction(request.app.state.engine) as conn:
-            try:
-                await reserve_account_email(
-                    conn, platform_per_day=settings.aw_platform_emails_account_per_day
-                )
-            except QuotaExceeded as exc:
-                raise quota_problem(exc) from exc
     sender: EmailSender = request.app.state.email_sender
     await sender.send(message)
 
@@ -299,13 +287,6 @@ async def create_guest(request: Request, response: Response) -> AccountOut:
     engine = request.app.state.engine
     ws_id, user_id = new_id(), new_id()
     async with tenant_transaction(engine, ws_id) as conn:
-        # No new Guest Workspace above 70 % of the storage budget (spec "Data limits and storage").
-        if (await request.app.state.space.state(conn)).level != "ok":
-            raise ProblemError(
-                503,
-                "storage_pressure",
-                "Guest Workspaces are paused while storage is nearly full",
-            )
         await conn.execute(
             users.insert().values(id=user_id, email=None, password_hash=None, is_guest=True)
         )
@@ -323,7 +304,6 @@ async def create_guest(request: Request, response: Response) -> AccountOut:
             user_id,
             registry=request.app.state.node_registry,
             expressions=request.app.state.expressions,
-            quotas=request.app.state.settings.quotas(),
         )
         session_raw = await issue_session(conn, user_id, ws_id)
     set_session_cookie(response, session_raw)

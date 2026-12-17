@@ -136,14 +136,13 @@ async def test_invalid_expression_is_refused(
     assert body["errors"][0]["path"] == "config/expression"
 
 
-async def test_an_interval_under_five_minutes_is_refused(
+async def test_a_schedule_firing_every_minute_is_accepted(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     editor = await _editor(workspace_factory, as_workspace)
     workflow_id = await publish_workflow(editor, _echo_graph())
-    response = await _create_cron(editor, workflow_id, {"expression": "*/4 * * * *"})
-    assert response.status_code == 422, response.text
-    assert response.json()["errors"][0]["code"] == "cron_interval_too_short"
+    response = await _create_cron(editor, workflow_id, {"expression": "* * * * *"})
+    assert response.status_code == 201, response.text
 
 
 async def test_an_unknown_timezone_is_refused(
@@ -193,7 +192,7 @@ async def test_a_refused_edit_changes_nothing(
     before = _instant(trigger["next_fire_at"])
 
     response = await editor.patch(
-        f"{TRIGGERS}/{trigger['id']}", json={"config": {"expression": "*/2 * * * *"}}
+        f"{TRIGGERS}/{trigger['id']}", json={"config": {"expression": "61 * * * *"}}
     )
     assert response.status_code == 422, response.text
     assert _instant((await _trigger(editor, workflow_id))["next_fire_at"]) == before

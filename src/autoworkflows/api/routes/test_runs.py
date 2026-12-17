@@ -8,7 +8,7 @@ their own numbering and never show in version history, and they can never become
 The Workflow row is locked FOR UPDATE before anything is read or written, so two test requests
 for the same Draft cannot both insert a Version. The partial unique index is the backstop.
 
-A Test Run is an ordinary Run: Admission, the daily quotas and the concurrency cap all apply, and
+A Test Run is an ordinary Run: Admission and the concurrency cap apply, and
 it does not need the Workflow to be enabled. An archived Workflow refuses it with 409.
 """
 
@@ -23,12 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.api.bodies import pin_bodies
 from autoworkflows.api.context import EditorContextDep
 from autoworkflows.api.deps import EngineDep
-from autoworkflows.api.problems import quota_problem
 from autoworkflows.api.routes.runs import (
     _RUN_COLUMNS,
     _concurrency_problem,
     _creation_problem,
-    _storage_problem,
 )
 from autoworkflows.api.routes.workflow_versions import _lock_workflow, content_hash
 from autoworkflows.api.routes.workflows import _validate_draft
@@ -40,10 +38,8 @@ from autoworkflows.nodes.registry import RegistryCatalog
 from autoworkflows.runs import (
     ConcurrencyLimitReached,
     RunCreationError,
-    StorageFull,
     create_run,
 )
-from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["test runs"])
 
@@ -109,7 +105,6 @@ async def start_test_run(
     engine: EngineDep,
 ) -> dict[str, Any]:
     catalog = RegistryCatalog(request.app.state.node_registry)
-    quotas = request.app.state.settings.quotas()
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         wf = await _lock_workflow(conn, workflow_id)
         _validate_draft(request, wf["draft"])
@@ -138,16 +133,10 @@ async def start_test_run(
                 trigger_kind="test",
                 trigger_payload=body.payload,
                 catalog=catalog,
-                quotas=quotas,
-                space=request.app.state.space,
                 version_id=version_id,
             )
         except RunCreationError as exc:
             raise _creation_problem(exc) from exc
-        except StorageFull as exc:
-            raise _storage_problem(exc) from exc
-        except QuotaExceeded as exc:
-            raise quota_problem(exc) from exc
         except ConcurrencyLimitReached as exc:
             raise _concurrency_problem(exc) from exc
         row = (
