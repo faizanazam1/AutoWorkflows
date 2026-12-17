@@ -545,7 +545,12 @@ describe("leaving playback", () => {
     await startTest();
     await waitFor(() => expect(tile("a").dataset.status).toBe("running"));
 
-    await userEvent.click(screen.getByRole("button", { name: "Add node" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Add a step after a" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("option", { name: /^Transform/ }),
+    );
 
     expect(
       await screen.findByText(/Editing cleared the Run view/),
