@@ -39,7 +39,7 @@ function SourceNote({ playback }: { playback: Playback }) {
     <>
       <Badge variant="outline">
         {source.kind === "draft"
-          ? "Test run on the Draft"
+          ? "Test run of your latest edits"
           : "Version unavailable, shown on the Draft"}
       </Badge>
       {missing.length > 0 && (

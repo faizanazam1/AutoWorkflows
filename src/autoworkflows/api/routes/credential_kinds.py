@@ -38,8 +38,11 @@ class CredentialKind(BaseModel):
     fields: list[CredentialKindField]
 
 
+_ACRONYMS = {"smtp": "SMTP", "http": "HTTP", "api": "API"}
+
+
 def _words(name: str) -> str:
-    text = name.replace("_", " ").strip()
+    text = " ".join(_ACRONYMS.get(word, word) for word in name.replace("_", " ").split())
     return text[:1].upper() + text[1:]
 
 

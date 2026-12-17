@@ -60,7 +60,7 @@ jobs:
 
   smoke:
     # The composed app (docker compose: Postgres and the API serving the built SPA), and the
-    # Playwright smoke test against it. Independent of the jobs above.
+    # Playwright flows against it. Independent of the jobs above.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
