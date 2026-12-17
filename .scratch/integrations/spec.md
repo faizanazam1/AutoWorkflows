@@ -34,10 +34,10 @@ Add a few dedicated Node types and Credential kinds that reuse the shared pieces
 | 04 | AI Node (Claude, OpenAI, Gemini, OpenAI-compatible) | ready-for-agent |
 | 05 | Resend as an Email Node transport | ready-for-agent |
 | 06 | Example: GitHub releases to Discord with a polling Trigger | ready-for-agent |
-| 07 | Google Sheets Node with a service-account Credential | needs-triage |
-| 08 | IMAP polling Trigger (Gmail with an app password) | needs-triage |
+| 07 | Google service-account Credential and a Google Sheets Node | ready-for-agent |
+| 08 | IMAP source for the polling Trigger (Gmail with an app password) | ready-for-agent |
 
-01 to 05 are independent of each other. 06 uses only what exists today. 07 and 08 need a decision before they are built (see each ticket).
+01 to 04 and 06 to 08 are independent of each other; 05 waits on 01. 07 and 08 record their design decisions at the top of the ticket.
 
 ## Out of scope
 
