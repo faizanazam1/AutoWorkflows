@@ -2,7 +2,10 @@ import {
   CheckCircle2,
   Clock,
   Info,
+  Monitor,
+  Moon,
   Palette,
+  Sun,
   TriangleAlert,
 } from "lucide-react";
 import { toApiError } from "../api/client";
@@ -13,7 +16,6 @@ import {
 } from "../api/queries/settings";
 import { useWorkflowsQuery } from "../api/queries/workflows";
 import { ErrorNote, LoadingNote, Page, PageHeader } from "../components/page";
-import { ThemeToggle } from "../components/ThemeToggle";
 import { Badge } from "../components/ui/badge";
 import {
   Card,
@@ -25,10 +27,12 @@ import {
 import { Label } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/native-select";
 import { toast } from "../components/ui/toast";
+import { cn } from "../lib/cn";
+import { type ThemeChoice, useTheme } from "../theme";
 
 export function SettingsPage() {
   return (
-    <Page className="max-w-3xl">
+    <Page className="mx-0 max-w-3xl">
       <PageHeader
         title="Settings"
         description="The few settings that apply to every workflow."
@@ -90,30 +94,41 @@ function ErrorWorkflowCard() {
         )}
         {save.isError && <ErrorNote>{toApiError(save.error).title}</ErrorNote>}
         <Label htmlFor="error-workflow">Workflow</Label>
-        <NativeSelect
-          id="error-workflow"
-          className="max-w-sm"
-          value={current}
-          disabled={workspace.isPending || save.isPending}
-          onChange={(event) =>
-            save.mutate(event.target.value === "" ? null : event.target.value, {
-              onSuccess: () => toast.success("Error workflow saved."),
-            })
-          }
-        >
-          <option value="">None</option>
-          {options.map((workflow) => (
-            <option key={workflow.id} value={workflow.id}>
-              {workflow.name}
-            </option>
-          ))}
-        </NativeSelect>
+        <div className="max-w-sm">
+          <NativeSelect
+            id="error-workflow"
+            value={current}
+            disabled={workspace.isPending || save.isPending}
+            onChange={(event) =>
+              save.mutate(
+                event.target.value === "" ? null : event.target.value,
+                {
+                  onSuccess: () => toast.success("Error workflow saved."),
+                },
+              )
+            }
+          >
+            <option value="">None</option>
+            {options.map((workflow) => (
+              <option key={workflow.id} value={workflow.id}>
+                {workflow.name}
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
       </CardContent>
     </Card>
   );
 }
 
+const THEMES: { value: ThemeChoice; label: string; icon: typeof Sun }[] = [
+  { value: "light", label: "Light", icon: Sun },
+  { value: "system", label: "System", icon: Monitor },
+  { value: "dark", label: "Dark", icon: Moon },
+];
+
 function ThemeCard() {
+  const { choice, setChoice } = useTheme();
   return (
     <Card>
       <SectionTitle
@@ -122,9 +137,26 @@ function ThemeCard() {
         description="Dark, light, or follow your operating system. Kept in this browser."
       />
       <CardContent>
-        <div className="w-fit">
-          <ThemeToggle />
-        </div>
+        <fieldset
+          aria-label="Theme"
+          className="inline-flex rounded-lg border border-border bg-background p-0.5"
+        >
+          {THEMES.map(({ value, label, icon: Icon }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={choice === value}
+              onClick={() => setChoice(value)}
+              className={cn(
+                "flex h-8 items-center gap-2 rounded-md px-3.5 text-sm text-muted-foreground transition-colors hover:text-foreground",
+                choice === value && "bg-accent text-foreground shadow-sm",
+              )}
+            >
+              <Icon className="size-3.5" />
+              {label}
+            </button>
+          ))}
+        </fieldset>
       </CardContent>
     </Card>
   );

@@ -3,7 +3,7 @@
  * autocomplete and a live preview, a credential picker, and an Expression field). Each is picked
  * by the field's `x-aw-widget` marker through the uiSchema, never by a Node type's name.
  */
-import type { WidgetProps } from "@rjsf/utils";
+import type { FieldProps, WidgetProps } from "@rjsf/utils";
 import { useEffect, useState } from "react";
 import { CredentialSelect } from "../../credentials/CredentialSelect";
 import {
@@ -191,5 +191,59 @@ export function CredentialWidget(props: WidgetProps) {
       onBlur={() => props.onBlur(props.id, props.value)}
       onFocus={() => props.onFocus(props.id, props.value)}
     />
+  );
+}
+
+/** A free-form value (a schema with no type, such as a request body) edited as JSON text. */
+export function JsonField(props: FieldProps) {
+  const { idSchema, formData, onChange, schema, name, disabled, readonly } =
+    props;
+  const stored =
+    formData === undefined ? "" : JSON.stringify(formData, null, 2);
+  const [text, setText] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const shown = text ?? stored;
+
+  function edit(next: string) {
+    setText(next);
+    if (next.trim() === "") {
+      setProblem(null);
+      onChange(undefined);
+      return;
+    }
+    try {
+      onChange(JSON.parse(next));
+      setProblem(null);
+    } catch {
+      setProblem("Not valid JSON yet. The last valid value is kept.");
+    }
+  }
+
+  return (
+    <div className="grid content-start gap-1.5">
+      <label
+        htmlFor={idSchema.$id}
+        className="text-xs font-medium text-muted-foreground"
+      >
+        {typeof schema.title === "string" ? schema.title : name}
+      </label>
+      <textarea
+        id={idSchema.$id}
+        rows={4}
+        spellCheck={false}
+        disabled={disabled || readonly}
+        value={shown}
+        aria-invalid={problem !== null ? true : undefined}
+        placeholder="JSON, for example {}"
+        className="min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-[13px] shadow-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 aria-invalid:border-danger"
+        onChange={(event) => edit(event.target.value)}
+        onBlur={() => setText(null)}
+      />
+      {problem !== null && (
+        <p role="alert" className="text-xs text-danger">
+          {problem}
+        </p>
+      )}
+    </div>
   );
 }

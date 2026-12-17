@@ -68,6 +68,19 @@ export function prepareSchema(schema: JsonSchema): JsonSchema {
   return current;
 }
 
+/** True for a property whose schema says nothing about its type (a free-form JSON value). */
+function isFreeForm(field: JsonSchema): boolean {
+  return !(
+    "type" in field ||
+    "anyOf" in field ||
+    "oneOf" in field ||
+    "allOf" in field ||
+    "$ref" in field ||
+    "enum" in field ||
+    "const" in field
+  );
+}
+
 /** The rjsf uiSchema that selects the custom widgets, for every marked field (nested objects too). */
 export function uiSchemaFor(schema: JsonSchema): Record<string, unknown> {
   const ui: Record<string, unknown> = {};
@@ -75,6 +88,7 @@ export function uiSchemaFor(schema: JsonSchema): Record<string, unknown> {
     const entry: Record<string, unknown> = uiSchemaFor(field);
     const widget = widgetFor(field);
     if (widget !== undefined) entry["ui:widget"] = WIDGET_NAMES[widget];
+    else if (isFreeForm(field)) entry["ui:field"] = "awJson";
     if (Object.keys(entry).length > 0) ui[name] = entry;
   }
   return ui;

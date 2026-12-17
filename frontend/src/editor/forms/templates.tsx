@@ -4,15 +4,19 @@
  * Credential) live in widgets.tsx and are picked by the schema's markers.
  */
 import {
+  ADDITIONAL_PROPERTY_FLAG,
   ariaDescribedByIds,
   type BaseInputTemplateProps,
+  canExpand,
   type FieldTemplateProps,
   getInputProps,
   type ObjectFieldTemplateProps,
   type WidgetProps,
 } from "@rjsf/utils";
+import { ChevronDown, Plus, X } from "lucide-react";
 import { type ChangeEvent, useCallback } from "react";
-import { fieldClasses, Label } from "../../components/ui/input";
+import { Button } from "../../components/ui/button";
+import { fieldClasses, Input, Label } from "../../components/ui/input";
 import { Switch } from "../../components/ui/switch";
 import { cn } from "../../lib/cn";
 
@@ -76,10 +80,16 @@ export function FieldTemplate(props: FieldTemplateProps) {
     description,
     hidden,
     displayLabel,
+    schema,
+    onKeyChange,
+    onDropPropertyClick,
+    disabled,
+    readonly,
   } = props;
   if (hidden) return <div className="hidden">{children}</div>;
-  return (
-    <div className="grid gap-1.5">
+
+  const body = (
+    <div className="grid content-start gap-1.5">
       {displayLabel && label && (
         <Label htmlFor={id} className="flex items-center gap-1">
           {label}
@@ -96,10 +106,48 @@ export function FieldTemplate(props: FieldTemplateProps) {
       {help}
     </div>
   );
+  if (!(ADDITIONAL_PROPERTY_FLAG in schema)) return body;
+
+  // A key/value entry of an open object (HTTP headers): the name, the value and a remove button.
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] items-start gap-2">
+      <Input
+        id={`${id}-key`}
+        aria-label={`Name of ${label}`}
+        defaultValue={label}
+        disabled={disabled || readonly}
+        onBlur={({ target }) => onKeyChange(target.value)}
+      />
+      <div className="grid gap-1.5">
+        {children}
+        {errors}
+      </div>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={`Remove ${label}`}
+        disabled={disabled || readonly}
+        onClick={onDropPropertyClick(label)}
+      >
+        <X />
+      </Button>
+    </div>
+  );
 }
 
 export function ObjectFieldTemplate(props: ObjectFieldTemplateProps) {
-  const { title, description, properties, idSchema } = props;
+  const {
+    title,
+    description,
+    properties,
+    idSchema,
+    schema,
+    uiSchema,
+    formData,
+    onAddClick,
+    disabled,
+    readonly,
+  } = props;
   const nested = idSchema.$id !== "root";
   return (
     <fieldset
@@ -117,6 +165,17 @@ export function ObjectFieldTemplate(props: ObjectFieldTemplateProps) {
       {properties.map((property) => (
         <div key={property.name}>{property.content}</div>
       ))}
+      {canExpand(schema, uiSchema, formData) && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="justify-self-start"
+          disabled={disabled || readonly}
+          onClick={onAddClick(schema)}
+        >
+          <Plus /> Add {title ? title.toLowerCase().replace(/s$/, "") : "entry"}
+        </Button>
+      )}
     </fieldset>
   );
 }
@@ -139,25 +198,28 @@ export function SelectWidget(props: WidgetProps) {
   }[];
   const selected = choices.findIndex((choice) => choice.value === value);
   return (
-    <select
-      id={id}
-      className={cn(fieldClasses, "h-8 appearance-none")}
-      disabled={disabled || readonly}
-      value={selected === -1 ? "" : String(selected)}
-      onChange={(event) => {
-        const index = event.target.value;
-        onChange(index === "" ? undefined : choices[Number(index)]?.value);
-      }}
-      onBlur={() => onBlur(id, value)}
-      onFocus={() => onFocus(id, value)}
-    >
-      <option value="">{placeholder || "Choose..."}</option>
-      {choices.map((choice, index) => (
-        <option key={String(choice.value)} value={String(index)}>
-          {choice.label}
-        </option>
-      ))}
-    </select>
+    <div className="relative">
+      <select
+        id={id}
+        className={cn(fieldClasses, "h-8 appearance-none pr-8")}
+        disabled={disabled || readonly}
+        value={selected === -1 ? "" : String(selected)}
+        onChange={(event) => {
+          const index = event.target.value;
+          onChange(index === "" ? undefined : choices[Number(index)]?.value);
+        }}
+        onBlur={() => onBlur(id, value)}
+        onFocus={() => onFocus(id, value)}
+      >
+        <option value="">{placeholder || "Choose..."}</option>
+        {choices.map((choice, index) => (
+          <option key={String(choice.value)} value={String(index)}>
+            {choice.label}
+          </option>
+        ))}
+      </select>
+      <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+    </div>
   );
 }
 

@@ -61,7 +61,7 @@ export function TriggerCard({ data, selected }: NodeProps<TriggerFlowNode>) {
   return (
     <div
       className={cn(
-        "w-60 rounded-xl border bg-card shadow-tile transition-colors",
+        "w-64 rounded-xl border bg-card shadow-tile transition-colors",
         selected ? "border-ring" : "border-border",
         disabled && "opacity-80",
       )}

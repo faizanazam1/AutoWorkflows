@@ -14,8 +14,10 @@ export const MANUAL_CARD_ID = "manual";
 /** Flow node ids of Trigger cards start with this, so they never clash with a Draft Node key. */
 export const TRIGGER_NODE_PREFIX = "trigger:";
 
-const CARD_WIDTH = 240;
-const CARD_GAP = 120;
+const CARD_WIDTH = 256;
+/** The manual card is taller (it holds Add trigger), so the others start below it. */
+const MANUAL_HEIGHT = 150;
+const CARD_GAP = 92;
 const GAP_X = 90;
 
 export interface TriggerCanvas {
@@ -59,7 +61,10 @@ export function useTriggerCanvas(): TriggerCanvas {
     const baseX = rootX - CARD_WIDTH - GAP_X;
     const cards: TriggerFlowNode[] = [];
     const place = (id: string, index: number) =>
-      positions[id] ?? { x: baseX, y: topY + index * CARD_GAP };
+      positions[id] ?? {
+        x: baseX,
+        y: index === 0 ? topY : topY + MANUAL_HEIGHT + (index - 1) * CARD_GAP,
+      };
 
     cards.push({
       id: `${TRIGGER_NODE_PREFIX}${MANUAL_CARD_ID}`,
@@ -68,7 +73,7 @@ export function useTriggerCanvas(): TriggerCanvas {
       data: {
         triggerId: MANUAL_CARD_ID,
         kind: "manual",
-        summary: "Start a published workflow by hand",
+        summary: "Start the published workflow by hand",
         enabled: true,
         trigger: null,
       },

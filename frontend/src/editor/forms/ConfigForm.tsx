@@ -19,6 +19,7 @@ import {
   CredentialWidget,
   ExpressionWidget,
   type FormContext,
+  JsonField,
   TemplateWidget,
 } from "./widgets";
 
@@ -29,6 +30,8 @@ const WIDGETS = {
   SelectWidget,
   CheckboxWidget,
 };
+
+const FIELDS = { awJson: JsonField };
 
 const TEMPLATES = { BaseInputTemplate, FieldTemplate, ObjectFieldTemplate };
 
@@ -81,6 +84,7 @@ export function ConfigForm({
       formData={config}
       validator={validator}
       widgets={WIDGETS}
+      fields={FIELDS}
       templates={TEMPLATES}
       formContext={formContext}
       noHtml5Validate

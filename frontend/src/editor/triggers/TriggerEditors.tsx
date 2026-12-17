@@ -105,7 +105,7 @@ function Field({
   children: ReactNode;
 }) {
   return (
-    <div className="grid gap-1.5">
+    <div className="grid content-start gap-1.5">
       <Label htmlFor={htmlFor}>{label}</Label>
       {children}
       {hint && <div className="text-xs text-muted-foreground">{hint}</div>}

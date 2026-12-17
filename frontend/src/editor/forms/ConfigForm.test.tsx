@@ -291,3 +291,39 @@ describe("a Node type with no settings", () => {
     expect(screen.getByText("This Node type has no settings.")).not.toBeNull();
   });
 });
+
+describe("open objects and free-form values", () => {
+  it("adds and removes header entries of an open object", async () => {
+    const user = userEvent.setup();
+    const onChange = renderForm({
+      schema: real.http as JsonSchema,
+      config: { url: "https://example.com", headers: {} },
+    });
+
+    await user.click(screen.getByRole("button", { name: /Add header/ }));
+    const names = screen.getAllByLabelText(/^Name of/);
+    expect(names).toHaveLength(1);
+    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({
+      headers: { newKey: "New Value" },
+    });
+
+    await user.click(screen.getByRole("button", { name: /^Remove/ }));
+    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({ headers: {} });
+  });
+
+  it("edits a schema with no type as JSON text, keeping the last valid value", async () => {
+    const user = userEvent.setup();
+    const onChange = renderForm({
+      schema: real.http as JsonSchema,
+      config: { url: "https://example.com" },
+    });
+
+    const body = screen.getByLabelText("Body");
+    await user.type(body, esc('{"a": 1}'));
+    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({ body: { a: 1 } });
+
+    await user.type(body, "x");
+    expect(screen.getByRole("alert").textContent).toContain("Not valid JSON");
+    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({ body: { a: 1 } });
+  });
+});

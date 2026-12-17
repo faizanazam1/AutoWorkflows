@@ -28,6 +28,8 @@ export function PanelSlot() {
         <SheetContent
           size="xl"
           aria-describedby="node-panel-description"
+          // Do not jump into the name field: opening a panel should not start a rename.
+          onOpenAutoFocus={(event) => event.preventDefault()}
           className="w-[min(1320px,94vw)] max-w-none gap-0"
         >
           <SheetTitle className="sr-only">
