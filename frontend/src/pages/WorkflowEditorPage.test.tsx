@@ -171,6 +171,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** Adds a Transform after a Node through its "+" and the picker (the way a person does). */
+async function addTransformAfter(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+) {
+  await user.click(screen.getByRole("button", { name: label }));
+  await user.click(await screen.findByRole("option", { name: /^Transform/ }));
+}
+
 describe("editor canvas", () => {
   it("draws a node for each Node and an edge between the drawn ports", async () => {
     stubEditor({});
@@ -202,7 +211,7 @@ describe("autosave", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    await user.click(screen.getByRole("button", { name: "Add node" }));
+    await addTransformAfter(user, "Add a step after b");
 
     await waitFor(() => expect(patches(calls)).toHaveLength(1), {
       timeout: 3000,
@@ -237,7 +246,7 @@ describe("problems in a saved Draft", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    await user.click(screen.getByRole("button", { name: "Add node" }));
+    await addTransformAfter(user, "Add a step after b");
 
     expect(
       await screen.findByText("Saved, 1 problem", {}, { timeout: 3000 }),
@@ -276,7 +285,7 @@ describe("problems in a saved Draft", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    await user.click(screen.getByRole("button", { name: "Add node" }));
+    await addTransformAfter(user, "Add a step after b");
 
     expect(
       await screen.findByText("All changes saved", {}, { timeout: 3000 }),
@@ -310,7 +319,7 @@ describe("publish", () => {
     await screen.findByRole("heading", { name: "Nightly sync" });
 
     // A change that is still waiting for its quiet period when Publish is pressed.
-    await user.click(screen.getByRole("button", { name: "Add node" }));
+    await addTransformAfter(user, "Add a step after b");
     await user.click(screen.getByRole("button", { name: "Publish" }));
 
     const alert = await screen.findByRole("alert");

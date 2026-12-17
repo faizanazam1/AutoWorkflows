@@ -107,6 +107,15 @@ afterEach(() => {
   localStorage.clear();
 });
 
+/** Adds a Transform after a Node through its "+" and the picker (the way a person does). */
+async function addTransformAfter(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string,
+) {
+  await user.click(screen.getByRole("button", { name: label }));
+  await user.click(await screen.findByRole("option", { name: /^Transform/ }));
+}
+
 describe("the editor skeleton", () => {
   it("has a top bar and the three slots, so each ticket fills its own", async () => {
     stubApi();
@@ -138,7 +147,7 @@ describe("the editor skeleton", () => {
     }) as HTMLButtonElement;
     expect(undo.disabled).toBe(true);
 
-    await user.click(screen.getByRole("button", { name: "Add node" }));
+    await addTransformAfter(user, "Add a step after b on true");
     expect(
       document.querySelector('[data-node-key="transform_1"]'),
     ).not.toBeNull();
@@ -205,7 +214,7 @@ describe("the editor skeleton", () => {
     );
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    await user.click(screen.getByRole("button", { name: "Add node" }));
+    await addTransformAfter(user, "Add a step after b on true");
     expect(patches(calls)).toHaveLength(0);
     unmount();
 
