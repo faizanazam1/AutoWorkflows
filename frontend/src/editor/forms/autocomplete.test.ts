@@ -58,3 +58,35 @@ describe("suggestionsFor", () => {
     expect(suggestionsFor(["a"], "trigger")).toEqual([]);
   });
 });
+
+describe("suggestionsFor with the last Run's data", () => {
+  const samples = {
+    steps: { a: { items: [{ id: 1, name: "x" }], total: 3 } },
+    trigger: { user: { email: "a@b.c" } },
+  };
+
+  it("offers the fields of the real output after a root and a dot", () => {
+    expect(suggestionsFor(["a"], "steps.a.output.", samples)).toEqual([
+      "steps.a.output.items",
+      "steps.a.output.total",
+    ]);
+    expect(suggestionsFor(["a"], "steps.a.output.to", samples)).toEqual([
+      "steps.a.output.total",
+    ]);
+  });
+
+  it("follows the first item of a list, and nested objects", () => {
+    expect(suggestionsFor(["a"], "steps.a.output.items.", samples)).toEqual([
+      "steps.a.output.items.id",
+      "steps.a.output.items.name",
+    ]);
+    expect(suggestionsFor([], "trigger.user.", samples)).toEqual([
+      "trigger.user.email",
+    ]);
+  });
+
+  it("offers only the roots when there is no data", () => {
+    expect(suggestionsFor(["a"], "steps.a.output.", { steps: {} })).toEqual([]);
+    expect(suggestionsFor(["a"], "t", { steps: {} })).toEqual(["trigger"]);
+  });
+});

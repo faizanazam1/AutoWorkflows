@@ -134,29 +134,15 @@ function stubEditor(options: {
   return calls;
 }
 
-/**
- * Selects a Node by clicking its card. The events carry a view, which React Flow's drag handler
- * needs; user-event's pointer events do not, so they are not used for this.
- */
-function selectNode(key: string) {
+/** Opens the Node panel the way a user does: a double-click on the Node's tile. */
+function openNode(key: string) {
   const target = document.querySelector(`[data-node-key="${key}"]`);
-  if (!target) throw new Error(`No node card for ${key}`);
+  const wrapper = target?.closest(".react-flow__node");
+  if (!wrapper) throw new Error(`No node card for ${key}`);
   act(() => {
-    for (const type of [
-      "pointerdown",
-      "mousedown",
-      "pointerup",
-      "mouseup",
-      "click",
-    ]) {
-      const event = new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        button: 0,
-      });
-      Object.defineProperty(event, "view", { value: window });
-      target.dispatchEvent(event);
-    }
+    wrapper.dispatchEvent(
+      new MouseEvent("dblclick", { bubbles: true, cancelable: true }),
+    );
   });
 }
 
@@ -372,15 +358,13 @@ describe("renaming a Node key", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("a");
+    openNode("a");
 
-    const inspector = screen.getByLabelText("Selected node");
-    const keyInput = within(inspector).getByLabelText("Node key");
+    const keyInput = await within(
+      await screen.findByRole("dialog"),
+    ).findByLabelText("Node name");
     await user.clear(keyInput);
-    await user.type(keyInput, "fetch");
-    await user.click(
-      within(inspector).getByRole("button", { name: "Rename key" }),
-    );
+    await user.type(keyInput, "fetch{Enter}");
 
     await waitFor(() => expect(patches(calls)).toHaveLength(1), {
       timeout: 3000,
@@ -404,14 +388,11 @@ describe("renaming a Node key", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("a");
-    const inspector = screen.getByLabelText("Selected node");
-    const keyInput = within(inspector).getByLabelText("Node key");
+    openNode("a");
+    const inspector = await screen.findByRole("dialog");
+    const keyInput = within(inspector).getByLabelText("Node name");
     await user.clear(keyInput);
-    await user.type(keyInput, "b");
-    await user.click(
-      within(inspector).getByRole("button", { name: "Rename key" }),
-    );
+    await user.type(keyInput, "b{Enter}");
 
     expect(await within(inspector).findByRole("alert")).toBeTruthy();
     expect(within(inspector).getByRole("alert").textContent).toContain(
@@ -428,7 +409,7 @@ describe("config forms", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("a");
+    openNode("a");
     const expression = await screen.findByLabelText(/Expression/);
     await user.clear(expression);
     await user.type(expression, "trigger.y");
@@ -448,7 +429,7 @@ describe("config forms", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("a");
+    openNode("a");
     await screen.findByLabelText(/Expression/);
     await new Promise((resolve) => setTimeout(resolve, 1200));
 
@@ -461,7 +442,7 @@ describe("config forms", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("b");
+    openNode("b");
     const message = await screen.findByLabelText(/Message/);
     await user.type(message, "{{{{ steps.");
 
@@ -483,7 +464,7 @@ describe("config forms", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("x");
+    openNode("x");
 
     expect(
       await screen.findByText(/this type is not available on the server/),
@@ -499,7 +480,8 @@ describe("continue on error", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("a");
+    openNode("a");
+    await user.click(await screen.findByRole("tab", { name: "Settings" }));
     await user.click(
       await screen.findByRole("button", { name: "Continue on error" }),
     );
@@ -530,7 +512,10 @@ describe("continue on error", () => {
     renderEditor();
     await screen.findByRole("heading", { name: "Nightly sync" });
 
-    selectNode("a");
+    openNode("a");
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("tab", { name: "Settings" }));
 
     const button = await screen.findByRole("button", {
       name: "Continue on error",
