@@ -31,7 +31,7 @@ Add a few dedicated Node types and Credential kinds that reuse the shared pieces
 | 01 | Email Node says when a message was only logged | ready-for-agent |
 | 02 | Slack Node | ready-for-agent |
 | 03 | Telegram Node | ready-for-agent |
-| 04 | Claude Node (AI step) | ready-for-agent |
+| 04 | AI Node (Claude, OpenAI, Gemini, OpenAI-compatible) | ready-for-agent |
 | 05 | Resend as an Email Node transport | ready-for-agent |
 | 06 | Example: GitHub releases to Discord with a polling Trigger | ready-for-agent |
 | 07 | Google Sheets Node with a service-account Credential | needs-triage |
@@ -43,6 +43,7 @@ Add a few dedicated Node types and Credential kinds that reuse the shared pieces
 
 - **OAuth sign-in and token refresh.** Too costly for a single-user local app. 07 and 08 reach Google without it. Revisit only if a required provider offers no static credential.
 - **Dedicated Nodes for read-mostly APIs** (Notion, Airtable, HubSpot private app tokens, Stripe). The HTTP Node with a `bearer` or `header` Credential covers them. A dedicated Node is worth it only for a side effect that needs de-duplication and pacing.
+- Provider SDKs inside Nodes. Every outbound request goes through `ctx.http` (see 04).
 - Deployment config, hosting docs or platform files (ADR-0010).
 
 ## Rules for every ticket in this effort
