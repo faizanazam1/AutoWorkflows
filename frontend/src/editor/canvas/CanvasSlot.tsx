@@ -302,6 +302,7 @@ function Canvas() {
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
           onConnectEnd={onConnectEnd}
+          zoomOnDoubleClick={false}
           onNodeDoubleClick={(_, node) => {
             if (!isTriggerFlowId(node.id)) store.openNode(node.id);
           }}

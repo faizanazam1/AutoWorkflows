@@ -2,10 +2,8 @@
  * Trigger cards on the canvas. A card is not a Draft Node: it is drawn to the left of the Root
  * Nodes, with a visual link to each of them, and its position is kept in the view state.
  *
- * SEAM: nothing in the skeleton says where the cards come from. `useTriggerCards` returns the
- * Triggers of the open Workflow as card data; it returns none until ticket 05 (which owns the
- * Trigger queries) replaces its body. Everything else here (placement, links, dragging, tidy) is
- * done.
+ * The card data comes from `triggers/useTriggerCardData` (the manual card, then the stored Triggers).
+ * Placement, links, dragging and tidy are done here.
  */
 import type { Edge } from "@xyflow/react";
 import { useMemo } from "react";
@@ -13,19 +11,20 @@ import type { Draft } from "../../api/types";
 import { nodePosition } from "../graph";
 import type { EditorViewState } from "../seams";
 import type { TriggerCardData, TriggerFlowNode } from "../triggers/TriggerCard";
+import { useTriggerCardData } from "../triggers/useTriggerCardData";
 
-const NO_CARDS: readonly TriggerCardData[] = [];
-
-/** The Triggers of the open Workflow, as card data. Stable between calls. */
+/** The Triggers of the open Workflow, as card data (the manual card first). */
 export function useTriggerCards(): readonly TriggerCardData[] {
-  return NO_CARDS;
+  return useTriggerCardData();
 }
 
 export const TRIGGER_NODE_PREFIX = "trigger:";
 export const TRIGGER_EDGE_PREFIX = "trigger-link:";
-export const CARD_WIDTH = 176;
-const CARD_GAP = 72;
-const CARD_ROW = 84;
+export const CARD_WIDTH = 256;
+const CARD_GAP = 90;
+/** The manual card is taller (it holds Add trigger); the stored Triggers' cards are shorter. */
+const MANUAL_HEIGHT = 150;
+const CARD_ROW = 92;
 
 export function isTriggerFlowId(id: string): boolean {
   return (
@@ -53,16 +52,13 @@ export function defaultCardPositions(
     (at.length > 0 ? Math.min(...at.map((p) => p.x)) : 360) -
     CARD_WIDTH -
     CARD_GAP;
-  const centre =
-    at.length > 0
-      ? (Math.min(...at.map((p) => p.y)) + Math.max(...at.map((p) => p.y))) /
-          2 +
-        20
-      : 220;
-  const top = centre - ((cards.length - 1) * CARD_ROW) / 2;
+  const top = at.length > 0 ? Math.min(...at.map((p) => p.y)) : 80;
   const out: Record<string, { x: number; y: number }> = {};
   cards.forEach((card, index) => {
-    out[card.triggerId] = { x: x, y: top + index * CARD_ROW };
+    out[card.triggerId] = {
+      x,
+      y: index === 0 ? top : top + MANUAL_HEIGHT + (index - 1) * CARD_ROW,
+    };
   });
   return out;
 }
