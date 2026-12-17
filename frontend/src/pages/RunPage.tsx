@@ -253,7 +253,27 @@ export function RunPage() {
           >
             Open workflow <ExternalLink className="size-3.5" />
           </Link>
+          {" · "}
+          <Link
+            to={`/workflows/${run.workflow_id}/edit?run=${run.id}`}
+            className="text-brand hover:underline"
+          >
+            View on canvas
+          </Link>
         </dd>
+        {run.parent_run_id && (
+          <>
+            <dt className="text-muted-foreground">Child of</dt>
+            <dd>
+              <Link
+                to={`/runs/${run.parent_run_id}`}
+                className="text-brand hover:underline"
+              >
+                {run.parent_run_id}
+              </Link>
+            </dd>
+          </>
+        )}
         {run.replay_of_run_id && (
           <>
             <dt className="text-muted-foreground">Replay of</dt>

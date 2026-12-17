@@ -1,17 +1,24 @@
 // Approvals (ticket 50): the pending list and the decision. The routes are in
 // api/routes/approvals.py. Their responses are plain dicts on the backend, so they are typed here.
 import { api, unwrap } from "./client";
-import type { ApprovalDecisionResult, ApprovalItem, Page } from "./types";
+import type {
+  ApprovalDecisionResult,
+  ApprovalItem,
+  ApprovalStatus,
+  Page,
+} from "./types";
 
-/** The approvals a person can decide, newest first. Any member may read them. */
-export const listPendingApprovals = (cursor?: string | null) =>
+/** The approvals with one status, newest first. Pending ones are the ones a person can decide. */
+export const listApprovals = (status: ApprovalStatus, cursor?: string | null) =>
   unwrap<Page<ApprovalItem>>(
     api.GET("/api/v1/approvals", {
-      params: {
-        query: { status: "pending", cursor: cursor ?? null, limit: 50 },
-      },
+      params: { query: { status, cursor: cursor ?? null, limit: 50 } },
     }),
   );
+
+/** The approvals a person can decide, newest first. */
+export const listPendingApprovals = (cursor?: string | null) =>
+  listApprovals("pending", cursor);
 
 /** Approves or rejects one pending approval. The comment is optional. */
 export const decideApproval = (

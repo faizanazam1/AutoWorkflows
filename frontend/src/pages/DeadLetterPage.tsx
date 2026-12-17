@@ -1,7 +1,14 @@
-import { AlertOctagon } from "lucide-react";
-import { Link } from "react-router";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AlertOctagon, RotateCw } from "lucide-react";
+import { Link, useNavigate } from "react-router";
 import { toApiError } from "../api/client";
-import { useDeadLetterQuery } from "../api/queries/runs";
+import {
+  deadLetterKey,
+  runHistoryKey,
+  useDeadLetterQuery,
+} from "../api/queries/runs";
+import { replayRun } from "../api/runs";
+import type { DeadLetterItem } from "../api/types";
 import {
   DataTable,
   ErrorNote,
@@ -18,7 +25,17 @@ import { errorSummary, timeText } from "./runFormat";
  * dead-letter queue). The route is /failed-runs.
  */
 export function DeadLetterPage() {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const deadLetter = useDeadLetterQuery();
+  const replay = useMutation({
+    mutationFn: (item: DeadLetterItem) => replayRun(item.run_id, item.node_key),
+    onSuccess: (next) => {
+      void queryClient.invalidateQueries({ queryKey: deadLetterKey });
+      void queryClient.invalidateQueries({ queryKey: runHistoryKey });
+      navigate(`/runs/${next.id}`);
+    },
+  });
   const items = deadLetter.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
@@ -28,6 +45,7 @@ export function DeadLetterPage() {
         description="Failed steps in failed runs that have not been replayed."
       />
 
+      {replay.error && <ErrorNote>{toApiError(replay.error).title}</ErrorNote>}
       {deadLetter.error && (
         <ErrorNote>{toApiError(deadLetter.error).title}</ErrorNote>
       )}
@@ -50,6 +68,7 @@ export function DeadLetterPage() {
               <th scope="col">Error</th>
               <th scope="col">Failed at</th>
               <th scope="col">Run</th>
+              <th scope="col">Replay</th>
             </tr>
           </thead>
           <tbody>
@@ -73,6 +92,17 @@ export function DeadLetterPage() {
                   >
                     View run
                   </Link>
+                </td>
+                <td>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={`Replay from ${item.node_key}`}
+                    disabled={replay.isPending}
+                    onClick={() => replay.mutate(item)}
+                  >
+                    <RotateCw /> Replay from {item.node_key}
+                  </Button>
                 </td>
               </tr>
             ))}
