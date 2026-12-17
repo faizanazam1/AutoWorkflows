@@ -42,3 +42,12 @@ def test_settings_come_from_the_environment(monkeypatch) -> None:  # type: ignor
         True,
         4,
     )
+
+
+def test_public_base_url_follows_the_port_unless_set() -> None:
+    assert _settings().public_base_url == "http://localhost:8000"
+    assert _settings(port=8790).public_base_url == "http://localhost:8790"
+    assert (
+        _settings(port=8790, public_base_url="https://abc.example").public_base_url
+        == "https://abc.example"
+    )

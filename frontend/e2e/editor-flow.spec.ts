@@ -16,11 +16,13 @@ import {
 //                          |
 //                          +--error--> delay_2   (skipped: the HTTP call succeeds)
 //                                      condition_1 --false--> (nothing; the false port is open)
-const HEALTH_URL = "http://localhost:8771/api/v1/health";
+// The app's own health endpoint, on the origin the tests run against (the HTTP Node calls it).
 
 test("a Workflow is built from an empty canvas and its Test Run is shown on the canvas", async ({
   page,
+  baseURL,
 }) => {
+  const HEALTH_URL = new URL("/api/v1/health", baseURL).toString();
   const name = `Editor flow ${Date.now()}`;
   await newWorkflow(page, name);
 
@@ -37,12 +39,6 @@ test("a Workflow is built from an empty canvas and its Test Run is shown on the 
   );
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
-
-  // The minimap sits over the bottom-right corner, where nodes land: close it so the tiles are
-  // clickable (the same control a user presses).
-  const minimap = page.getByRole("button", { name: "Minimap" });
-  if ((await minimap.getAttribute("aria-pressed")) === "true")
-    await minimap.click();
 
   // The first Node, from the "Add first step" control on the empty canvas.
   await page.getByRole("button", { name: "Add first step" }).click();

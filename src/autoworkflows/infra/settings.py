@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -27,8 +27,9 @@ class Settings(BaseSettings):
     aw_api_db_password: str = "aw_api_dev"
     aw_engine_db_password: str = "aw_engine_dev"
     spa_dist_dir: Path = Path("frontend/dist")
-    # Base of the Wait resume URLs the app hands out.
-    public_base_url: str = "http://localhost:8000"
+    # Base of the webhook and Wait resume URLs the app hands out. Empty means
+    # http://localhost:<port>, so the URLs are right whatever port the app runs on.
+    public_base_url: str = ""
     # Extra Host header values the API and the SPA accept, besides localhost, 127.0.0.1 and [::1]
     # (a protection against DNS rebinding). Comma separated, e.g. "myhost.local,10.0.0.5". Env name:
     # AW_ALLOWED_HOSTS. A port in the request's Host header is ignored when matching.
@@ -71,6 +72,12 @@ class Settings(BaseSettings):
     email_reply_to: str | None = None
     # Rows the prune Job deletes per transaction (spec: 1,000).
     prune_batch_size: int = Field(default=1000, ge=1)
+
+    @model_validator(mode="after")
+    def _default_public_base_url(self) -> "Settings":
+        if not self.public_base_url:
+            self.public_base_url = f"http://localhost:{self.port}"
+        return self
 
     @property
     def allowed_hosts(self) -> frozenset[str]:

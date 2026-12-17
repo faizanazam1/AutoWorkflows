@@ -40,6 +40,7 @@ import {
   withNodePosition,
   withoutNode,
 } from "../graph";
+import { withDefaultPositions } from "../layout";
 import { categoryStyleFor } from "../nodeVisuals";
 import { NodePicker } from "../picker/NodePicker";
 import { CANVAS_NODE_TYPES, type CanvasNode } from "../registry";
@@ -74,7 +75,9 @@ export function CanvasSlot() {
 function Canvas() {
   const { store, lookup } = useEditor();
   const ui = useCanvasUi();
-  const { graph, readOnly } = useDisplayedGraph();
+  const { graph: storedGraph, readOnly } = useDisplayedGraph();
+  // Nodes with no saved position (Starter workflows, imports) are laid out for display.
+  const graph = useMemo(() => withDefaultPositions(storedGraph), [storedGraph]);
   const issues = useEditorState((state) => state.issues);
   const overlay = useEditorState((state) => state.overlay);
   const selection = useEditorState((state) => state.selection);

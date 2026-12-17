@@ -173,8 +173,8 @@ function RetentionCard() {
       <CardContent className="flex items-center gap-3 text-sm">
         <Badge variant="outline">Read-only</Badge>
         <span className="text-muted-foreground">
-          The retention period is set with the RETENTION_DAYS setting and can't be
-          changed from here.
+          The retention period is set with the RETENTION_DAYS setting and can't
+          be changed from here.
         </span>
       </CardContent>
     </Card>

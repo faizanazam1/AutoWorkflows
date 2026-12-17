@@ -22,7 +22,7 @@ export interface CanvasUiState {
 const PREFS_KEY = "aw-editor-canvas-prefs";
 
 function loadPrefs(): Pick<CanvasUiState, "minimap" | "snapToGrid"> {
-  const defaults = { minimap: true, snapToGrid: true };
+  const defaults = { minimap: false, snapToGrid: true };
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw === null) return defaults;

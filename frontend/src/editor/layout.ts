@@ -55,3 +55,29 @@ export function tidyLayout(draft: Draft): Draft {
     }),
   };
 }
+
+/**
+ * The Draft with a laid-out position for every Node that has none (Starter workflows and imported
+ * files carry no positions). Nodes that already have a position keep it. Display only: the saved
+ * Draft is not changed until the user edits it.
+ */
+export function withDefaultPositions(draft: Draft): Draft {
+  const missing = draft.nodes.filter(
+    (node) =>
+      !(typeof node.ui?.x === "number" && typeof node.ui?.y === "number"),
+  );
+  if (missing.length === 0) return draft;
+  const laidOut = tidyLayout({
+    ...draft,
+    nodes: draft.nodes.map((node) =>
+      missing.includes(node) ? { ...node, ui: undefined } : node,
+    ),
+  });
+  const missingKeys = new Set(missing.map((node) => node.key));
+  return {
+    ...draft,
+    nodes: draft.nodes.map((node, index) =>
+      missingKeys.has(node.key) ? (laidOut.nodes[index] as typeof node) : node,
+    ),
+  };
+}
