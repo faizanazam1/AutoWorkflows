@@ -18,7 +18,6 @@ from autoworkflows.api.problems import ProblemError
 from autoworkflows.api.run_stream import (
     EVENT_COLUMNS,
     public_event,
-    release_if_never_started,
     stream_run_events,
 )
 from autoworkflows.infra.schema import run_events, runs
@@ -96,26 +95,14 @@ async def stream_run(
         raise ProblemError(404, "not_found", "Run not found")
 
     state = request.app.state
-    limit = state.settings.sse_max_streams_per_workspace
-    slot = state.run_stream_hub.reserve(ctx.workspace_id, limit)
-    if slot is None:
-        raise ProblemError(
-            429,
-            "too_many_streams",
-            "This Workspace has too many open Run streams",
-            detail=f"At most {limit} streams are open at once.",
-        )
     body = stream_run_events(
         engine=engine,
         hub=state.run_stream_hub,
-        slot=slot,
         workspace_id=ctx.workspace_id,
         run_id=run_id,
         after=start,
         ping_s=state.settings.sse_ping_s,
-        max_stream_s=state.settings.sse_max_stream_s,
     )
-    release_if_never_started(body, slot)
     return StreamingResponse(
         body,
         media_type="text/event-stream",

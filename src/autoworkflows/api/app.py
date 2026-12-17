@@ -36,7 +36,6 @@ from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.email import ConsoleEmailSender, EmailSender
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.settings import Settings
-from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.nodes.registry import NodeRegistry, default_registry
 
 Lifespan = Callable[[FastAPI], AbstractAsyncContextManager[None]]
@@ -88,8 +87,6 @@ def create_app(
     )
     app.state.engine = engine
     app.state.settings = settings
-    # The space guard (ticket 31): refuses Guest Workspaces above 70 % and Runs above 90 %.
-    app.state.space = SpaceGuard(settings)
     app.state.email_sender = email_sender or ConsoleEmailSender()
     app.state.node_registry = node_registry if node_registry is not None else default_registry
     app.state.expressions = pool

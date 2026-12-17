@@ -10,7 +10,7 @@ It does not fire for:
   - a Run that is cancelled (the caller only calls it for `failed`).
 If the error workflow is disabled, archived, or has no active version, nothing fires (logged).
 
-A refusal by a quota or the Workflow's concurrency limit does not undo the failed Run: it is
+A refusal by the Workflow's concurrency limit does not undo the failed Run: it is
 recorded as a `log` event on the failed Run, and the finalize goes on. Refusals roll back only
 the Error run's own attempt (a savepoint).
 
@@ -27,18 +27,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions, workflows, workspaces
-from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.runs.creation import (
     ConcurrencyLimitReached,
     RunCreationError,
-    StorageFull,
     create_run,
 )
 from autoworkflows.runs.events import NewEvent
-from autoworkflows.runs.quotas import QuotaExceeded
 
 logger = logging.getLogger("autoworkflows.runs.error_workflow")
 
@@ -47,13 +43,11 @@ ERROR_WORKFLOW_TRIGGER = "error_workflow"
 
 @dataclass(frozen=True)
 class ErrorWorkflowContext:
-    """What the engine passes to create a Run: the node catalog and quotas it validates and
-    counts with, and the base URL for `run_url` in the payload."""
+    """What the engine passes to create a Run: the node catalog it validates with, and the base
+    URL for `run_url` in the payload."""
 
     catalog: NodeCatalog
-    quotas: Quotas
     public_base_url: str
-    space: SpaceGuard
 
 
 async def fire_error_workflow(
@@ -65,8 +59,8 @@ async def fire_error_workflow(
 ) -> NewEvent | None:
     """Start the error workflow Run for the failed Root Run `run_id`, on the caller's transaction.
 
-    The caller holds the failed Run's lock. Returns a `log` event for the failed Run when a quota
-    or the concurrency limit refused the error Run. The caller appends it. None otherwise.
+    The caller holds the failed Run's lock. Returns a `log` event for the failed Run when
+    the concurrency limit refused the error Run. The caller appends it. None otherwise.
     """
     error_workflow_id = (
         await conn.execute(
@@ -140,31 +134,8 @@ async def fire_error_workflow(
                 trigger_kind=ERROR_WORKFLOW_TRIGGER,
                 trigger_payload=payload,
                 catalog=context.catalog,
-                quotas=context.quotas,
-                space=context.space,
                 idempotency_key=f"error:{run_id}",
             )
-    except QuotaExceeded as exc:
-        logger.info("error workflow Run for %s refused by quota %s", run_id, exc.quota)
-        return NewEvent(
-            "log",
-            {
-                "level": "warning",
-                "message": (
-                    f"The error workflow Run was not started: quota {exc.quota} is exhausted"
-                ),
-                "quota": exc.quota,
-            },
-        )
-    except StorageFull:
-        logger.info("error workflow Run for %s refused: the database is full", run_id)
-        return NewEvent(
-            "log",
-            {
-                "level": "warning",
-                "message": "The error workflow Run was not started: storage is full",
-            },
-        )
     except ConcurrencyLimitReached as exc:
         logger.info("error workflow Run for %s dropped at its concurrency limit", run_id)
         return NewEvent(

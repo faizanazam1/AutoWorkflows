@@ -1,17 +1,25 @@
 """Outbound email behind one interface (spec "Email").
 
-Two backends. `BrevoEmailSender` posts to Brevo's HTTPS API (`POST /v3/smtp/email`) through the
-SSRF-guarded client; it is used when a Brevo key is configured. `ConsoleEmailSender` writes each
-message to the log and is used otherwise, and in development. Tests use a recording sender
-(tests/harness/email.py), or the Brevo backend pointed at the scripted HTTP server.
+Three backends. `SmtpEmailSender` speaks SMTP to the server of an `smtp` Credential (the Email
+Node's normal path; the compose file runs a local mail catcher for it). `BrevoEmailSender` posts
+to Brevo's HTTPS API (`POST /v3/smtp/email`) through the guarded client; it is used when a Brevo
+key is configured and the Node names no SMTP Credential. `ConsoleEmailSender` writes each message
+to the log and is the fallback when neither exists. Tests use a recording sender
+(tests/harness/email.py), the Brevo backend pointed at the scripted HTTP server, or the SMTP
+backend pointed at a small in-process SMTP server (tests/harness/smtp_server.py).
 
 Brevo has no idempotency header, so a send is not idempotent at the provider. The side-effect record
 (engine/email.py) is what stops a duplicate in our own retries and Replays.
 """
 
+import asyncio
 import json
 import logging
+import smtplib
+import ssl
 from dataclasses import dataclass
+from email.message import EmailMessage as MimeMessage
+from email.utils import formataddr, make_msgid
 from typing import Literal, Protocol
 
 from autoworkflows.domain.retries import (
@@ -32,10 +40,12 @@ logger = logging.getLogger(__name__)
 
 BREVO_SEND_PATH = "/v3/smtp/email"
 BREVO_TIMEOUT_S = 15.0
+SMTP_TIMEOUT_S = 30.0
 
 
 @dataclass(frozen=True)
 class EmailMessage:
+    # One address, or several separated by commas (domain/email_addresses.py checks them).
     to: str
     subject: str
     text: str
@@ -106,7 +116,7 @@ class BrevoEmailSender:
     async def send(self, message: EmailMessage) -> str | None:
         body: dict[str, object] = {
             "sender": {"email": self._sender_email, "name": self._sender_name},
-            "to": [{"email": message.to}],
+            "to": [{"email": address.strip()} for address in message.to.split(",")],
             "subject": message.subject,
             "textContent": message.text,
         }
@@ -150,6 +160,88 @@ class BrevoEmailSender:
         )
 
 
+class SmtpEmailSender:
+    """Sends through one SMTP server, with the standard library's client in a worker thread.
+
+    `security` is `starttls` (upgrade after EHLO, certificate verified), `ssl` (TLS from the
+    first byte) or `none` (plain, for a local mail catcher). A login is made only when a username
+    is set. The server is the user's own choice (a Credential), so it is not behind the HTTP
+    guard's address rules.
+    """
+
+    def __init__(
+        self,
+        *,
+        host: str,
+        port: int,
+        username: str,
+        password: str,
+        security: Literal["none", "starttls", "ssl"],
+        sender_email: str,
+        sender_name: str,
+        timeout_s: float = SMTP_TIMEOUT_S,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._username = username
+        self._password = password
+        self._security = security
+        self._sender_email = sender_email
+        self._sender_name = sender_name
+        self._timeout_s = timeout_s
+
+    async def send(self, message: EmailMessage) -> str | None:
+        mime = MimeMessage()
+        message_id = make_msgid(domain=self._sender_email.rpartition("@")[2] or None)
+        mime["From"] = formataddr((self._sender_name, self._sender_email))
+        mime["To"] = message.to
+        mime["Subject"] = message.subject
+        mime["Message-ID"] = message_id
+        if message.reply_to is not None:
+            mime["Reply-To"] = message.reply_to
+        mime.set_content(message.text)
+        recipients = [address.strip() for address in message.to.split(",")]
+        try:
+            await asyncio.to_thread(self._deliver, mime, recipients)
+        except smtplib.SMTPAuthenticationError as exc:
+            raise EmailDeliveryError(
+                "smtp_auth_failed", "the SMTP server refused the login", retryable=False
+            ) from exc
+        except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused) as exc:
+            raise EmailDeliveryError(
+                "smtp_refused", "the SMTP server refused the sender or a recipient", retryable=False
+            ) from exc
+        except smtplib.SMTPResponseException as exc:
+            raise EmailDeliveryError(
+                f"smtp_{exc.smtp_code}",
+                f"the SMTP server answered {exc.smtp_code}",
+                retryable=400 <= exc.smtp_code < 500,
+            ) from exc
+        except (smtplib.SMTPException, OSError, ssl.SSLError, TimeoutError) as exc:
+            raise EmailDeliveryError(
+                "smtp_connection", f"could not send through {self._host}", retryable=True
+            ) from exc
+        return message_id
+
+    def _deliver(self, mime: MimeMessage, recipients: list[str]) -> None:
+        client: smtplib.SMTP
+        if self._security == "ssl":
+            client = smtplib.SMTP_SSL(
+                self._host,
+                self._port,
+                timeout=self._timeout_s,
+                context=ssl.create_default_context(),
+            )
+        else:
+            client = smtplib.SMTP(self._host, self._port, timeout=self._timeout_s)
+        with client:
+            if self._security == "starttls":
+                client.starttls(context=ssl.create_default_context())
+            if self._username:
+                client.login(self._username, self._password)
+            client.send_message(mime, from_addr=self._sender_email, to_addrs=recipients)
+
+
 def _message_id(raw: bytes) -> str | None:
     try:
         value = json.loads(raw.decode("utf-8"))
@@ -160,13 +252,24 @@ def _message_id(raw: bytes) -> str | None:
 
 
 def build_email_sender(settings: Settings, client: GuardedHttpClient) -> EmailSender:
-    """Brevo when a key is configured, the console otherwise."""
-    if settings.brevo_api_key is None:
-        return ConsoleEmailSender()
-    return BrevoEmailSender(
-        client,
-        api_key=settings.brevo_api_key.get_secret_value(),
-        base_url=settings.brevo_base_url,
-        sender_email=settings.email_from_address,
-        sender_name=settings.email_from_name,
-    )
+    """The sender used when a Node names no SMTP Credential: Brevo when a key is configured, else
+    the SMTP server of the `smtp_*` settings when `smtp_host` is set, else the console (the log)."""
+    if settings.brevo_api_key is not None:
+        return BrevoEmailSender(
+            client,
+            api_key=settings.brevo_api_key.get_secret_value(),
+            base_url=settings.brevo_base_url,
+            sender_email=settings.email_from_address,
+            sender_name=settings.email_from_name,
+        )
+    if settings.smtp_host:
+        return SmtpEmailSender(
+            host=settings.smtp_host,
+            port=settings.smtp_port,
+            username=settings.smtp_username,
+            password=settings.smtp_password.get_secret_value(),
+            security=settings.smtp_security,
+            sender_email=settings.email_from_address,
+            sender_name=settings.email_from_name,
+        )
+    return ConsoleEmailSender()

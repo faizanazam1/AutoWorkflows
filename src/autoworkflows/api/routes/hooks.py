@@ -32,14 +32,11 @@ async def receive_webhook(
     engine: EngineDep,
 ) -> dict[str, Any]:
     catalog = RegistryCatalog(request.app.state.node_registry)
-    quotas = request.app.state.settings.quotas()
     try:
         result = await accept_webhook(
             engine,
             catalog,
-            quotas,
             keyring=request.app.state.keyring,
-            space=request.app.state.space,
             token=token,
             method=request.method,
             headers=request.headers,

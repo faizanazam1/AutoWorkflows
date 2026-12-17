@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
-from autoworkflows.api.problems import ProblemError, quota_problem
+from autoworkflows.api.problems import ProblemError
 from autoworkflows.infra import metrics
 from autoworkflows.infra.audit import diff_summary, write_audit
 from autoworkflows.infra.schema import runs, step_attempts, step_runs, workflows
@@ -31,12 +31,10 @@ from autoworkflows.runs import (
     ReplayRefused,
     ReplayRequest,
     RunCreationError,
-    StorageFull,
     create_run,
     end_run,
     load_source_run,
 )
-from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["runs"])
 
@@ -114,10 +112,6 @@ def _creation_problem(exc: RunCreationError) -> ProblemError:
     )
 
 
-def _storage_problem(exc: StorageFull) -> ProblemError:
-    return ProblemError(503, "storage_full", "The database is full", exc.message)
-
-
 def _concurrency_problem(exc: ConcurrencyLimitReached) -> ProblemError:
     return ProblemError(429, "concurrency_limit", "Concurrency limit reached", exc.message)
 
@@ -149,7 +143,6 @@ async def start_run(
     engine: EngineDep,
 ) -> dict[str, Any]:
     catalog = RegistryCatalog(request.app.state.node_registry)
-    quotas = request.app.state.settings.quotas()
     key = body.idempotency_key
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         if key is not None:
@@ -167,18 +160,12 @@ async def start_run(
                     trigger_kind="manual",
                     trigger_payload=body.payload,
                     catalog=catalog,
-                    quotas=quotas,
-                    space=request.app.state.space,
                     idempotency_key=key,
                 )
         except RunCreationError as exc:
             raise _creation_problem(exc) from exc
-        except QuotaExceeded as exc:
-            raise quota_problem(exc) from exc
         except ConcurrencyLimitReached as exc:
             raise _concurrency_problem(exc) from exc
-        except StorageFull as exc:
-            raise _storage_problem(exc) from exc
         except IntegrityError:
             # Only the idempotency key can collide with a fresh id, so a violation is a repeat.
             existing = await _run_by_key(conn, workflow_id, key) if key is not None else None
@@ -218,7 +205,6 @@ async def _start_from_run(
 ) -> dict[str, Any]:
     """Make a Replay or a Re-run of a finished Run, and audit it. One transaction."""
     catalog = RegistryCatalog(request.app.state.node_registry)
-    quotas = request.app.state.settings.quotas()
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
         try:
             source = await load_source_run(conn, run_id, replay=action == "replay")
@@ -229,8 +215,6 @@ async def _start_from_run(
                 trigger_kind=action,
                 trigger_payload=source.trigger_payload,
                 catalog=catalog,
-                quotas=quotas,
-                space=request.app.state.space,
                 replay=ReplayRequest(source=source, points=replay_points)
                 if action == "replay"
                 else None,
@@ -240,12 +224,8 @@ async def _start_from_run(
             raise _replay_problem(exc) from exc
         except RunCreationError as exc:
             raise _creation_problem(exc) from exc
-        except QuotaExceeded as exc:
-            raise quota_problem(exc) from exc
         except ConcurrencyLimitReached as exc:
             raise _concurrency_problem(exc) from exc
-        except StorageFull as exc:
-            raise _storage_problem(exc) from exc
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,

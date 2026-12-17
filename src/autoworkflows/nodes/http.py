@@ -13,7 +13,6 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from pydantic import BaseModel, Field
 
 from autoworkflows.domain.credentials import SecretError, parse_secret
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.retries import (
     http_status_retryable,
     parse_retry_after,
@@ -54,6 +53,9 @@ class HttpConfig(BaseModel):
     # A stored credential (spec "Secrets"). Its kind decides how it is sent: bearer and basic set
     # Authorization, header sets the named header, query appends the parameter to the URL.
     credential_id: uuid.UUID | None = credential_field(("bearer", "header", "basic", "query"))
+    # Opt-in outbound rate limit: at most this many requests a minute to the same host from this
+    # Workspace (a token bucket, so a burst up to the limit is allowed). None: no limit.
+    rate_limit_per_min: int | None = Field(default=None, ge=1, le=100_000)
 
 
 def _encode_body(body: Any, headers: dict[str, str]) -> bytes | None:
@@ -93,17 +95,22 @@ class HttpNode(NodeType):
     # `select` runs over {"response": <output>}, so that is the only root its references may use.
     local_expression_roots: ClassVar[Mapping[str, str]] = {"/select": "response"}
 
-    # `aw_quota_http_per_min` requests a minute per Workspace (spec "Quotas": outbound HTTP 30/min).
-    # One bucket for every host, so the Workspace's outbound requests share it.
+    # A bucket exists only where the Node asks for one (`rate_limit_per_min`). One bucket per
+    # destination host, so a limit on one service does not slow another.
     @classmethod
-    def rate_limit_for(cls, quotas: Quotas) -> tuple[int, float] | None:
-        return (quotas.http_per_min, 60.0)
+    def rate_limit_for(cls, config: BaseModel) -> tuple[int, float] | None:
+        assert isinstance(config, HttpConfig)
+        if config.rate_limit_per_min is None:
+            return None
+        return (config.rate_limit_per_min, 60.0)
 
     @classmethod
     def rate_limit_key(cls, config: BaseModel) -> str | None:
         assert isinstance(config, HttpConfig)
-        # A URL with no host draws on no bucket, as before; every other request shares "http".
-        return "http" if urlsplit(config.url).hostname else None
+        if config.rate_limit_per_min is None:
+            return None
+        host = urlsplit(config.url).hostname
+        return f"http:{host}" if host else None
 
     async def execute(self, ctx: StepContext, config: BaseModel) -> NodeResult:
         assert isinstance(config, HttpConfig)

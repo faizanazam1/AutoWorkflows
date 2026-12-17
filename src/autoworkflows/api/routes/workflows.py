@@ -6,9 +6,8 @@ author never loses work). Its validation errors are returned with the Workflow a
 the full list from validate_graph, or [] when the draft is valid. GET, POST and PATCH return it.
 The list endpoint does not: it would validate every Draft on the page, so it leaves the field out.
 
-Two limits still refuse a save with 422 `graph_invalid`, because they protect storage: a Draft
-over the size limit (rule 9, `graph_too_large`) and a Draft over the Workspace's node quota
-(`node_quota`). A Draft that is not a JSON object is refused too.
+One limit still refuses a save with 422 `graph_invalid`, because it protects storage: a Draft
+over the size limit (rule 9, `graph_too_large`). A Draft that is not a JSON object is refused too.
 
 Publishing refuses any validation error (`_validate_draft`, used by workflow_versions.py), and so
 does Run creation. A Workflow with an invalid Draft can be saved and reloaded, but not published.
@@ -20,31 +19,29 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import insert, select, update
 
 from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
-from autoworkflows.api.problems import ProblemError, quota_problem
-from autoworkflows.domain.quotas import Quotas
+from autoworkflows.api.problems import ProblemError
 from autoworkflows.domain.validation import validate_graph
 from autoworkflows.infra.expression_references import JsonataReferences
 from autoworkflows.infra.expressions import ExpressionError, Expressions
 from autoworkflows.infra.ids import new_id
-from autoworkflows.infra.schema import APP_NOW, workflows, workspaces
-from autoworkflows.infra.settings import Settings
+from autoworkflows.infra.schema import APP_NOW, workflows
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.registry import NodeRegistry, RegistryCatalog
 from autoworkflows.runs.admission import admit_queued
-from autoworkflows.runs.quotas import QuotaExceeded
 
 router = APIRouter(tags=["workflows"])
 
 Name = Annotated[str, Field(min_length=1, max_length=100)]
 PositiveInt = Annotated[int, Field(gt=0)]
-# The upper bound is the `max_run_timeout_s` quota, which comes from settings, so update_workflow
-# checks it (_check_run_timeout) and not this model.
+# The upper bound is MAX_RUN_TIMEOUT_S, the seven days the column's CHECK allows; update_workflow
+# checks it (_check_run_timeout) so the refusal has the same shape as a request-model error.
 RunTimeoutSeconds = Annotated[int, Field(ge=1)]
+MAX_RUN_TIMEOUT_S = 604800
 OnLimit = Literal["queue", "drop"]
 
 # Fields that may be omitted but not set to null. max_concurrent_runs is nullable on purpose:
@@ -102,13 +99,8 @@ def _draft_size(draft: Any) -> int:
     return len(json.dumps(draft, separators=(",", ":")).encode("utf-8"))
 
 
-def _quotas(request: Request) -> Quotas:
-    settings: Settings = request.app.state.settings
-    return settings.quotas()
-
-
 # Codes that refuse a save outright. Every other validation error is saved with the draft.
-STORAGE_LIMIT_CODES = frozenset({"graph_too_large", "node_quota"})
+STORAGE_LIMIT_CODES = frozenset({"graph_too_large"})
 
 
 def _analyze_draft(request: Request, draft: Any) -> list[dict[str, str]]:
@@ -120,7 +112,6 @@ def _analyze_draft(request: Request, draft: Any) -> list[dict[str, str]]:
         RegistryCatalog(registry),
         raw_size_bytes=_draft_size(draft),
         analyzer=JsonataReferences(expressions),
-        node_quota=_quotas(request).nodes_per_workflow,
     )
     return [error.to_dict() for error in errors]
 
@@ -167,11 +158,9 @@ def _validate_draft(request: Request, draft: Any) -> None:
         )
 
 
-def _check_run_timeout(request: Request, run_timeout_s: int) -> None:
-    """The run timeout may not exceed the Workspace's `max_run_timeout_s` quota. Refused with the
-    same 422 shape as a request-model error."""
-    limit = _quotas(request).max_run_timeout_s
-    if run_timeout_s > limit:
+def _check_run_timeout(run_timeout_s: int) -> None:
+    """The run timeout may not exceed what the `workflows.run_timeout_s` column stores."""
+    if run_timeout_s > MAX_RUN_TIMEOUT_S:
         raise ProblemError(
             422,
             "request_invalid",
@@ -180,7 +169,7 @@ def _check_run_timeout(request: Request, run_timeout_s: int) -> None:
                 {
                     "path": "/run_timeout_s",
                     "code": "less_than_equal",
-                    "message": f"Input should be less than or equal to {limit}",
+                    "message": f"Input should be less than or equal to {MAX_RUN_TIMEOUT_S}",
                 }
             ],
         )
@@ -268,7 +257,6 @@ async def create_workflow(
     draft = body.draft if "draft" in body.model_fields_set else _default_draft()
     draft_issues = _store_draft(request, draft)
 
-    limit = _quotas(request).workflows
     stmt = (
         insert(workflows)
         .values(
@@ -280,20 +268,6 @@ async def create_workflow(
         .returning(*_COLUMNS)
     )
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
-        # Lock the Workspace row so two creates cannot both see a free slot.
-        await conn.execute(
-            select(workspaces.c.id)
-            .where(workspaces.c.id == ctx.workspace_id)
-            # NO KEY UPDATE: serializes creates without blocking claims or foreign-key checks.
-            .with_for_update(key_share=True)
-        )
-        live = (
-            await conn.execute(
-                select(func.count()).select_from(workflows).where(workflows.c.archived_at.is_(None))
-            )
-        ).scalar_one()
-        if live >= limit:
-            raise quota_problem(QuotaExceeded("workflows", limit))
         row = (await conn.execute(stmt)).mappings().one()
     return {**dict(row), "draft_issues": draft_issues}
 
@@ -308,7 +282,7 @@ async def update_workflow(
 ) -> dict[str, Any]:
     _reject_explicit_nulls(body)
     if body.run_timeout_s is not None:
-        _check_run_timeout(request, body.run_timeout_s)
+        _check_run_timeout(body.run_timeout_s)
     if body.output_expression is not None:
         _check_output_expression(request, body.output_expression)
     draft_issues: list[dict[str, str]] | None = None

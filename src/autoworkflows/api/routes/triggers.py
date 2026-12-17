@@ -32,6 +32,7 @@ from autoworkflows.triggers.cron import (
     parse_cron_config,
 )
 from autoworkflows.triggers.poll import (
+    MIN_POLL_INTERVAL_S,
     PollConfig,
     PollConfigError,
     check_expressions,
@@ -108,19 +109,13 @@ def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
         ) from exc
 
 
-def _min_interval_s(request: Request) -> int:
-    """The `min_schedule_interval_s` quota of the Workspace's settings (cron and poll Triggers)."""
-    min_interval_s: int = request.app.state.settings.quotas().min_schedule_interval_s
-    return min_interval_s
-
-
 def _validate_cron_config(
     request: Request, config: dict[str, Any]
 ) -> tuple[dict[str, Any], CronConfig, ZoneInfo]:
     """A cron config, normalised, with its parsed form and zone. A refusal is 422, with the domain
     code (cron_invalid, timezone_invalid, cron_interval_too_short) in errors[].code."""
     try:
-        parsed, zone = parse_cron_config(config, min_interval_s=_min_interval_s(request))
+        parsed, zone = parse_cron_config(config, min_interval_s=STORED_CONFIG_MIN_INTERVAL_S)
     except CronConfigError as exc:
         raise ProblemError(
             422,
@@ -136,7 +131,7 @@ def _validate_poll_config(request: Request, config: dict[str, Any]) -> PollConfi
     """A poll config, parsed and with its Expressions checked. A refusal is 422, with the domain
     code (poll_invalid, poll_interval_too_short, expression_invalid) in errors[].code."""
     try:
-        parsed = parse_poll_config(config, min_interval_s=_min_interval_s(request))
+        parsed = parse_poll_config(config, min_interval_s=MIN_POLL_INTERVAL_S)
         check_expressions(parsed, request.app.state.expressions)
     except PollConfigError as exc:
         raise ProblemError(

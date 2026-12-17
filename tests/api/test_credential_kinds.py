@@ -42,11 +42,20 @@ async def test_every_registered_kind_is_listed_with_its_fields(app_client: Async
     assert kinds["discord_webhook"]["label"] == "Discord webhook"
 
 
+def _sample_value(field: dict) -> object:
+    """A value the field's declared type and choices accept."""
+    if field["name"] == "port":
+        return "587"
+    if field["choices"]:
+        return field["choices"][0]
+    return "a-valid-value-1234"
+
+
 async def test_the_listed_fields_are_the_ones_the_credential_api_accepts(
     app_client: AsyncClient,
 ) -> None:
     for kind, spec in (await _kinds(app_client)).items():
-        secret = {f["name"]: "a-valid-value-1234" for f in spec["fields"] if f["required"]}
+        secret = {f["name"]: _sample_value(f) for f in spec["fields"] if f["required"]}
         if kind == "discord_webhook":
             secret = {"url": "https://discord.com/api/webhooks/123/abc-DEF_ghi"}
         response = await app_client.post(

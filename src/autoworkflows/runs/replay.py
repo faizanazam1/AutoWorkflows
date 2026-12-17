@@ -1,7 +1,7 @@
 """Replay and Re-run, on the runs side (spec "Cancellation, Replay and Re-run"; ticket 28).
 
 A Replay or a Re-run is a Run like any other: create_run (runs/creation.py) makes it, through
-Admission and the quotas. This module loads the Run being replayed and its Steps, and turns the
+Admission. This module loads the Run being replayed and its Steps, and turns the
 plan of domain/replay.py into the Step rows that insert_steps writes.
 
 Refusals raise ReplayRefused. Its `code` is the API problem code; the route maps it to a status.

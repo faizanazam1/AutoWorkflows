@@ -1,6 +1,7 @@
 """Retention, Guest Workspace cleanup and the hourly `prune` Job (ticket 31, spec "Data limits and
-storage"). Everything goes through the HTTP API, the engine harness and the fake clock. The few
-database reads below only confirm what the API cannot show (a deleted Workspace, a job row).
+storage"). Retention is the `retention_days` setting (30 by default). Everything goes through the
+HTTP API, the engine harness and the fake clock. The few database reads below only confirm what
+the API cannot show (a deleted Workspace, a job row).
 """
 
 from datetime import timedelta
@@ -47,7 +48,7 @@ async def _prune(harness: EngineHarness) -> None:
     await harness.run_jobs_until_idle()
 
 
-async def test_prune_deletes_finished_root_runs_older_than_seven_days(
+async def test_prune_deletes_finished_root_runs_older_than_thirty_days_by_default(
     db: TestDatabase,
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
@@ -59,10 +60,10 @@ async def test_prune_deletes_finished_root_runs_older_than_seven_days(
 
     old = await _start(client, workflow_id)
     await engine_harness.run_until_idle()
-    db.advance_time(timedelta(days=6))
+    db.advance_time(timedelta(days=29))
     recent = await _start(client, workflow_id)
     await engine_harness.run_until_idle()
-    db.advance_time(timedelta(days=2))  # `old` is 8 days past its finish, `recent` 2 days
+    db.advance_time(timedelta(days=2))  # `old` is 31 days past its finish, `recent` 2 days
 
     await _prune(engine_harness)
 
@@ -81,7 +82,7 @@ async def test_prune_keeps_runs_that_have_not_finished(
     workflow_id = await publish_workflow(client, _chain())
 
     unfinished = await _start(client, workflow_id)  # its Steps stay queued: never drained
-    db.advance_time(timedelta(days=30))
+    db.advance_time(timedelta(days=90))
 
     await _prune(engine_harness)
 
@@ -99,7 +100,7 @@ async def test_prune_deletes_a_run_with_its_steps_and_events(
     workflow_id = await publish_workflow(client, _chain())
     run_id = await _start(client, workflow_id)
     await engine_harness.run_until_idle()
-    db.advance_time(timedelta(days=8))
+    db.advance_time(timedelta(days=31))
 
     await _prune(engine_harness)
 
@@ -123,53 +124,61 @@ async def test_prune_deletes_in_batches_of_the_configured_size(
     for _ in range(5):
         run_ids.append(await _start(client, workflow_id))
         await engine_harness.run_until_idle()
-    db.advance_time(timedelta(days=8))
+    db.advance_time(timedelta(days=31))
 
     await _prune(engine_harness)
 
     assert [await _run_status(client, run_id) for run_id in run_ids] == [404] * 5
 
 
-async def test_above_seventy_percent_of_the_budget_retention_drops_to_two_days(
+async def test_retention_follows_the_setting(
     db: TestDatabase,
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
     engine_harness: EngineHarness,
     settings: Settings,
 ) -> None:
-    settings.db_storage_budget = 1000
-    settings.db_storage_used_override = 750  # 75 %: pressure
     ws = await workspace_factory.create()
     client = await as_workspace(ws.id, "owner")
     workflow_id = await publish_workflow(client, _chain())
     run_id = await _start(client, workflow_id)
     await engine_harness.run_until_idle()
-    db.advance_time(timedelta(days=3))
+    db.advance_time(timedelta(days=4))
 
+    # The default is 30 days, so a four-day-old Run is kept.
     await _prune(engine_harness)
+    assert await _run_status(client, run_id) == 200
 
+    # A shorter retention takes effect on the next prune, with no restart.
+    settings.retention_days = 3
+    db.advance_time(timedelta(hours=1))  # the next hour's prune Job
+    await _prune(engine_harness)
     assert await _run_status(client, run_id) == 404
 
 
-async def test_below_seventy_percent_a_three_day_old_run_is_kept(
+async def test_a_longer_retention_keeps_older_runs(
     db: TestDatabase,
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
     engine_harness: EngineHarness,
     settings: Settings,
 ) -> None:
-    settings.db_storage_budget = 1000
-    settings.db_storage_used_override = 690  # 69 %: normal retention
+    settings.retention_days = 90
     ws = await workspace_factory.create()
     client = await as_workspace(ws.id, "owner")
     workflow_id = await publish_workflow(client, _chain())
     run_id = await _start(client, workflow_id)
     await engine_harness.run_until_idle()
-    db.advance_time(timedelta(days=3))
+    db.advance_time(timedelta(days=60))
 
     await _prune(engine_harness)
 
     assert await _run_status(client, run_id) == 200
+
+    db.advance_time(timedelta(days=31))  # 91 days after its finish
+    await _prune(engine_harness)
+
+    assert await _run_status(client, run_id) == 404
 
 
 async def test_the_hourly_prune_job_is_enqueued_once_per_hour(

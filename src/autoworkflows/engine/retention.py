@@ -1,8 +1,7 @@
 """The `prune` Job: retention (spec "Data limits and storage").
 
 One run of prune does, in order:
-1. Measures the database (the space guard) and takes the retention from the level: 7 days, or
-   2 days above 70 % of the budget.
+1. Takes the retention from the `retention_days` setting (30 days by default).
 2. Deletes finished root Runs older than that, in batches of `batch_size`, each batch in its own
    transaction. Their Steps, attempts and events go by cascade. A Run is a root when it has no
    parent Run; its child Runs go with it.
@@ -55,9 +54,7 @@ _DELETE_FINISHED_JOBS_SQL = text(
 
 
 async def prune(ctx: JobContext) -> None:
-    async with ctx.engine.begin() as conn:
-        state = await ctx.space.refresh(conn)
-    await _delete_finished_roots(ctx, state.retention_days)
+    await _delete_finished_roots(ctx, ctx.retention_days)
     await _delete_finished_jobs(ctx)
     await prune_poll_seen_keys(
         ctx.engine,

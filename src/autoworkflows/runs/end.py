@@ -22,7 +22,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import literal_column, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs
@@ -86,9 +86,6 @@ async def end_run(
                 lease_expires_at=None,
                 finished_at=APP_NOW,
                 updated_at=APP_NOW,
-                # A Step that was running gives its Workspace slot back later, in the scheduler
-                # (engine/fairness.py), so this transaction never writes the Workspace row.
-                pending_slot_release=literal_column("step_runs.status = 'running'"),
             )
             .returning(step_runs.c.id, step_runs.c.node_key)
         )

@@ -5,10 +5,12 @@ answers every name.
 
 import ipaddress
 import socket
+from dataclasses import replace
 
 import pytest
 
 from autoworkflows.infra.http import (
+    PERMISSIVE_POLICY,
     STRICT_POLICY,
     GuardedHttpClient,
     HttpTransportError,
@@ -96,6 +98,27 @@ def test_strict_policy_is_the_empty_policy() -> None:
     assert SsrfPolicy() == STRICT_POLICY
     assert STRICT_POLICY.test_allow == frozenset()
     assert STRICT_POLICY.resolver is None
+
+
+async def test_the_permissive_policy_allows_private_addresses_and_any_port() -> None:
+    client = GuardedHttpClient(replace(PERMISSIVE_POLICY, resolver=FakeResolver()))
+
+    for url, address in [
+        ("http://127.0.0.1:8080/", "127.0.0.1"),
+        ("http://[::1]:9000/", "::1"),
+        ("http://10.0.0.5:3000/", "10.0.0.5"),
+        ("http://private.test:8443/", "10.0.0.5"),
+        ("http://metadata.test/", "169.254.169.254"),
+    ]:
+        assert str((await client.vet(url)).address) == address
+
+
+async def test_the_permissive_policy_still_refuses_what_is_not_a_plain_http_url() -> None:
+    client = GuardedHttpClient(replace(PERMISSIVE_POLICY, resolver=FakeResolver()))
+
+    for url in ["ftp://public.test/", "http://user:pw@public.test/", "http://bad_host!.test/"]:
+        with pytest.raises(SsrfBlocked):
+            await client.vet(url)
 
 
 async def _vet(url: str, records: dict[str, list[str]] | None = None) -> str:

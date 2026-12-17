@@ -14,7 +14,6 @@ dependencies = [
     "pydantic-settings",
     "httpx",
     "uuid6>=2025.0.1",
-    "argon2-cffi>=25.1.0",
     "jsonata-python>=0.7.2",
     "google-re2>=1.1.20251105",
     "cryptography>=51.0.1",

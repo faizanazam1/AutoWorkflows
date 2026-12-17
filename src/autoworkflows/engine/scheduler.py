@@ -25,7 +25,6 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from autoworkflows.engine import fairness
 from autoworkflows.infra import metrics
 from autoworkflows.infra.schema import APP_NOW, runs
 from autoworkflows.runs.end import end_run
@@ -61,18 +60,10 @@ async def scheduler_tick(
         if not await _end_next_overdue(engine, error_workflow=error_workflow):
             break
         ended += 1
-    # Running slots (ticket 41, engine/fairness.py): released for Steps cancelled while running,
-    # and recounted once a minute.
-    await fairness.release_pending_slots(engine)
-    await fairness.recount_slots(engine)
     # Cron fires need the same Run-creation dependencies as the error Workflow's Run.
     await cron.cron_tick(
         engine,
-        cron.CronContext(
-            catalog=error_workflow.catalog,
-            quotas=error_workflow.quotas,
-            space=error_workflow.space,
-        ),
+        cron.CronContext(catalog=error_workflow.catalog),
     )
     # Polling Triggers enqueue their poll Jobs (ticket 54). The Jobs make the requests.
     await poll.poll_tick(engine)

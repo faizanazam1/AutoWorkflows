@@ -21,6 +21,4 @@ async def refill_loop(ctx: JobContext) -> None:
             parent_run_id=uuid.UUID(ctx.payload["run_id"]),
             parent_step_id=uuid.UUID(ctx.payload["step_id"]),
             catalog=ctx.catalog,
-            quotas=ctx.quotas,
-            space=ctx.space,
         )

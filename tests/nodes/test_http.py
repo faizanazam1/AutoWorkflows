@@ -6,6 +6,7 @@ port is the only address allowed, and DNS is the fake resolver (tests/harness/ht
 
 import json
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -20,7 +21,8 @@ from autoworkflows.nodes.sdk import (
     StepContext,
 )
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
-from tests.harness.engine import DEFAULT_QUOTAS, EngineHarness
+from tests.harness.database import TestDatabase
+from tests.harness.engine import EngineHarness
 from tests.harness.http_server import SCRIPTED_HOST, FakeResolver, Reply, ScriptedHttpServer
 from tests.harness.workflows import edge, graph, node, publish_workflow
 
@@ -520,7 +522,6 @@ def _context(http: Any) -> StepContext:
         trigger=None,
         steps={},
         evaluate=evaluate,
-        quotas=DEFAULT_QUOTAS,
         http=http,
     )
 
@@ -593,3 +594,60 @@ async def test_select_may_only_read_the_response(
     refused = await editor.post(f"{WORKFLOWS}/{saved.json()['id']}/publish")
     assert refused.status_code == 422
     assert [error["code"] for error in refused.json()["errors"]] == ["template_unknown_root"]
+
+
+# ---- outbound rate limit: only where the Node asks for one --------------------------------------
+
+
+async def _start_fetches(
+    client: AsyncClient, url: str, count: int, **config: Any
+) -> tuple[str, list[str]]:
+    keys = [f"f{i:02d}" for i in range(count)]
+    workflow_id = await publish_workflow(
+        client, graph([node(key, "http", url=url, **config) for key in keys])
+    )
+    return await _start(client, workflow_id), keys
+
+
+async def _statuses(client: AsyncClient, run_id: str) -> dict[str, str]:
+    steps = (await client.get(f"/api/v1/runs/{run_id}/steps")).json()["items"]
+    return {step["node_key"]: step["status"] for step in steps}
+
+
+async def test_http_requests_are_not_rate_limited_unless_the_node_asks(
+    editor: AsyncClient,
+    engine_harness: EngineHarness,
+    scripted_http: ScriptedHttpServer,
+) -> None:
+    scripted_http.script("/free", Reply.json({"ok": True}))
+    run_id, keys = await _start_fetches(editor, scripted_http.url("/free"), 40)
+
+    await engine_harness.run_until_idle(500)
+
+    assert set((await _statuses(editor, run_id)).values()) == {"succeeded"}
+    assert len(scripted_http.requests("/free")) == len(keys)
+
+
+async def test_rate_limit_per_min_defers_the_requests_over_it_until_the_minute_passes(
+    editor: AsyncClient,
+    db: TestDatabase,
+    engine_harness: EngineHarness,
+    scripted_http: ScriptedHttpServer,
+) -> None:
+    scripted_http.script("/limited", Reply.json({"ok": True}))
+    run_id, keys = await _start_fetches(
+        editor, scripted_http.url("/limited"), 5, rate_limit_per_min=3
+    )
+
+    await engine_harness.run_until_idle()
+
+    statuses = await _statuses(editor, run_id)
+    assert list(statuses.values()).count("succeeded") == 3
+    assert list(statuses.values()).count("queued") == 2
+    assert len(scripted_http.requests("/limited")) == 3
+
+    db.advance_time(timedelta(seconds=60))
+    await engine_harness.run_until_idle()
+
+    assert set((await _statuses(editor, run_id)).values()) == {"succeeded"}
+    assert len(scripted_http.requests("/limited")) == len(keys)

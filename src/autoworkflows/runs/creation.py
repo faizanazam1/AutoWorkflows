@@ -19,11 +19,9 @@ from typing import Any, Literal
 from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from autoworkflows.domain.quotas import Quotas
 from autoworkflows.domain.validation import NodeCatalog, validate_graph
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import runs, workflow_versions
-from autoworkflows.infra.storage import SpaceGuard
 from autoworkflows.runs.admission import (
     admit_queued,
     insert_steps,
@@ -32,14 +30,6 @@ from autoworkflows.runs.admission import (
     run_clock,
 )
 from autoworkflows.runs.events import append_events, run_status_event
-from autoworkflows.runs.quotas import (
-    RUNS_METRIC,
-    STEPS_METRIC,
-    QuotaExceeded,
-    bump_daily,
-    daily_count,
-    next_daily_reset,
-)
 from autoworkflows.runs.replay import ReplayInsert, ReplayRequest, build_replay
 
 RunCreationCode = Literal["not_found", "workflow_archived", "not_published", "graph_invalid"]
@@ -75,15 +65,6 @@ class ChildLink:
     lineage_id: uuid.UUID
 
 
-class StorageFull(Exception):
-    """The database is above 90 % of DB_STORAGE_BUDGET, so no Run is created (ticket 31, spec
-    "Data limits and storage"). The API maps it to 503 `storage_full`. Nothing was created."""
-
-    def __init__(self) -> None:
-        self.message = "The database is full: new Runs are refused until space is freed"
-        super().__init__(self.message)
-
-
 class ConcurrencyLimitReached(Exception):
     """The Workflow is at `max_concurrent_runs` and its `on_limit` is `drop` (ticket 30). The API
     maps it to 429 `concurrency_limit`. Nothing was created."""
@@ -113,8 +94,6 @@ async def create_run(
     trigger_kind: str,
     trigger_payload: dict[str, Any],
     catalog: NodeCatalog,
-    quotas: Quotas,
-    space: SpaceGuard,
     idempotency_key: str | None = None,
     version_id: uuid.UUID | None = None,
     replay: ReplayRequest | None = None,
@@ -132,14 +111,7 @@ async def create_run(
     insert, and two creates cannot both take the last slot. Manual Runs do not check `enabled`:
     it pauses automatic Triggers only.
 
-    Daily quotas (raise QuotaExceeded, which rolls back with the caller's transaction): once
-    today's Steps reach the limit, no new Run starts, whatever its kind. A Child Run counts
-    Steps only, so it skips the Runs-per-day increment. The Run increment is taken here, in
-    the same transaction as the Run row, so a refused Run leaves no count behind. Quotas are
-    checked before Admission.
-
     Raises ConcurrencyLimitReached when the Workflow is at its cap and `on_limit` is `drop`.
-    Raises StorageFull above 90 % of the database budget (checked after the Graph, before quotas).
     """
     wf = await lock_workflow(conn, workflow_id)
     if wf is None:
@@ -175,27 +147,6 @@ async def create_run(
             "The workflow version is invalid",
             [error.to_dict() for error in errors],
         )
-
-    if (await space.state(conn)).level == "full":
-        raise StorageFull()
-    if await daily_count(conn, workspace_id, STEPS_METRIC) >= quotas.steps_per_day:
-        reset = await next_daily_reset(conn)
-        raise QuotaExceeded(
-            "steps_per_day",
-            quotas.steps_per_day,
-            resets_at=reset.resets_at,
-            retry_after_s=reset.retry_after_s,
-        )
-    if trigger_kind != "child":
-        runs_today = await bump_daily(conn, workspace_id, RUNS_METRIC, 1)
-        if runs_today > quotas.runs_per_day:
-            reset = await next_daily_reset(conn)
-            raise QuotaExceeded(
-                "runs_per_day",
-                quotas.runs_per_day,
-                resets_at=reset.resets_at,
-                retry_after_s=reset.retry_after_s,
-            )
 
     # The Replay plan, from the source Run's Steps. Its replay points are stored on the Run, so
     # Admission can plan it again if the Run is queued.

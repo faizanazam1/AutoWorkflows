@@ -123,9 +123,13 @@ class PollConfig:
         }
 
 
+# A poll interval is at least a second. (Cron fires at most once a minute by its own syntax.)
+MIN_POLL_INTERVAL_S = 1
+
+
 def parse_poll_config(raw: Mapping[str, Any], *, min_interval_s: int) -> PollConfig:
     """Validate the shape of a poll config and return it normalised. Raises PollConfigError. The
-    interval must be at least `min_interval_s` (the `min_schedule_interval_s` quota).
+    interval must be at least `min_interval_s`.
 
     The Expressions are not parsed here: check_expressions does that, so the scheduler can read a
     stored config without an Expressions instance."""

@@ -16,8 +16,8 @@ from autoworkflows.infra.clock import FakeClock
 def build_engine(url: str, *, fake_clock: FakeClock | None = None) -> AsyncEngine:
     engine = create_async_engine(
         url,
-        pool_size=5,
-        max_overflow=0,
+        pool_size=10,
+        max_overflow=10,
         pool_pre_ping=True,
     )
     if fake_clock is not None:

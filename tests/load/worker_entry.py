@@ -37,7 +37,6 @@ async def run() -> None:
         Keyring.parse(DEV_SECRET_KEYS),
         worker_id=os.environ["AW_WORKER_ID"],
         concurrency=int(os.environ["AW_CONCURRENCY"]),
-        quotas=settings.quotas(),
         public_base_url=settings.public_base_url,
         settings=settings,
     )

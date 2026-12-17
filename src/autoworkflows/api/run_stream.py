@@ -13,7 +13,6 @@ import asyncio
 import json
 import logging
 import uuid
-import weakref
 from collections import defaultdict
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, cast
@@ -69,20 +68,6 @@ def _listener_kwargs(url: URL) -> dict[str, Any]:
     }
 
 
-class StreamSlot:
-    """One of a Workspace's concurrent stream allowances. `release` is idempotent."""
-
-    def __init__(self, hub: "RunStreamHub", workspace_id: uuid.UUID) -> None:
-        self._hub = hub
-        self._workspace_id = workspace_id
-        self._released = False
-
-    def release(self) -> None:
-        if not self._released:
-            self._released = True
-            self._hub._release(self._workspace_id)  # pyright: ignore[reportPrivateUsage]
-
-
 class RunStreamHub:
     """Per-process fan-out of run_events notifications to the open streams of each Run."""
 
@@ -91,26 +76,6 @@ class RunStreamHub:
         self._listener: Any = None
         self._listener_lock = asyncio.Lock()
         self._watchers: dict[uuid.UUID, set[asyncio.Event]] = defaultdict(set)
-        self._open_streams: dict[uuid.UUID, int] = defaultdict(int)
-
-    # ---- stream allowances -------------------------------------------------------------------
-
-    def reserve(self, workspace_id: uuid.UUID, limit: int) -> StreamSlot | None:
-        """Take one of the Workspace's stream allowances, or None when it has no room left.
-
-        Synchronous, so two requests on the event loop cannot both take the last allowance.
-        """
-        if self._open_streams[workspace_id] >= limit:
-            return None
-        self._open_streams[workspace_id] += 1
-        return StreamSlot(self, workspace_id)
-
-    def _release(self, workspace_id: uuid.UUID) -> None:
-        remaining = self._open_streams[workspace_id] - 1
-        if remaining <= 0:
-            self._open_streams.pop(workspace_id, None)
-        else:
-            self._open_streams[workspace_id] = remaining
 
     # ---- notification fan-out ----------------------------------------------------------------
 
@@ -200,19 +165,16 @@ async def stream_run_events(
     *,
     engine: AsyncEngine,
     hub: RunStreamHub,
-    slot: StreamSlot,
     workspace_id: uuid.UUID,
     run_id: uuid.UUID,
     after: int,
     ping_s: float,
-    max_stream_s: float,
 ) -> AsyncIterator[str]:
     """The SSE body for one Run: every event after `after`, live, then `end` once the Run is
-    terminal and every event has been sent. Ends early after `max_stream_s`, which the client
-    resumes from its Last-Event-ID. The stream's allowance is released when the body ends.
+    terminal and every event has been sent. The server never closes a stream on a timer: it stays
+    open, with a ping every `ping_s`, until the Run ends or the client leaves.
     """
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + max_stream_s
     next_ping = loop.time() + ping_s
     wake = hub.watch(run_id)
     last = after
@@ -243,23 +205,12 @@ async def stream_run_events(
                 yield f"event: end\ndata: {json.dumps({'status': status})}\n\n"
                 return
             now = loop.time()
-            if now >= deadline:
-                return
             try:
-                await asyncio.wait_for(wake.wait(), timeout=min(next_ping, deadline) - now)
+                await asyncio.wait_for(wake.wait(), timeout=max(next_ping - now, 0.0))
             except TimeoutError:
                 now = loop.time()
-                if now >= deadline:
-                    return
                 if now >= next_ping:
                     yield ": ping\n\n"
                     next_ping = now + ping_s
     finally:
         hub.unwatch(run_id, wake)
-        slot.release()
-
-
-def release_if_never_started(body: AsyncIterator[str], slot: StreamSlot) -> None:
-    """A body that is never iterated (the client left first) never runs its `finally`, so its
-    allowance is released when the body object is collected instead."""
-    weakref.finalize(body, slot.release)

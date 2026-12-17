@@ -32,14 +32,6 @@ from tests.harness.email import RecordingEmailSender
 
 pytestmark = pytest.mark.load
 
-# Quotas raised above their defaults so that a load test is not refused by a quota. Each stays
-# within the 10x ceiling in infra/settings.py.
-LOAD_QUOTAS = {
-    "aw_quota_runs_per_day": 2000,
-    "aw_quota_steps_per_day": 20000,
-    "aw_quota_workflows": 100,
-}
-
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def load_db(postgres_server: ServerAddress) -> AsyncIterator[TestDatabase]:
@@ -81,7 +73,6 @@ def load_settings(load_db: TestDatabase, tmp_path: Path) -> Settings:
         _env_file=None,  # type: ignore[call-arg]
         database_url=load_db.owner_url,
         spa_dist_dir=tmp_path / "no-such-dist",
-        **LOAD_QUOTAS,
     )
 
 

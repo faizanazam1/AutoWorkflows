@@ -1,21 +1,27 @@
-"""SSRF-guarded outbound HTTP (spec "Outbound integrations and protection", ADR-0010).
+"""Guarded outbound HTTP (spec "Outbound integrations and protection", ADR-0010).
+
+Two policies. PERMISSIVE_POLICY is the default of a local install: `localhost`, private addresses
+and any port are allowed, so a Workflow can call the user's own services. STRICT_POLICY (the
+`HTTP_STRICT_NETWORK` setting) is the old SSRF guard: no blocked address range, ports 80 and 443
+only. Both apply the URL checks below and resolve and connect as described, so the DNS-rebinding
+protection holds in either mode.
 
 Every outbound request a Node makes goes through `GuardedHttpClient`. For each hop it:
 
 1. parses the URL with httpx and refuses credentials, schemes other than http/https, and host
    text that is not a hostname or an IP literal;
-2. resolves the host itself (an IP literal is its own only address) and checks every address:
-   one blocked or off-port address rejects the whole name, so a mix of public and private
-   records cannot be used to slip through;
+2. resolves the host itself (an IP literal is its own only address) and checks every address
+   against the policy: under the strict policy one blocked or off-port address rejects the whole
+   name, so a mix of public and private records cannot be used to slip through;
 3. connects to the first checked address by IP literal, sending the original Host header and,
    for https, the original name as SNI, so TLS verifies the name the caller asked for and no
    second DNS lookup can change the target (no DNS rebinding).
 
 Redirects are followed by hand: at most MAX_REDIRECTS, each hop repeating steps 1 to 3.
 
-Only the test fixtures pass a non-default SsrfPolicy: `test_allow` lets a scripted local server
-through, `resolver` injects fake DNS. Production code always uses STRICT_POLICY, and a test
-asserts that no source file outside tests/ constructs a policy with arguments.
+Only the test fixtures set `test_allow` (lets a scripted local server through the strict policy)
+and `resolver` (injects fake DNS). Production code picks one of the two policies below, and a test
+asserts that no source file outside tests/ builds another.
 
 IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`) are unwrapped and checked as IPv4. Other
 IPv6 transition forms (IPv4-compatible `::a.b.c.d`, 6to4 `2002::/16`, Teredo) are not unwrapped:
@@ -55,18 +61,26 @@ Resolver = Callable[[str], Awaitable[list[str]]]
 
 @dataclass(frozen=True)
 class SsrfPolicy:
-    """What the guard lets through. Production uses STRICT_POLICY and nothing else.
+    """What the guard lets through. Production uses STRICT_POLICY or PERMISSIVE_POLICY.
 
-    `test_allow` holds (ip, port) pairs that are allowed despite the block rules. Only test
-    fixtures set it. `resolver` replaces DNS (test fixtures only); it returns the address
-    strings for a name and may raise socket.gaierror for an unknown name.
+    `permissive` skips the blocked address ranges and the port rule. `test_allow` holds (ip, port)
+    pairs that are allowed despite the block rules. Only test fixtures set it. `resolver` replaces
+    DNS (test fixtures only); it returns the address strings for a name and may raise
+    socket.gaierror for an unknown name.
     """
 
+    permissive: bool = False
     test_allow: frozenset[tuple[str, int]] = frozenset()
     resolver: Resolver | None = None
 
 
 STRICT_POLICY: Final = SsrfPolicy()
+PERMISSIVE_POLICY: Final = SsrfPolicy(permissive=True)
+
+
+def policy_for(strict_network: bool) -> SsrfPolicy:
+    """The policy the `HTTP_STRICT_NETWORK` setting selects."""
+    return STRICT_POLICY if strict_network else PERMISSIVE_POLICY
 
 
 def _networks(*texts: str) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
@@ -358,6 +372,8 @@ class GuardedHttpClient:
             return None
         if getattr(address, "scope_id", None) is not None:
             return "scoped IPv6 addresses are not allowed"
+        if self._policy.permissive:
+            return None
         if is_blocked_ip(address):
             return f"the address {address} is not allowed"
         if port not in STANDARD_PORTS:

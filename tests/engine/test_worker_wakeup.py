@@ -16,7 +16,7 @@ from autoworkflows.infra.settings import DEV_SECRET_KEYS
 from autoworkflows.nodes.registry import NodeRegistry
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
 from tests.harness.database import TestDatabase
-from tests.harness.engine import DEFAULT_QUOTAS, PUBLIC_BASE_URL
+from tests.harness.engine import PUBLIC_BASE_URL
 from tests.harness.workflows import edge, graph, node, publish_workflow
 
 
@@ -41,7 +41,6 @@ async def test_a_new_run_wakes_a_listening_worker_well_before_the_fallback_poll(
         expressions,
         Keyring.parse(DEV_SECRET_KEYS),
         worker_id="wakeup",
-        quotas=DEFAULT_QUOTAS,
         public_base_url=PUBLIC_BASE_URL,
     )
     stop = asyncio.Event()

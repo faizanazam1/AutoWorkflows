@@ -37,8 +37,7 @@ from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, poll_seen_keys, triggers
 from autoworkflows.nodes.http import bind_credential, parse_body
 from autoworkflows.nodes.sdk import Fail, OutboundBlocked, OutboundTransportError
-from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, StorageFull, create_run
-from autoworkflows.runs.quotas import QuotaExceeded
+from autoworkflows.runs import ConcurrencyLimitReached, RunCreationError, create_run
 from autoworkflows.triggers.cron import STORED_CONFIG_MIN_INTERVAL_S, workflow_runnable
 from autoworkflows.triggers.poll import (
     KIND,
@@ -58,7 +57,7 @@ __all__ = ["KIND", "poll_trigger"]
 
 POLL_TIMEOUT_S = 30.0
 # Refusals that stop the Runs of this poll. The keys not yet started are picked up by a later poll.
-_REFUSALS = (ConcurrencyLimitReached, QuotaExceeded, RunCreationError, StorageFull)
+_REFUSALS = (ConcurrencyLimitReached, RunCreationError)
 
 
 @dataclass(frozen=True)
@@ -340,8 +339,6 @@ async def _start_one(
                     trigger_kind="poll",
                     trigger_payload={"item": cand.item, "key": cand.payload_key},
                     catalog=ctx.catalog,
-                    quotas=ctx.quotas,
-                    space=ctx.space,
                     idempotency_key=run_idempotency_key(trigger_id, cand.key),
                 )
         except IntegrityError:

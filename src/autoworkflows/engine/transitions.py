@@ -34,12 +34,11 @@ from autoworkflows.engine.waits import WaitToken
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.failpoints import failpoint
 from autoworkflows.infra.schema import APP_NOW, runs, step_attempts, step_runs, workflow_versions
-from autoworkflows.infra.workspace_slots import release_running_slots
 from autoworkflows.nodes.sdk import Complete, Fail, NodeResult, RetryPolicy, Suspend
 from autoworkflows.runs.admission import admit_queued, lock_workflow
 from autoworkflows.runs.approvals import APPROVAL_TIMEOUT, open_approval, time_out_approval
 from autoworkflows.runs.children import spawn_child_runs, wake_parent
-from autoworkflows.runs.creation import ConcurrencyLimitReached, RunCreationError, StorageFull
+from autoworkflows.runs.creation import ConcurrencyLimitReached, RunCreationError
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext, fire_error_workflow
 from autoworkflows.runs.events import (
     NewEvent,
@@ -47,7 +46,6 @@ from autoworkflows.runs.events import (
     run_status_event,
     step_status_event,
 )
-from autoworkflows.runs.quotas import QuotaExceeded
 
 # "completed": the Step's result is recorded and the Run is still going. "finalized": the same
 # transaction also finalized the Run (the trace root is emitted for that one). "fenced": nothing
@@ -308,9 +306,6 @@ async def complete_step(
         )
         if refusal is not None:
             await append_events(conn, claimed.run_id, claimed.workspace_id, [refusal])
-    # 9. The Step left `running`: give its Workspace slot back. Last, so no lock is taken after it
-    # (engine-design.md "Fair scheduling").
-    await release_running_slots(conn, claimed.workspace_id)
     if any_queued or woke_parent:
         await conn.execute(text("SELECT pg_notify('step_ready', '')"))
     return "finalized" if finalized else "completed"
@@ -391,11 +386,9 @@ async def _wait_for_children(
                 node_key=claimed.node_key,
                 children=result.spawn_children,
                 catalog=error_workflow.catalog,
-                quotas=error_workflow.quotas,
-                space=error_workflow.space,
             )
-    except (RunCreationError, QuotaExceeded, StorageFull, ConcurrencyLimitReached) as exc:
-        message = exc.title() if isinstance(exc, QuotaExceeded) else exc.message
+    except (RunCreationError, ConcurrencyLimitReached) as exc:
+        message = exc.message
         return Fail("child_refused", f"a Child Run could not be started: {message}")
 
     await conn.execute(
@@ -419,7 +412,6 @@ async def _wait_for_children(
             )
         ],
     )
-    await release_running_slots(conn, claimed.workspace_id)
     return "completed"
 
 
@@ -558,7 +550,6 @@ async def _suspend(
             )
         ],
     )
-    await release_running_slots(conn, claimed.workspace_id)
     return "completed"
 
 
@@ -633,7 +624,6 @@ async def _schedule_retry(
             )
         ],
     )
-    await release_running_slots(conn, claimed.workspace_id)
     return "completed"
 
 

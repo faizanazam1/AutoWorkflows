@@ -137,7 +137,7 @@ async def test_a_poll_trigger_is_created_due_now_and_shows_no_url(
     assert datetime.fromisoformat(trigger["next_fire_at"]) == START
 
 
-async def test_an_interval_under_five_minutes_is_refused(
+async def test_an_interval_under_one_second_is_refused(
     scripted_http: ScriptedHttpServer,
     workspace_factory: WorkspaceFactory,
     as_workspace: AsWorkspace,
@@ -147,7 +147,7 @@ async def test_an_interval_under_five_minutes_is_refused(
 
     short = await editor.post(
         f"{WORKFLOWS}/{workflow_id}/triggers",
-        json={"kind": "poll", "config": _config(scripted_http.url(ITEMS_PATH), interval_s=299)},
+        json={"kind": "poll", "config": _config(scripted_http.url(ITEMS_PATH), interval_s=0)},
     )
     assert short.status_code == 422, short.text
     assert short.json()["code"] == "invalid_trigger_config"
@@ -155,7 +155,7 @@ async def test_an_interval_under_five_minutes_is_refused(
 
     minimum = await editor.post(
         f"{WORKFLOWS}/{workflow_id}/triggers",
-        json={"kind": "poll", "config": _config(scripted_http.url(ITEMS_PATH), interval_s=300)},
+        json={"kind": "poll", "config": _config(scripted_http.url(ITEMS_PATH), interval_s=1)},
     )
     assert minimum.status_code == 201, minimum.text
 
