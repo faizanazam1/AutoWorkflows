@@ -546,7 +546,7 @@ describe("leaving playback", () => {
     await waitFor(() => expect(tile("a").dataset.status).toBe("running"));
 
     await userEvent.click(
-      screen.getByRole("button", { name: "Add a step after a" }),
+      screen.getByRole("button", { name: "Add a step after yes" }),
     );
     await userEvent.click(
       await screen.findByRole("option", { name: /^Transform/ }),
