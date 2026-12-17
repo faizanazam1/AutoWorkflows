@@ -84,11 +84,13 @@ export function DeadLetterPage() {
                 <td className="max-w-xs truncate text-danger">
                   {errorSummary(item.error)}
                 </td>
-                <td>{timeText(item.failed_at)}</td>
+                <td className="whitespace-nowrap">
+                  {timeText(item.failed_at)}
+                </td>
                 <td>
                   <Link
                     to={`/runs/${item.run_id}`}
-                    className="text-brand hover:underline"
+                    className="whitespace-nowrap text-brand hover:underline"
                   >
                     View run
                   </Link>
