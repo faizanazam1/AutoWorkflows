@@ -27,6 +27,21 @@ const WORKFLOW: Workflow = {
   updated_at: "2026-12-06T00:00:00Z",
 };
 
+const GRAPH = {
+  schema_version: 1,
+  nodes: [
+    { key: "hook", type: "webhook.trigger", type_version: 1, config: {} },
+    {
+      key: "send",
+      type: "discord.send",
+      type_version: 1,
+      name: "Notify",
+      config: {},
+    },
+  ],
+  edges: [{ id: "e1", from: "hook", port: "main", to: "send" }],
+};
+
 interface StubVersion {
   id: string;
   version_no: number;
@@ -34,16 +49,8 @@ interface StubVersion {
 }
 
 const VERSIONS: StubVersion[] = [
-  {
-    id: "v2",
-    version_no: 2,
-    created_at: "2026-12-05T10:00:00Z",
-  },
-  {
-    id: "v1",
-    version_no: 1,
-    created_at: "2026-12-04T09:00:00Z",
-  },
+  { id: "v2", version_no: 2, created_at: "2026-12-05T10:00:00Z" },
+  { id: "v1", version_no: 1, created_at: "2026-12-04T09:00:00Z" },
 ];
 
 function listing(items: StubVersion[]) {
@@ -81,6 +88,13 @@ function stubVersions(
     "GET /api/v1/workflows/wf1": () => jsonResponse(200, WORKFLOW),
     "GET /api/v1/workflows/wf1/versions": () =>
       jsonResponse(200, listing(options.versions ?? VERSIONS)),
+    "GET /api/v1/workflows/wf1/versions/v1": () =>
+      jsonResponse(200, {
+        ...listing(VERSIONS).items[1],
+        graph: GRAPH,
+        output_expression: null,
+        is_active: false,
+      }),
     "POST /api/v1/workflows/wf1/rollback":
       options.rollback ??
       (() => jsonResponse(200, { ...WORKFLOW, active_version_id: "v1" })),
@@ -120,11 +134,26 @@ describe("version history", () => {
       ).getByRole("button", { name: /roll back to this version/i }),
     ).not.toBeNull();
   });
+
+  it("shows a read-only graph of a version when it is opened", async () => {
+    stubVersions();
+    const user = userEvent.setup();
+    renderVersions();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Show graph of version 1" }),
+    );
+
+    const picture = await screen.findByRole("img", {
+      name: "Graph of version 1, read only",
+    });
+    expect(picture).toBeTruthy();
+    expect(await screen.findByText("Notify")).toBeTruthy();
+  });
 });
 
 describe("rolling back", () => {
   it("re-publishes the chosen version after the author confirms", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     const calls = stubVersions();
     renderVersions();
     const user = userEvent.setup();
@@ -132,15 +161,19 @@ describe("rolling back", () => {
     await user.click(
       await screen.findByRole("button", { name: /roll back to this version/i }),
     );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Version 1");
+    await user.click(within(dialog).getByRole("button", { name: "Roll back" }));
 
-    expect(window.confirm).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(calls.some((call) => call.method === "POST")).toBe(true),
+    );
     const rollback = calls.find((call) => call.method === "POST");
     expect(rollback?.url).toContain("/api/v1/workflows/wf1/rollback");
     expect(rollback?.body).toEqual({ version_id: "v1" });
   });
 
   it("does nothing when the author cancels the confirmation", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
     const calls = stubVersions();
     renderVersions();
     const user = userEvent.setup();
@@ -148,13 +181,16 @@ describe("rolling back", () => {
     await user.click(
       await screen.findByRole("button", { name: /roll back to this version/i }),
     );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Cancel",
+      }),
+    );
 
-    expect(window.confirm).toHaveBeenCalledTimes(1);
     expect(calls.some((call) => call.method === "POST")).toBe(false);
   });
 
   it("shows the server's refusal and keeps the list", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     stubVersions({
       rollback: () =>
         problemResponse(404, "not_found", "Workflow version not found"),
@@ -164,6 +200,11 @@ describe("rolling back", () => {
 
     await user.click(
       await screen.findByRole("button", { name: /roll back to this version/i }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Roll back",
+      }),
     );
 
     expect((await screen.findByRole("alert")).textContent).toContain(

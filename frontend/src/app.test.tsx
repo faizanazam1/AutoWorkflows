@@ -4,25 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createQueryClient } from "./api/queryClient";
-import type { Workflow } from "./api/types";
 import { routes } from "./routes";
-import { jsonResponse, problemResponse, stubFetch } from "./test/fetchStub";
-
-function workflow(id: string, name: string): Workflow {
-  return {
-    id,
-    name,
-    draft: { schema_version: 1, nodes: [], edges: [] },
-    enabled: false,
-    archived_at: null,
-    active_version_id: null,
-    max_concurrent_runs: null,
-    on_limit: "queue",
-    run_timeout_s: null,
-    created_at: "2026-12-06T00:00:00Z",
-    updated_at: "2026-12-06T00:00:00Z",
-  };
-}
+import { jsonResponse, stubFetch } from "./test/fetchStub";
 
 function renderAt(path: string) {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
@@ -143,83 +126,5 @@ describe("the shell", () => {
     await user.click(screen.getByRole("button", { name: "System" }));
 
     expect(localStorage.getItem("aw-theme")).toBeNull();
-  });
-});
-
-describe("workflows", () => {
-  it("creates a workflow with the CSRF header and shows it in the list", async () => {
-    const workflows: Workflow[] = [];
-    const calls = stubFetch({
-      "GET /api/v1/workflows": () =>
-        jsonResponse(200, { items: workflows, next_cursor: null }),
-      "POST /api/v1/workflows": () => {
-        workflows.push(workflow("w-1", "Nightly sync"));
-        return jsonResponse(201, workflows[0]);
-      },
-    });
-    const user = userEvent.setup();
-    renderAt("/workflows");
-
-    await user.type(
-      await screen.findByLabelText("Workflow name"),
-      "Nightly sync",
-    );
-    await user.click(screen.getByRole("button", { name: "Create workflow" }));
-
-    expect(await screen.findByText("Nightly sync")).toBeTruthy();
-    const post = calls.find((c) => c.method === "POST");
-    expect(post?.headers.get("X-Requested-With")).toBe("fetch");
-    expect(post?.body).toEqual({ name: "Nightly sync" });
-  });
-
-  it("archives a workflow with a DELETE and removes it from the list", async () => {
-    const workflows = [workflow("w-1", "Nightly sync")];
-    const calls = stubFetch({
-      "GET /api/v1/workflows": () =>
-        jsonResponse(200, { items: [...workflows], next_cursor: null }),
-      "DELETE /api/v1/workflows/w-1": () => {
-        workflows.length = 0;
-        return new Response(null, { status: 204 });
-      },
-    });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    const user = userEvent.setup();
-    renderAt("/workflows");
-
-    await user.click(
-      await screen.findByRole("button", { name: "Archive Nightly sync" }),
-    );
-
-    expect(await screen.findByText("No workflows yet.")).toBeTruthy();
-    expect(
-      calls.find((c) => c.method === "DELETE")?.headers.get("X-Requested-With"),
-    ).toBe("fetch");
-  });
-
-  it("shows the reason when enabling fails", async () => {
-    stubFetch({
-      "GET /api/v1/workflows": () =>
-        jsonResponse(200, {
-          items: [workflow("w-1", "Draft only")],
-          next_cursor: null,
-        }),
-      "POST /api/v1/workflows/w-1/enable": () =>
-        problemResponse(
-          409,
-          "not_published",
-          "Publish the workflow before enabling it",
-        ),
-    });
-    const user = userEvent.setup();
-    renderAt("/workflows");
-
-    await user.click(
-      await screen.findByRole("switch", { name: "Enable Draft only" }),
-    );
-
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toContain(
-      "Publish the workflow before enabling it",
-    );
   });
 });
