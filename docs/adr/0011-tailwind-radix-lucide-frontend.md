@@ -1,0 +1,5 @@
+# The frontend uses Tailwind, Radix UI primitives and Lucide icons
+
+The first frontend was plain CSS with no component library, a rule set when the UI was meant to come second and to fit a three-week limit. It produced an editor that looked unfinished and could not support the interactions a workflow editor needs (a searchable node picker, slide-over panels, popovers, a command palette, tooltips). We replaced the rule with Tailwind CSS (design tokens in one stylesheet, dark-first with a light theme), Radix UI primitives written in the shadcn/ui style, and Lucide icons. React Flow, TanStack Query, react-jsonschema-form and the generated API types stay.
+
+The cost is a larger dependency set and a build that is no longer free of tooling, in exchange for accessible overlays, consistent focus handling and a theme that both modes share. Components are copied into the repository (`src/components/ui/`), not imported from a styled kit, so they can be changed. Replacing Tailwind later would mean rewriting every class name, which is why this is recorded.

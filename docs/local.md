@@ -1,8 +1,10 @@
 # Running AutoWorkflows locally
 
-AutoWorkflows runs on one machine only; it is not deployed anywhere ([ADR-0010](adr/0010-local-only-no-deployment.md)). The README's quickstart starts it. This page covers its settings, observability, measuring memory and rotating the encryption key.
+AutoWorkflows runs on one machine only; it is not deployed anywhere ([ADR-0010](adr/0010-local-only-no-deployment.md)). The README's quickstart starts it. This page covers its settings, observability and rotating the encryption key.
 
-The image runs `alembic upgrade head` and then uvicorn on `$PORT`, with `AW_ROLE=all`. The health endpoint is `GET /api/v1/health`. It returns 200 with `{"status":"ok","app":"ok","database":"ok"}` and 503 when the database is unreachable.
+The image runs `alembic upgrade head` and then uvicorn on `$PORT`, with `AW_ROLE=all`. The health endpoint is `GET /api/v1/health`. It returns 200 with `{"status":"ok","app":"ok","database":"ok"}` and 503 when the database is unreachable. `GET /api/v1/system` returns the version and the same health summary, and answers 200 even when the database is down (the About box in Settings uses it).
+
+There is no login ([ADR-0012](adr/0012-no-accounts-single-local-owner.md)). Opening http://localhost:8000 lands on the dashboard. The app is protected by where it listens: compose publishes the port on `127.0.0.1` only, and `/api` and the SPA refuse a Host header that is not `localhost`, `127.0.0.1` or `[::1]`. Webhook URLs and Wait resume URLs (`/hooks/...`) are exempt from that check so tunnels work.
 
 ## Settings
 
@@ -10,15 +12,20 @@ The image runs `alembic upgrade head` and then uvicorn on `$PORT`, with `AW_ROLE
 
 - `SECRET_KEYS` is a comma-separated list of `vN:<base64>` entries, each key 32 random bytes. The first entry encrypts new credentials, and every entry decrypts. The app refuses to start when it is unset or malformed, and when the keys cannot decrypt its canary row. The value in `.env.example` and `docker-compose.yml` is public, which is fine for local data. Losing every key that encrypted stored credentials makes them unreadable.
 - `DATABASE_URL` belongs to the migration owner. The app connects as the `aw_api` and `aw_engine` roles, which migration 0002 creates with `AW_API_DB_PASSWORD` and `AW_ENGINE_DB_PASSWORD`. The migration needs superuser rights because it creates roles with `BYPASSRLS`.
-- `PUBLIC_BASE_URL` (default `http://localhost:8000`) is the origin that webhook URLs, Wait resume URLs, email links and the error workflow's `run_url` are built from.
-- Optional: `LOG_LEVEL` (default `INFO`), `RSS_WARN_MB` (default `250`), `RSS_CHECK_INTERVAL_S` (default `30`), `SHUTDOWN_GRACE_S` (default `25`: on shutdown the worker waits this long for running Steps before abandoning them to lease recovery).
-- Quotas are set with `AW_QUOTA_<NAME>` variables (design doc, section 8.7). None can be unlimited.
+- `PUBLIC_BASE_URL` (default `http://localhost:8000`) is the origin that webhook URLs, Wait resume URLs and the error workflow's `run_url` are built from. Set it to your tunnel's address when a service outside your machine must call a webhook.
+- `AW_ALLOWED_HOSTS` (default empty): extra Host names, comma-separated, that `/api` and the SPA accept, for example the name of a reverse proxy you put in front of the app yourself.
+- `RETENTION_DAYS` (default `30`): how long finished Runs are kept before the hourly prune Job deletes them.
+- `WORKER_CONCURRENCY` (default `16`): Steps one worker runs at once.
+- `HTTP_STRICT_NETWORK` (default `false`): the HTTP node may call any address and port, including `localhost` and private networks. Set `true` to allow only ports 80 and 443 on public addresses.
+- Optional: `LOG_LEVEL` (default `INFO`), `SHUTDOWN_GRACE_S` (default `25`: on shutdown the worker waits this long for running Steps before abandoning them to lease recovery).
 
-Postgres runs with `max_connections=20`, `shared_buffers=64MB` and `work_mem=2MB`, set on its command line in `docker-compose.yml`. These values come from the former hosted plan's memory budget (ADR-0010, "Decisions that came from the hosted plan"). One `all` process uses at most 12 connections.
+Postgres in compose runs with its default settings. One `all` process has two connection pools, each with 10 connections and up to 10 more under load, plus a few LISTEN connections.
 
 ### Email
 
-Without `BREVO_API_KEY`, email is written to the log, which is the normal local setup. To send real email, set `BREVO_API_KEY` and an `EMAIL_FROM_ADDRESS` that is a sender verified with Brevo (the default `noreply@example.com` is not). `EMAIL_FROM_NAME` (default `AutoWorkflows`) and `EMAIL_REPLY_TO` are optional. The platform budget is 250 Workflow emails and 50 account emails a day (`AW_PLATFORM_EMAILS_WORKFLOW_PER_DAY`, `AW_PLATFORM_EMAILS_ACCOUNT_PER_DAY`).
+The Email node picks its transport in this order: the `smtp` Credential chosen on the Node, then Brevo when `BREVO_API_KEY` is set, then the fallback `SMTP_HOST` (compose sets it to the local mail catcher), then the log. Any recipient is allowed; the Node's `to` field takes one or more addresses.
+
+The compose file starts a mail catcher (Mailpit). Its web page is at http://127.0.0.1:8025. To send through it from an Email node, create an `smtp` Credential on the Credentials page with host `mailcatcher`, port `1025` and security `none`. To send real email, use the Credential form with your provider's SMTP host, or set `BREVO_API_KEY` and an `EMAIL_FROM_ADDRESS` that is a sender verified with Brevo (the default `noreply@example.com` is not). `EMAIL_FROM_NAME` (default `AutoWorkflows`) and `EMAIL_REPLY_TO` are optional. SMTP settings for the fallback server are `SMTP_HOST`, `SMTP_PORT` (default 1025), `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_SECURITY` (`none`, `starttls` or `ssl`).
 
 ## Observability
 
@@ -42,17 +49,6 @@ Then open Grafana at http://localhost:3000 (`admin` / `admin`), Jaeger at http:/
 
 Metrics reach Prometheus after the first export interval, which is 15 s in compose. The dashboard shows queue depth, queue lag, Attempt duration, Attempt errors, lease expiries, deferrals and Run outcomes.
 
-## Measuring memory
-
-Results go in `docs/design.md`, section 9 (Measured limits).
-
-**App RSS.** The watchdog logs a WARNING when the process RSS exceeds `RSS_WARN_MB`, checked every `RSS_CHECK_INTERVAL_S` (30 s). It reads `/proc/self/status`, so it works only on Linux (inside the container). To read values below 250 MB, set `RSS_WARN_MB=1` for the app in `docker-compose.yml`, recreate it (`docker compose up -d app`), and read the `RSS <n> MB exceeds the 1.0 MB warning threshold` lines in `docker compose logs app`. Set it back afterwards.
-
-- Idle: no requests for 10 minutes, then record the RSS.
-- Loaded: run a steady load for 2 minutes, for example `seq 3000 | xargs -P 20 -I{} curl -s -o /dev/null http://localhost:8000/api/v1/health`, and record the RSS at the end.
-
-**Container memory.** `docker stats --no-stream` shows the memory of the app and Postgres containers. These are container numbers, so they are not directly comparable with the process RSS. For an app run from the checkout on Linux, read `VmRSS` from `/proc/<pid>/status` for the Python uvicorn process (not the `uv` wrapper).
-
 ## Rotating the encryption key
 
 Rotation needs no downtime. The keyring keeps every key until no row uses the old one (spec "Secrets").
@@ -75,4 +71,5 @@ A process still running the old keyring after step 2 can write a row under the o
 
 - No backups. `docker compose down -v` deletes the database volume.
 - The app runs migrations on every start (`alembic upgrade head`), so a failing migration stops the container from starting.
-- The app port is published on all interfaces (`8000:8000`), and the app trusts `X-Forwarded-For` from any peer, a leftover from running behind a proxy (ADR-0010). Other machines on your network can reach it; bind it to `127.0.0.1:8000:8000` if that matters.
+- A database created by an older version of the app that had accounts keeps its old Workspaces, which the app no longer reaches. Reset it with `docker compose down -v`.
+- Nothing limits what a Workflow can do except the machine: there are no quotas, and the HTTP node can reach your local network.

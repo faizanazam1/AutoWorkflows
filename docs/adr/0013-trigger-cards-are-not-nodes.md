@@ -1,0 +1,5 @@
+# Trigger cards are drawn on the canvas but are not Nodes
+
+A Workflow can have several Triggers (webhook, schedule, polling), and a manual start, and the Triggers are stored in their own table, not in the graph. n8n shows the trigger as the first node. We show each Trigger as a card to the left of the Root Nodes, with a dashed link to each of them, so the editor looks the same, but a card is a second canvas node kind that exists only in the browser. It is never written into the Draft, its position is kept in the browser's view state, and it talks to the Trigger API. The always-present manual card is not a stored Trigger at all.
+
+The alternative, making Triggers real graph Nodes, would have changed the Workflow Version schema, validation, the engine's Root Node rule and every stored graph. Keeping them apart keeps the glossary's distinction (a Node is an element of the graph; a Trigger starts Runs) and leaves the engine untouched. The cost is that the dashed link is drawn, not stored, so it cannot be edited.

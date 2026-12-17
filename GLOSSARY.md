@@ -5,7 +5,7 @@ A workflow orchestration engine. Users define Workflows as graphs of Nodes, and 
 ## Definition
 
 **Workspace**:
-The tenant unit. Every Workflow, Run and Credential belongs to exactly one Workspace.
+The tenant unit. Every Workflow, Run and Credential belongs to exactly one Workspace. The app has no accounts, so exactly one Workspace exists and the UI never shows it.
 _Avoid_: Tenant, organization, account
 
 **Workflow**:
@@ -28,9 +28,9 @@ _Avoid_: Deploy, activate, save
 A Run started from the editor against a snapshot of the Draft. The snapshot is a hidden Workflow Version.
 _Avoid_: Dry run, preview run
 
-**Guest Workspace**:
-A throwaway Workspace created by the one-click demo, with sample Workflows. It expires 24 hours after its last activity.
-_Avoid_: Demo account, sandbox
+**Starter workflow**:
+A ready-made example Workflow offered when creating a new one. Choosing one makes an ordinary, unpublished Workflow from it.
+_Avoid_: Template (that word means a `{{ Expression }}` config value), sample, demo
 
 **Body Workflow**:
 An ordinary Workflow that a Loop or Sub-workflow Node runs as Child Runs. The version it runs is pinned when the parent is published.
@@ -130,7 +130,7 @@ _Avoid_: Sleeping, parked
 A one-time secret that resumes one waiting Step, either through its resume URL or as an Approval decision.
 
 **Approval**:
-A Step suspended until a Workspace editor approves or rejects it.
+A Step suspended until the user approves or rejects it.
 
 **Run event**:
 One append-only entry in a Run's timeline: a status change of the Run or a Step, or a log line. Live updates are a stream of Run events.

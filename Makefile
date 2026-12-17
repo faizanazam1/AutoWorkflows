@@ -5,7 +5,7 @@ test: test-python test-frontend
 test-python:
 	uv run pytest
 
-# Queue throughput, webhook intake and the noisy-tenant lag (tests/load). Real clock, several
+# Queue throughput and webhook intake (tests/load). Real clock, several
 # worker processes, Docker for Postgres. Not part of `make test` or CI. Results: docs/design.md 9.
 load:
 	uv run pytest -m load tests/load -s -q

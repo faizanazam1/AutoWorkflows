@@ -1,14 +1,13 @@
 # AutoWorkflows
 
-A multi-tenant workflow engine with a visual editor. Workflows are graphs of Nodes (HTTP,
+A workflow engine with an n8n-style visual editor. Workflows are graphs of Nodes (HTTP,
 Transform, Condition, Delay, Wait, Approval, Loop, Sub-workflow, Email, Discord). Each Run is
 durable: its Steps are queued in Postgres, retried with backoff, and recovered after a crash, and
 every Step's status and output is recorded in an append-only event log that the UI streams live.
 
 It runs locally only, on your own machine. There is no deployment
-([ADR-0010](docs/adr/0010-local-only-no-deployment.md)). Some parts of the design (the memory
-budget, quotas, Guest Workspaces, multi-tenancy) were shaped by an earlier plan to host it as a
-public demo; ADR-0010 lists them.
+([ADR-0010](docs/adr/0010-local-only-no-deployment.md)) and no login: you open it and start
+building ([ADR-0012](docs/adr/0012-no-accounts-single-local-owner.md)).
 
 ## Quickstart
 
@@ -18,9 +17,10 @@ You need Docker, [uv](https://docs.astral.sh/uv/) with Python 3.12, and Node.js 
 docker compose up --build
 ```
 
-Then open http://localhost:8000 and choose "Try the demo". You get a Guest Workspace with sample
-Workflows. Open one, press "Test run", and follow the Run's timeline. The samples need no
-credentials, email or network access. The database is Postgres 17, and it is reset by
+Then open http://localhost:8000. You land on the dashboard. Choose "Starter workflows" to create
+an example, open it, press "Test workflow", and watch the Run play back on the canvas. The
+starters need no credentials, email or network access. Mail sent by Email nodes is caught by a
+local mail catcher at http://127.0.0.1:8025. The database is Postgres 17, and it is reset by
 `docker compose down -v`.
 
 Run the tests:
@@ -35,9 +35,9 @@ make typecheck     # pyright
   Run `cd frontend && npm ci` once before `make test`, so the frontend tests have their packages.
 - The fault-injection suite (`tests/faults`) runs real worker processes that are killed at
   failpoints. It is part of `make test`.
-- `make load` runs the queue, webhook-intake and noisy-tenant measurements (about 3 minutes). It is
+- `make load` runs the queue and webhook-intake measurements (about 3 minutes). It is
   not part of `make test`. Its results are in [docs/design.md](docs/design.md), section 9.
-- `npm run e2e` in `frontend/` runs the Playwright smoke test against a running app on
+- `npm run e2e` in `frontend/` runs the Playwright flows (create a Workflow, add nodes, run a Test Run, send email to the catcher) against a running app on
   http://localhost:8000. Set `SMOKE_BASE_URL` for another origin. Set `PLAYWRIGHT_CHROMIUM_PATH` to
   use an installed Chromium instead of the Playwright one. CI runs it after `docker compose up --build`.
 - To see traces and dashboards, start the opt-in observability profile:
@@ -48,8 +48,7 @@ make typecheck     # pyright
 
 - [docs/design.md](docs/design.md): the design doc. Section 7 maps each guarantee to its mechanism,
   its gap and the test that proves it.
-- [docs/local.md](docs/local.md): settings, email, observability, measuring memory and rotating the
-  encryption key.
+- [docs/local.md](docs/local.md): settings, email, observability and rotating the encryption key.
 - [docs/adr/](docs/adr/): the architecture decision records, including the trade-offs.
 - [GLOSSARY.md](GLOSSARY.md): the vocabulary (Workflow, Version, Run, Step, Attempt, and so on).
 
