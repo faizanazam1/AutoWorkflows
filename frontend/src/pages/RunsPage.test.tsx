@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it } from "vitest";
 import { createQueryClient } from "../api/queryClient";
-import type { RunListItem } from "../api/types";
+import type { RunListRow as RunListItem } from "../api/runs";
 import { routes } from "../routes";
 import { jsonResponse, stubFetch } from "../test/fetchStub";
 
@@ -116,5 +116,71 @@ describe("the Run history", () => {
       .at(-1);
     expect(last?.url).toContain("status=failed");
     expect(last?.url).toContain("workflow_id=wf-orders");
+  });
+
+  it("narrows by trigger kind and time on the pages read, and links the child runs of one parent", async () => {
+    const recent = new Date(Date.now() - 600_000).toISOString();
+    stubFetch({
+      "GET /api/v1/workflows": () =>
+        jsonResponse(200, { items: [], next_cursor: null }),
+      "GET /api/v1/runs": () =>
+        jsonResponse(200, {
+          items: [
+            item("r1", "Orders", {
+              trigger_kind: "webhook",
+              created_at: recent,
+            }),
+            item("r2", "Orders", { trigger_kind: "cron", created_at: recent }),
+            item("r3", "Orders", {
+              trigger_kind: "webhook",
+              created_at: "2020-01-01T00:00:00Z",
+            }),
+          ],
+          next_cursor: null,
+        }),
+    });
+    renderRuns();
+    await screen.findAllByRole("link", { name: /Open run of Orders/ });
+    expect(
+      screen.getAllByRole("link", { name: /Open run of Orders/ }),
+    ).toHaveLength(3);
+
+    await userEvent.selectOptions(screen.getByLabelText("Trigger"), "webhook");
+    expect(
+      screen.getAllByRole("link", { name: /Open run of Orders/ }),
+    ).toHaveLength(2);
+
+    await userEvent.selectOptions(screen.getByLabelText("Time"), "24h");
+    expect(
+      screen.getAllByRole("link", { name: /Open run of Orders/ }),
+    ).toHaveLength(1);
+  });
+
+  it("shows only the child runs of the parent named in the address", async () => {
+    stubFetch({
+      "GET /api/v1/workflows": () =>
+        jsonResponse(200, { items: [], next_cursor: null }),
+      "GET /api/v1/runs": () =>
+        jsonResponse(200, {
+          items: [
+            item("c1", "Body", { trigger_kind: "child", parent_run_id: "p1" }),
+            item("c2", "Body", { trigger_kind: "child", parent_run_id: "p2" }),
+          ],
+          next_cursor: null,
+        }),
+    });
+    const router = createMemoryRouter(routes, {
+      initialEntries: ["/runs?parent=p1"],
+    });
+    render(
+      <QueryClientProvider client={createQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const links = await screen.findAllByRole("link", {
+      name: /Open run of Body/,
+    });
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute("href")).toBe("/runs/c1");
   });
 });

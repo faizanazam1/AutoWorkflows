@@ -8,7 +8,6 @@ import type { Draft, NodeTypeInfo, Workflow } from "../api/types";
 import { type FetchCall, jsonResponse, stubFetch } from "../test/fetchStub";
 import { CanvasSlot } from "./canvas/CanvasSlot";
 import { Editor } from "./Editor";
-import { useLastRunStep, useLastRunSteps } from "./runview/lastRun";
 import type { RunOverlay } from "./seams";
 import type { DraftStore } from "./store/draftStore";
 import {
@@ -368,20 +367,5 @@ describe("node tile status", () => {
     );
     // The Draft itself is untouched.
     expect(store().getState().draft.nodes).toHaveLength(2);
-  });
-});
-
-function LastRunProbe() {
-  const steps = useLastRunSteps();
-  const step = useLastRunStep("a");
-  return (
-    <output>{`${Object.keys(steps).length}|${step === undefined ? "none" : "some"}`}</output>
-  );
-}
-
-describe("the last Run hooks", () => {
-  it("return nothing until ticket 06 supplies a Run", () => {
-    render(<LastRunProbe />);
-    expect(screen.getByRole("status").textContent).toBe("0|none");
   });
 });

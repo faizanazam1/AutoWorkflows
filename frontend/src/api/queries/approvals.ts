@@ -3,18 +3,19 @@ import {
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { decideApproval, listPendingApprovals } from "../approvals";
+import { decideApproval, listApprovals } from "../approvals";
+import type { ApprovalStatus } from "../types";
 import { runHistoryKey, runTimelinesKey, runViewsKey } from "./runs";
 
 // Pending Approvals and the decision. Owner of the module: the run views ticket (06).
 
 export const approvalsKey = ["approvals"] as const;
 
-/** The pending approvals, newest first, one page at a time. */
-export function useApprovalsQuery() {
+/** The approvals with one status (pending by default), newest first, one page at a time. */
+export function useApprovalsQuery(status: ApprovalStatus = "pending") {
   return useInfiniteQuery({
-    queryKey: approvalsKey,
-    queryFn: ({ pageParam }) => listPendingApprovals(pageParam),
+    queryKey: [...approvalsKey, status] as const,
+    queryFn: ({ pageParam }) => listApprovals(status, pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.next_cursor,
   });

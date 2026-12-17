@@ -173,4 +173,36 @@ describe("the approvals page", () => {
       await screen.findByText("No approvals are waiting for a decision."),
     ).toBeTruthy();
   });
+
+  it("shows decided approvals with their outcome and comment, without decision buttons", async () => {
+    const calls = stubFetch({
+      "GET /api/v1/approvals": (call) =>
+        jsonResponse(200, {
+          items: call.url.includes("status=approved")
+            ? [
+                {
+                  ...PENDING,
+                  id: "a2",
+                  status: "approved",
+                  comment: "Looks fine",
+                  decided_by: "local",
+                  decided_at: "2026-12-06T10:00:00Z",
+                },
+              ]
+            : [PENDING],
+          next_cursor: null,
+        }),
+    });
+    renderPage();
+    await screen.findByRole("button", { name: "Approve" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Approved" }));
+
+    const table = await screen.findByText("Looks fine");
+    expect(table).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(calls.some((call) => call.url.includes("status=approved"))).toBe(
+      true,
+    );
+  });
 });

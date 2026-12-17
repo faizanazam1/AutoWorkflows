@@ -4,6 +4,7 @@
 import { api, unwrap } from "./client";
 import type {
   DeadLetterItem,
+  Draft,
   Page,
   Run,
   RunListItem,
@@ -11,6 +12,49 @@ import type {
   RunStep,
   StepAttempt,
 } from "./types";
+
+/**
+ * What a Run's Edges did, as the engine records it on the target Step: Edge id -> state. The state
+ * is one of fired, skipped or upstream_failed.
+ */
+export type EdgeStates = Readonly<Record<string, string>>;
+
+/**
+ * A Step as GET /runs/{id}/steps returns it. `edge_states` is what the canvas playback reads: the
+ * states of the Edges that arrive at this Step. Optional because older rows and tests may lack it.
+ */
+export interface RunStepDetail extends RunStep {
+  edge_states?: EdgeStates;
+  reused_from_step_id?: string | null;
+}
+
+/**
+ * A Run with its place in a parent Run. A Child Run (a Loop item or a Sub-workflow) names its
+ * parent Run and the parent's Step. Hand-written: the run routes return a dict.
+ */
+export interface RunDetail extends Run {
+  parent_run_id?: string | null;
+  parent_step_id?: string | null;
+  item_index?: number | null;
+  depth?: number;
+}
+
+/** The trigger kinds a Run can have, as the API names them. */
+export const TRIGGER_KINDS = [
+  "manual",
+  "webhook",
+  "cron",
+  "poll",
+  "error_workflow",
+  "child",
+  "test",
+  "replay",
+  "rerun",
+] as const;
+export type TriggerKind = (typeof TRIGGER_KINDS)[number];
+
+/** A row of GET /runs: a Run with its Workflow's name and its place in a parent Run. */
+export type RunListRow = RunListItem & RunDetail;
 
 export interface RunFilters {
   status?: RunStatus | null;
@@ -21,8 +65,8 @@ export interface RunFilters {
 export const listRuns = (
   filters: RunFilters,
   cursor?: string | null,
-): Promise<Page<RunListItem>> =>
-  unwrap<Page<RunListItem>>(
+): Promise<Page<RunListRow>> =>
+  unwrap<Page<RunListRow>>(
     api.GET("/api/v1/runs", {
       params: {
         query: {
@@ -84,7 +128,7 @@ export const startTestRun = (id: string, payload: Record<string, unknown>) =>
   );
 
 export const getRun = (runId: string) =>
-  unwrap<Run>(
+  unwrap<RunDetail>(
     api.GET("/api/v1/runs/{run_id}", {
       params: { path: { run_id: runId } },
     }),
@@ -92,8 +136,45 @@ export const getRun = (runId: string) =>
 
 /** All Steps of a Run. The route returns one page; a Run's Steps always fit in it. */
 export const listRunSteps = (runId: string) =>
-  unwrap<{ items: RunStep[] }>(
+  unwrap<{ items: RunStepDetail[] }>(
     api.GET("/api/v1/runs/{run_id}/steps", {
       params: { path: { run_id: runId } },
+    }),
+  );
+
+/** Runs of one Workflow, newest first. `triggerKind` narrows the list on the server. */
+export const listWorkflowRuns = (
+  workflowId: string,
+  options: {
+    cursor?: string | null;
+    limit?: number;
+    triggerKind?: TriggerKind | null;
+  } = {},
+) =>
+  unwrap<Page<RunDetail>>(
+    api.GET("/api/v1/workflows/{workflow_id}/runs", {
+      params: {
+        path: { workflow_id: workflowId },
+        query: {
+          cursor: options.cursor ?? null,
+          limit: options.limit ?? 50,
+          trigger_kind: options.triggerKind ?? null,
+        },
+      },
+    }),
+  );
+
+/** A published Version with its graph: what a past Run played on. Test Versions are not served. */
+export interface RunVersion {
+  id: string;
+  version_no: number;
+  graph: Draft;
+  is_active: boolean;
+}
+
+export const getRunVersion = (workflowId: string, versionId: string) =>
+  unwrap<RunVersion>(
+    api.GET("/api/v1/workflows/{workflow_id}/versions/{version_id}", {
+      params: { path: { workflow_id: workflowId, version_id: versionId } },
     }),
   );

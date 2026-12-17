@@ -70,10 +70,18 @@ function record(
   }
 }
 
-export function useRunStream(runId: string): {
+/**
+ * Opens the stream of one Run and keeps it open while the hook is mounted (the server does not cut
+ * it off). `enabled: false` opens nothing, for a Run that has already finished.
+ */
+export function useRunStream(
+  runId: string,
+  options: { enabled?: boolean } = {},
+): {
   events: RunEvent[];
   state: StreamState;
 } {
+  const enabled = options.enabled ?? true;
   const queryClient = useQueryClient();
   const [state, setState] = useState<StreamState>("connecting");
   const timeline = useQuery({
@@ -83,6 +91,8 @@ export function useRunStream(runId: string): {
   });
 
   useEffect(() => {
+    if (!enabled) return;
+    setState("connecting");
     let source: EventSource | null = null;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let delay = RETRY_MIN_MS;
@@ -135,7 +145,7 @@ export function useRunStream(runId: string): {
       clearTimeout(retry);
       source?.close();
     };
-  }, [queryClient, runId]);
+  }, [queryClient, runId, enabled]);
 
   return { events: timeline.data ?? [], state };
 }
