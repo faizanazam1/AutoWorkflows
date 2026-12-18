@@ -37,6 +37,8 @@ from autoworkflows.nodes.sdk import (
 
 KIND = "email"
 SMTP_KIND = "smtp"
+# Set on the output of a send the service only wrote to its log (delivery "logged").
+LOGGED_NOTE = "No mail server is configured; the message was written to the server log only."
 
 
 class EmailConfig(BaseModel):
@@ -85,7 +87,12 @@ class EmailNode(NodeType):
                 retry_after_s=exc.retry_after_s,
             )
 
-        result = {"message_id": receipt.message_id}
+        result: dict[str, str | None] = {
+            "message_id": receipt.message_id,
+            "delivery": receipt.delivery,
+        }
+        if receipt.delivery == "logged":
+            result["note"] = LOGGED_NOTE
         await ctx.side_effect.finish(ctx.idempotency_key, result)
         return Complete(output=result)
 

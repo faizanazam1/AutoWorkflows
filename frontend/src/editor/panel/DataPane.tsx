@@ -17,6 +17,7 @@ export function DataPane({
   emptyTitle,
   emptyText,
   error,
+  badge,
 }: {
   title: string;
   hint?: string;
@@ -27,6 +28,8 @@ export function DataPane({
   emptyText: string;
   /** A failure to show instead of the value (an Output pane of a failed Step). */
   error?: unknown;
+  /** A short marker beside the title, such as a warning about what the value means. */
+  badge?: ReactNode;
 }) {
   const [copied, setCopied] = useState(false);
   const shown = error !== undefined && error !== null ? error : value;
@@ -48,7 +51,10 @@ export function DataPane({
     >
       <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold">{title}</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="text-sm font-semibold">{title}</h3>
+            {badge}
+          </div>
           {hint && (
             <p className="truncate text-xs text-muted-foreground">{hint}</p>
           )}

@@ -75,6 +75,14 @@ const DRAFT: Draft = {
   edges: [{ id: "e1", from: "a", port: "main", to: "b" }],
 };
 
+const EMAIL_TYPE: NodeTypeInfo = {
+  type: "email",
+  type_version: 1,
+  ports: ["main"],
+  expression_fields: [],
+  config_schema: {},
+};
+
 const WORKFLOW: Workflow = {
   id: "wf1",
   name: "Nightly sync",
@@ -88,6 +96,23 @@ const WORKFLOW: Workflow = {
   run_timeout_s: null,
   created_at: "2026-12-06T00:00:00Z",
   updated_at: "2026-12-06T00:00:00Z",
+};
+
+const WORKFLOW_WITH_EMAIL: Workflow = {
+  ...WORKFLOW,
+  draft: {
+    ...DRAFT,
+    nodes: [
+      ...DRAFT.nodes,
+      {
+        key: "mail",
+        type: "email",
+        type_version: 1,
+        config: {},
+        ui: { x: 0, y: 200 },
+      },
+    ],
+  },
 };
 
 function step(key: string, extra: Partial<LastRunStep>): LastRunStep {
@@ -109,11 +134,14 @@ function Probe() {
   return null;
 }
 
-function renderPanel() {
+function renderPanel(
+  workflow: Workflow = WORKFLOW,
+  catalog: NodeTypeInfo[] = CATALOG,
+) {
   render(
     <QueryClientProvider client={createQueryClient()}>
       <MemoryRouter>
-        <EditorProvider workflow={WORKFLOW} nodeTypes={CATALOG}>
+        <EditorProvider workflow={workflow} nodeTypes={catalog}>
           <Probe />
           <PanelSlot />
         </EditorProvider>
@@ -289,6 +317,47 @@ describe("the node panel", () => {
     // The Node panel is still there.
     expect(screen.getByRole("dialog", { name: /Configure b/ })).toBeTruthy();
     expect(store().getState().openedNodeKey).toBe("b");
+  });
+
+  it("marks an Email Step whose message was only logged, with a warning badge", async () => {
+    stubFetch({
+      "GET /api/v1/credentials": () =>
+        jsonResponse(200, { items: [], next_cursor: null }),
+    });
+    const store = renderPanel(WORKFLOW_WITH_EMAIL, [...CATALOG, EMAIL_TYPE]);
+    lastRun = {
+      mail: step("mail", {
+        output: {
+          message_id: null,
+          delivery: "logged",
+          note: "No mail server is configured; the message was written to the server log only.",
+        },
+      }),
+    };
+    act(() => store().openNode("mail"));
+    const panel = await screen.findByRole("dialog");
+
+    const output = within(panel).getByRole("region", { name: "Output" });
+    expect(within(output).getByText("Logged only, not sent")).toBeTruthy();
+  });
+
+  it("shows no logged-only badge for an Email Step that was delivered", async () => {
+    stubFetch({
+      "GET /api/v1/credentials": () =>
+        jsonResponse(200, { items: [], next_cursor: null }),
+    });
+    const store = renderPanel(WORKFLOW_WITH_EMAIL, [...CATALOG, EMAIL_TYPE]);
+    lastRun = {
+      mail: step("mail", {
+        output: { message_id: "<m-1@brevo>", delivery: "brevo" },
+      }),
+    };
+    act(() => store().openNode("mail"));
+    const panel = await screen.findByRole("dialog");
+
+    const output = within(panel).getByRole("region", { name: "Output" });
+    expect(within(output).getByText('"brevo"')).toBeTruthy();
+    expect(within(panel).queryByText("Logged only, not sent")).toBeNull();
   });
 
   it("says there is no data yet when there is no Run", async () => {

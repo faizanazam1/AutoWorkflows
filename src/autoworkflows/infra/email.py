@@ -22,6 +22,7 @@ from email.message import EmailMessage as MimeMessage
 from email.utils import formataddr, make_msgid
 from typing import Literal, Protocol
 
+from autoworkflows.domain.email_delivery import EmailDelivery
 from autoworkflows.domain.retries import (
     http_status_retryable,
     parse_retry_after,
@@ -72,16 +73,25 @@ class EmailDeliveryError(Exception):
         self.retry_after_s = retry_after_s
 
 
-class EmailSender(Protocol):
-    """Sends one message. Returns the provider's message id when it has one."""
+@dataclass(frozen=True)
+class EmailSendResult:
+    """What one send produced: the provider's message id when it has one, and the delivery the
+    sender used (domain/email_delivery.py). The sender declares it; callers do not guess."""
 
-    async def send(self, message: EmailMessage) -> str | None: ...
+    message_id: str | None
+    delivery: EmailDelivery
+
+
+class EmailSender(Protocol):
+    """Sends one message and reports how it was delivered."""
+
+    async def send(self, message: EmailMessage) -> EmailSendResult: ...
 
 
 class ConsoleEmailSender:
     """Writes each message to the log instead of sending it."""
 
-    async def send(self, message: EmailMessage) -> str | None:
+    async def send(self, message: EmailMessage) -> EmailSendResult:
         logger.info(
             "email (%s) to=%s subject=%r\n%s",
             message.category,
@@ -89,7 +99,7 @@ class ConsoleEmailSender:
             message.subject,
             message.text,
         )
-        return None
+        return EmailSendResult(message_id=None, delivery="logged")
 
 
 class BrevoEmailSender:
@@ -113,7 +123,7 @@ class BrevoEmailSender:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def send(self, message: EmailMessage) -> str | None:
+    async def send(self, message: EmailMessage) -> EmailSendResult:
         body: dict[str, object] = {
             "sender": {"email": self._sender_email, "name": self._sender_name},
             "to": [{"email": address.strip()} for address in message.to.split(",")],
@@ -147,7 +157,7 @@ class BrevoEmailSender:
             ) from exc
 
         if 200 <= response.status < 300:
-            return _message_id(response.body)
+            return EmailSendResult(message_id=_message_id(response.body), delivery="brevo")
         retryable = http_status_retryable(response.status)
         headers_lower = {name.lower(): value for name, value in response.headers.items()}
         raise EmailDeliveryError(
@@ -190,7 +200,7 @@ class SmtpEmailSender:
         self._sender_name = sender_name
         self._timeout_s = timeout_s
 
-    async def send(self, message: EmailMessage) -> str | None:
+    async def send(self, message: EmailMessage) -> EmailSendResult:
         mime = MimeMessage()
         message_id = make_msgid(domain=self._sender_email.rpartition("@")[2] or None)
         mime["From"] = formataddr((self._sender_name, self._sender_email))
@@ -221,7 +231,7 @@ class SmtpEmailSender:
             raise EmailDeliveryError(
                 "smtp_connection", f"could not send through {self._host}", retryable=True
             ) from exc
-        return message_id
+        return EmailSendResult(message_id=message_id, delivery="smtp")
 
     def _deliver(self, mime: MimeMessage, recipients: list[str]) -> None:
         client: smtplib.SMTP
