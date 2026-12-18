@@ -10,6 +10,10 @@ backend pointed at a small in-process SMTP server (tests/harness/smtp_server.py)
 
 Brevo has no idempotency header, so a send is not idempotent at the provider. The side-effect record
 (engine/email.py) is what stops a duplicate in our own retries and Replays.
+
+`ResendEmailSender` posts to Resend's `POST /emails` and sends the Step's Lineage key as the
+`Idempotency-Key` header, so a retried Attempt that reaches the provider again is not delivered
+twice. The other senders take the key and ignore it.
 """
 
 import asyncio
@@ -42,6 +46,10 @@ logger = logging.getLogger(__name__)
 BREVO_SEND_PATH = "/v3/smtp/email"
 BREVO_TIMEOUT_S = 15.0
 SMTP_TIMEOUT_S = 30.0
+# Tests point this at the scripted server. Read at send time, so a test may replace it.
+RESEND_BASE_URL = "https://api.resend.com"
+RESEND_SEND_PATH = "/emails"
+RESEND_TIMEOUT_S = 15.0
 
 
 @dataclass(frozen=True)
@@ -83,15 +91,21 @@ class EmailSendResult:
 
 
 class EmailSender(Protocol):
-    """Sends one message and reports how it was delivered."""
+    """Sends one message and reports how it was delivered. `idempotency_key` is the Step's Lineage
+    key; a sender whose provider can de-duplicate a send uses it, the others ignore it."""
 
-    async def send(self, message: EmailMessage) -> EmailSendResult: ...
+    async def send(
+        self, message: EmailMessage, *, idempotency_key: str | None = None
+    ) -> EmailSendResult: ...
 
 
 class ConsoleEmailSender:
     """Writes each message to the log instead of sending it."""
 
-    async def send(self, message: EmailMessage) -> EmailSendResult:
+    async def send(
+        self, message: EmailMessage, *, idempotency_key: str | None = None
+    ) -> EmailSendResult:
+        del idempotency_key
         logger.info(
             "email (%s) to=%s subject=%r\n%s",
             message.category,
@@ -123,7 +137,10 @@ class BrevoEmailSender:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def send(self, message: EmailMessage) -> EmailSendResult:
+    async def send(
+        self, message: EmailMessage, *, idempotency_key: str | None = None
+    ) -> EmailSendResult:
+        del idempotency_key  # Brevo has no idempotency header (see the module docstring).
         body: dict[str, object] = {
             "sender": {"email": self._sender_email, "name": self._sender_name},
             "to": [{"email": address.strip()} for address in message.to.split(",")],
@@ -170,6 +187,82 @@ class BrevoEmailSender:
         )
 
 
+class ResendEmailSender:
+    """Resend's transactional email API (`POST /emails`), through the guarded client. The key is a
+    bearer token. Every send carries `Idempotency-Key`, which Resend keeps for 24 hours, so a
+    resend of the same Step does not deliver twice. The sender address is the Credential's `from`.
+    """
+
+    def __init__(self, client: GuardedHttpClient, *, api_key: str, sender_email: str) -> None:
+        self._client = client
+        self._api_key = api_key
+        self._sender_email = sender_email
+
+    async def send(
+        self, message: EmailMessage, *, idempotency_key: str | None = None
+    ) -> EmailSendResult:
+        body: dict[str, object] = {
+            "from": self._sender_email,
+            "to": [address.strip() for address in message.to.split(",")],
+            "subject": message.subject,
+            "text": message.text,
+        }
+        if message.reply_to is not None:
+            body["reply_to"] = message.reply_to
+        headers = {
+            "authorization": f"Bearer {self._api_key}",
+            "accept": "application/json",
+            "content-type": "application/json",
+        }
+        if idempotency_key is not None:
+            headers["idempotency-key"] = idempotency_key
+        url = RESEND_BASE_URL.rstrip("/") + RESEND_SEND_PATH
+        try:
+            response = await self._client.request(
+                "POST",
+                url,
+                headers=headers,
+                content=json.dumps(body, separators=(",", ":")).encode("utf-8"),
+                timeout_s=RESEND_TIMEOUT_S,
+            )
+        except SsrfBlocked as exc:
+            raise EmailDeliveryError("ssrf_blocked", str(exc), retryable=False) from exc
+        except TooManyRedirects as exc:
+            raise EmailDeliveryError("too_many_redirects", str(exc), retryable=False) from exc
+        except ResponseTooLarge as exc:
+            raise EmailDeliveryError("response_too_large", str(exc), retryable=False) from exc
+        except HttpTransportError as exc:
+            raise EmailDeliveryError(
+                exc.kind, exc.message, retryable=transport_error_retryable(exc.kind)
+            ) from exc
+
+        if 200 <= response.status < 300:
+            return EmailSendResult(message_id=_resend_id(response.body), delivery="resend")
+        if response.status in (401, 403):
+            raise EmailDeliveryError(
+                "email_unauthorized",
+                f"Resend refused the API key (HTTP {response.status})",
+                retryable=False,
+            )
+        if response.status == 422:
+            # A bad `from` or recipient. Resend's own message says which; it never echoes the key.
+            raise EmailDeliveryError(
+                "email_rejected",
+                _provider_message(response.body) or "Resend rejected the sender or a recipient",
+                retryable=False,
+            )
+        retryable = http_status_retryable(response.status)
+        headers_lower = {name.lower(): value for name, value in response.headers.items()}
+        raise EmailDeliveryError(
+            "email_rate_limited" if response.status == 429 else f"email_http_{response.status}",
+            f"Resend answered HTTP {response.status}",
+            retryable=retryable,
+            retry_after_s=(
+                parse_retry_after(headers_lower.get("retry-after")) if retryable else None
+            ),
+        )
+
+
 class SmtpEmailSender:
     """Sends through one SMTP server, with the standard library's client in a worker thread.
 
@@ -200,7 +293,10 @@ class SmtpEmailSender:
         self._sender_name = sender_name
         self._timeout_s = timeout_s
 
-    async def send(self, message: EmailMessage) -> EmailSendResult:
+    async def send(
+        self, message: EmailMessage, *, idempotency_key: str | None = None
+    ) -> EmailSendResult:
+        del idempotency_key  # SMTP has no idempotency header.
         mime = MimeMessage()
         message_id = make_msgid(domain=self._sender_email.rpartition("@")[2] or None)
         mime["From"] = formataddr((self._sender_name, self._sender_email))
@@ -250,6 +346,24 @@ class SmtpEmailSender:
             if self._username:
                 client.login(self._username, self._password)
             client.send_message(mime, from_addr=self._sender_email, to_addrs=recipients)
+
+
+def _resend_id(raw: bytes) -> str | None:
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return None
+    message_id = value.get("id") if isinstance(value, dict) else None
+    return message_id if isinstance(message_id, str) else None
+
+
+def _provider_message(raw: bytes) -> str | None:
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return None
+    message = value.get("message") if isinstance(value, dict) else None
+    return message if isinstance(message, str) and message else None
 
 
 def _message_id(raw: bytes) -> str | None:

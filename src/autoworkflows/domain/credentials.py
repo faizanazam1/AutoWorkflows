@@ -10,6 +10,7 @@ A credential's plaintext is a JSON object. Its keys depend on the kind:
 - slack_webhook:   {url}
 - smtp:            {host, port, username, password, security}; `security` is none, starttls or
                    ssl. `username` and `password` may be empty (a local mail catcher needs none).
+- resend:          {api_key, from}; `from` is exactly one bare email address (ticket 05).
 
 Secret values are checked here, when stored, so a bad value is refused before it is encrypted.
 Error messages never repeat the value they reject: a pydantic error would, so the parsing below
@@ -25,8 +26,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from autoworkflows.domain.email_addresses import RecipientError, parse_recipients
+
 CredentialKind = Literal[
-    "bearer", "header", "basic", "query", "discord_webhook", "slack_webhook", "smtp"
+    "bearer", "header", "basic", "query", "discord_webhook", "slack_webhook", "smtp", "resend"
 ]
 CREDENTIAL_KINDS: tuple[str, ...] = (
     "bearer",
@@ -36,6 +39,7 @@ CREDENTIAL_KINDS: tuple[str, ...] = (
     "discord_webhook",
     "slack_webhook",
     "smtp",
+    "resend",
 )
 
 MIN_SECRET_VALUE_LENGTH = 4
@@ -127,6 +131,24 @@ class SmtpSecret(_Secret):
     security: Literal["none", "starttls", "ssl"] = "starttls"
 
 
+class ResendSecret(_Secret):
+    """A Resend API key (the Email Node's HTTP transport, ticket 05). `from` is the sender
+    address every message of this Credential is sent from. Its field is `from_address` in Python
+    and `from` on the wire, because `from` is a Python keyword."""
+
+    api_key: str = Field(
+        min_length=MIN_SECRET_VALUE_LENGTH,
+        max_length=MAX_SECRET_VALUE_LENGTH,
+        json_schema_extra={"label": "API key", "secret": True},
+    )
+    from_address: str = Field(
+        alias="from",
+        min_length=1,
+        max_length=320,
+        json_schema_extra={"label": "From address"},
+    )
+
+
 # The kind registry: each kind's secret model. CREDENTIAL_KINDS above lists the same keys.
 _MODELS: dict[str, type[_Secret]] = {
     "bearer": BearerSecret,
@@ -136,6 +158,7 @@ _MODELS: dict[str, type[_Secret]] = {
     "discord_webhook": DiscordWebhookSecret,
     "slack_webhook": SlackWebhookSecret,
     "smtp": SmtpSecret,
+    "resend": ResendSecret,
 }
 
 
@@ -157,7 +180,7 @@ def parse_secret(kind: str, secret: Any) -> dict[str, str]:
         path = "/secret/" + "/".join(str(part) for part in first.get("loc", ()))
         code = "secret_invalid" if first.get("type") != "missing" else "secret_missing_field"
         raise SecretError(path, code, f"{path} is not valid for kind {kind!r}") from None
-    values = parsed.model_dump()
+    values = parsed.model_dump(by_alias=True)
     for name, value in values.items():
         if _CONTROL.search(value):
             raise SecretError(
@@ -182,6 +205,17 @@ def _check_kind_rules(kind: str, values: dict[str, Any]) -> None:
             raise SecretError("/secret/port", "secret_invalid", "/secret/port is not a port number")
         if any(ch.isspace() for ch in values["host"]):
             raise SecretError("/secret/host", "secret_invalid", "/secret/host is invalid")
+    if kind == "resend":
+        try:
+            addresses = parse_recipients(values["from"])
+        except RecipientError:
+            raise SecretError(
+                "/secret/from", "secret_invalid", "/secret/from is not an email address"
+            ) from None
+        if len(addresses) != 1:
+            raise SecretError(
+                "/secret/from", "secret_invalid", "/secret/from must be exactly one address"
+            )
     if kind == "discord_webhook" and _discord_match(values["url"]) is None:
         raise SecretError(
             "/secret/url", "secret_invalid", "/secret/url is not a Discord webhook URL"
@@ -214,6 +248,8 @@ def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
         match = _slack_match(secret["url"])
         token = match.group("token") if match is not None else ""
         return [secret["url"], token] if len(token) >= MIN_SECRET_VALUE_LENGTH else [secret["url"]]
+    if kind == "resend":
+        return [secret["api_key"]]
     if kind == "smtp":
         # Only the password is secret. Too short a value cannot be redacted reliably (see the
         # module docstring), so it is left out.

@@ -312,12 +312,30 @@ class SmtpServer:
     security: SmtpSecurity
 
 
+@dataclass(frozen=True)
+class ResendServer:
+    """The Resend API key of a `resend` Credential, as the Email Node hands it to the engine
+    (ticket 05). `from_address` is the sender every message of the Credential goes out from."""
+
+    api_key: str
+    from_address: str
+
+
 class EmailPort(Protocol):
-    """Sends one email to `to` (spec "Email"): through `smtp` when given, otherwise through the
-    engine's own sender (Brevo with a key, the log without). Raises EmailRefused or EmailFailed."""
+    """Sends one email to `to` (spec "Email"): through `smtp` or `resend` when given, otherwise
+    through the engine's own sender (Brevo with a key, the log without). `idempotency_key` is the
+    Step's Lineage key; the provider uses it to refuse a second delivery of the same send. Raises
+    EmailRefused or EmailFailed."""
 
     async def send(
-        self, subject: str, text: str, *, to: tuple[str, ...], smtp: SmtpServer | None = None
+        self,
+        subject: str,
+        text: str,
+        *,
+        to: tuple[str, ...],
+        smtp: SmtpServer | None = None,
+        resend: ResendServer | None = None,
+        idempotency_key: str | None = None,
     ) -> EmailReceipt: ...
 
 
@@ -331,7 +349,14 @@ class _NoSideEffects:
 
 class _NoEmail:
     async def send(
-        self, subject: str, text: str, *, to: tuple[str, ...], smtp: SmtpServer | None = None
+        self,
+        subject: str,
+        text: str,
+        *,
+        to: tuple[str, ...],
+        smtp: SmtpServer | None = None,
+        resend: ResendServer | None = None,
+        idempotency_key: str | None = None,
     ) -> EmailReceipt:
         raise RuntimeError("this StepContext was built without an email port")
 

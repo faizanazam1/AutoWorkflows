@@ -60,6 +60,9 @@ async def test_the_listed_fields_are_the_ones_the_credential_api_accepts(
             secret = {"url": "https://discord.com/api/webhooks/123/abc-DEF_ghi"}
         if kind == "slack_webhook":
             secret = {"url": "https://hooks.slack.com/services/T0123ABC/B0456DEF/abcDEF123xyz"}
+        if kind == "resend":
+            # `from` must be one email address (ticket 05), so the generic sample does not fit.
+            secret = {"api_key": "re_sample_key_1234", "from": "noreply@example.test"}
         response = await app_client.post(
             f"{API}/credentials", json={"name": f"cred-{kind}", "kind": kind, "secret": secret}
         )

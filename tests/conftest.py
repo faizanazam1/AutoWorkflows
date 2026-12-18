@@ -225,6 +225,7 @@ async def engine_harness(
             sender_name="AutoWorkflows",
         ),
         from_address="noreply@example.test",
+        client=provider_client,
     )
     harness = EngineHarness(
         db,
