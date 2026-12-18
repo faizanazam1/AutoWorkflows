@@ -44,8 +44,8 @@ Add a few dedicated Node types and Credential kinds that reuse the shared pieces
 | # | Follow-up | Status |
 |---|-----------|--------|
 | 09 | Documentation: README node list, `docs/local.md` (email delivery options incl. Resend and the `delivery` field, Google service accounts, IMAP/Gmail app passwords), `docs/design.md` outbound and rate-limit tables, GLOSSARY terms (AI Node, provider adapter), an ADR for "Nodes call provider APIs through `ctx.http`, not provider SDKs" | needs-triage |
-| 10 | The SMTP sender (`infra/email.py`) connects without the address guard that HTTP and IMAP use (`infra/http.vet_host`) | needs-triage |
-| 11 | Show a `google_service_account` Credential's `client_email` on the Credentials page (a generic non-secret display field in the Credential list API) | needs-triage |
+| 10 | SMTP sends from a Credential go through the address guard | ready-for-agent |
+| 11 | Credentials show a non-secret display value (Google service account email) | ready-for-agent |
 
 ## Out of scope
 
