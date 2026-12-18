@@ -9,6 +9,11 @@ A credential's plaintext is a JSON object. Its keys depend on the kind:
 - discord_webhook: {url}
 - smtp:            {host, port, username, password, security}; `security` is none, starttls or
                    ssl. `username` and `password` may be empty (a local mail catcher needs none).
+- anthropic:       {api_key}
+- openai:          {api_key}
+- gemini:          {api_key}
+- openai_compatible: {base_url, api_key}; `api_key` may be empty (a local Ollama needs none) and
+                   `base_url` is an http or https URL with no query or fragment.
 
 Secret values are checked here, when stored, so a bad value is refused before it is encrypted.
 Error messages never repeat the value they reject: a pydantic error would, so the parsing below
@@ -21,10 +26,22 @@ scrubs only values it knows about, so a shorter secret could not be protected.
 import re
 from collections.abc import Mapping
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-CredentialKind = Literal["bearer", "header", "basic", "query", "discord_webhook", "smtp"]
+CredentialKind = Literal[
+    "bearer",
+    "header",
+    "basic",
+    "query",
+    "discord_webhook",
+    "smtp",
+    "anthropic",
+    "openai",
+    "gemini",
+    "openai_compatible",
+]
 CREDENTIAL_KINDS: tuple[str, ...] = (
     "bearer",
     "header",
@@ -32,6 +49,10 @@ CREDENTIAL_KINDS: tuple[str, ...] = (
     "query",
     "discord_webhook",
     "smtp",
+    "anthropic",
+    "openai",
+    "gemini",
+    "openai_compatible",
 )
 
 MIN_SECRET_VALUE_LENGTH = 4
@@ -106,6 +127,32 @@ class SmtpSecret(_Secret):
     security: Literal["none", "starttls", "ssl"] = "starttls"
 
 
+class ApiKeySecret(_Secret):
+    """The key of a hosted AI provider (the AI Node). Required, and secret."""
+
+    api_key: str = Field(
+        min_length=1,
+        max_length=MAX_SECRET_VALUE_LENGTH,
+        json_schema_extra={"label": "API key", "secret": True},
+    )
+
+
+class OpenAICompatibleSecret(_Secret):
+    """A server that speaks the OpenAI Chat Completions API (Ollama, LM Studio, vLLM, ...).
+    `base_url` is the API root: the Node appends `/chat/completions`. The key is optional."""
+
+    base_url: str = Field(
+        min_length=1,
+        max_length=2048,
+        json_schema_extra={"label": "Base URL"},
+    )
+    api_key: str = Field(
+        default="",
+        max_length=MAX_SECRET_VALUE_LENGTH,
+        json_schema_extra={"label": "API key (optional)", "secret": True},
+    )
+
+
 # The kind registry: each kind's secret model. CREDENTIAL_KINDS above lists the same keys.
 _MODELS: dict[str, type[_Secret]] = {
     "bearer": BearerSecret,
@@ -114,6 +161,10 @@ _MODELS: dict[str, type[_Secret]] = {
     "query": QuerySecret,
     "discord_webhook": DiscordWebhookSecret,
     "smtp": SmtpSecret,
+    "anthropic": ApiKeySecret,
+    "openai": ApiKeySecret,
+    "gemini": ApiKeySecret,
+    "openai_compatible": OpenAICompatibleSecret,
 }
 
 
@@ -164,6 +215,23 @@ def _check_kind_rules(kind: str, values: dict[str, Any]) -> None:
         raise SecretError(
             "/secret/url", "secret_invalid", "/secret/url is not a Discord webhook URL"
         )
+    if kind == "openai_compatible" and not _is_plain_http_url(values["base_url"]):
+        raise SecretError(
+            "/secret/base_url",
+            "secret_invalid",
+            "/secret/base_url must be an http or https URL with no query or fragment",
+        )
+
+
+def _is_plain_http_url(text: str) -> bool:
+    """An http or https URL with a host, and no userinfo, query or fragment."""
+    if any(ch.isspace() for ch in text):
+        return False
+    parts = urlsplit(text)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    has_extras = "@" in parts.netloc or parts.query or parts.fragment or "?" in text or "#" in text
+    return not has_extras
 
 
 def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
@@ -186,6 +254,10 @@ def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
         match = _discord_match(secret["url"])
         token = match.group("token") if match is not None else ""
         return [secret["url"], token] if len(token) >= MIN_SECRET_VALUE_LENGTH else [secret["url"]]
+    if kind in ("anthropic", "openai", "gemini", "openai_compatible"):
+        # The key is left out when too short to redact reliably, as the SMTP password is.
+        key = secret.get("api_key", "")
+        return [key] if len(key) >= MIN_SECRET_VALUE_LENGTH else []
     if kind == "smtp":
         # Only the password is secret. Too short a value cannot be redacted reliably (see the
         # module docstring), so it is left out.

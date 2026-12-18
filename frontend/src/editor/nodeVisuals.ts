@@ -21,6 +21,7 @@ import {
   Repeat,
   ShieldCheck,
   Shuffle,
+  Sparkles,
   Webhook,
   Workflow,
 } from "lucide-react";
@@ -95,6 +96,12 @@ export const NODE_VISUALS: Readonly<Record<string, NodeVisual>> = {
     category: "communication",
     label: "Email",
     description: "Send an email over SMTP.",
+  },
+  ai: {
+    icon: Sparkles,
+    category: "network",
+    label: "AI",
+    description: "Ask a model (Claude, OpenAI, Gemini or compatible) a prompt.",
   },
   discord: {
     icon: MessageSquare,

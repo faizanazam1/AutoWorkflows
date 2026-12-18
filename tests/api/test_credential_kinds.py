@@ -58,6 +58,8 @@ async def test_the_listed_fields_are_the_ones_the_credential_api_accepts(
         secret = {f["name"]: _sample_value(f) for f in spec["fields"] if f["required"]}
         if kind == "discord_webhook":
             secret = {"url": "https://discord.com/api/webhooks/123/abc-DEF_ghi"}
+        if kind == "openai_compatible":
+            secret = {"base_url": "https://llm.example.test/v1"}
         response = await app_client.post(
             f"{API}/credentials", json={"name": f"cred-{kind}", "kind": kind, "secret": secret}
         )
