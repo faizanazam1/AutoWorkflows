@@ -237,6 +237,83 @@ def _transport_error(exc: httpx.HTTPError, host: str) -> HttpTransportError:
     return HttpTransportError(kind, f"{kind} while contacting {host}")
 
 
+async def vet_host(
+    host: str,
+    port: int,
+    policy: SsrfPolicy,
+    *,
+    standard_ports_only: bool = True,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """Apply the guard to a host and port, for any protocol. Returns the address to connect to.
+
+    This is the check `GuardedHttpClient` runs on every hop, and the IMAP polling source runs it
+    too, so both obey one policy. Every resolved address must pass (see the module docstring).
+    `standard_ports_only` is the strict policy's port rule (80 and 443 only). The IMAP source
+    passes False: its ports (993, 143) are not web ports, but the address rules still apply.
+    Raises SsrfBlocked, or HttpTransportError (dns_nxdomain, dns_failure)."""
+    literal = _ip_literal(host)
+    if literal is None and not _HOSTNAME.fullmatch(host):
+        raise SsrfBlocked("the host is not a valid hostname")
+
+    if literal is not None:
+        addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [literal]
+    else:
+        addresses = await _resolve(host, policy)
+
+    for address in addresses:
+        refusal = _refusal(address, port, policy, standard_ports_only=standard_ports_only)
+        if refusal is not None:
+            if literal is not None:
+                raise SsrfBlocked(refusal)
+            raise SsrfBlocked(f"{host} resolves to an address that is not allowed")
+    return addresses[0]
+
+
+async def _resolve(
+    host: str, policy: SsrfPolicy
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    resolver = policy.resolver or _system_resolve
+    try:
+        texts = await resolver(host)
+    except socket.gaierror as exc:
+        kind = (
+            "dns_nxdomain" if exc.errno in (socket.EAI_NONAME, socket.EAI_NODATA) else "dns_failure"
+        )
+        raise HttpTransportError(kind, f"could not resolve {host}") from exc
+    except OSError as exc:
+        raise HttpTransportError("dns_failure", f"could not resolve {host}") from exc
+    if not texts:
+        raise HttpTransportError("dns_nxdomain", f"could not resolve {host}")
+    addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+    for text in texts:
+        parsed = _ip_literal(text)
+        if parsed is None:
+            raise SsrfBlocked(f"{host} resolves to a value that is not an IP address")
+        addresses.append(parsed)
+    return addresses
+
+
+def _refusal(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    port: int,
+    policy: SsrfPolicy,
+    *,
+    standard_ports_only: bool,
+) -> str | None:
+    """Why this (address, port) may not be connected to, or None when it may."""
+    if (str(address), port) in policy.test_allow:
+        return None
+    if getattr(address, "scope_id", None) is not None:
+        return "scoped IPv6 addresses are not allowed"
+    if policy.permissive:
+        return None
+    if is_blocked_ip(address):
+        return f"the address {address} is not allowed"
+    if standard_ports_only and port not in STANDARD_PORTS:
+        return f"the port {port} is not allowed"
+    return None
+
+
 class GuardedHttpClient:
     """One per worker. Thread-unsafe state is none: each call builds its own requests."""
 
@@ -323,62 +400,8 @@ class GuardedHttpClient:
             raise SsrfBlocked(f"the scheme {scheme!r} is not allowed")
         host = url.raw_host.decode("ascii")
         port = url.port if url.port is not None else DEFAULT_PORTS[scheme]
-
-        literal = _ip_literal(host)
-        if literal is None and not _HOSTNAME.fullmatch(host):
-            raise SsrfBlocked("the host is not a valid hostname")
-
-        if literal is not None:
-            addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = [literal]
-        else:
-            addresses = await self._resolve(host)
-
-        for address in addresses:
-            refusal = self._refusal(address, port)
-            if refusal is not None:
-                if literal is not None:
-                    raise SsrfBlocked(refusal)
-                raise SsrfBlocked(f"{host} resolves to an address that is not allowed")
-        return CheckedTarget(scheme=scheme, host=host, port=port, address=addresses[0])
-
-    async def _resolve(self, host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
-        resolver = self._policy.resolver or _system_resolve
-        try:
-            texts = await resolver(host)
-        except socket.gaierror as exc:
-            kind = (
-                "dns_nxdomain"
-                if exc.errno in (socket.EAI_NONAME, socket.EAI_NODATA)
-                else "dns_failure"
-            )
-            raise HttpTransportError(kind, f"could not resolve {host}") from exc
-        except OSError as exc:
-            raise HttpTransportError("dns_failure", f"could not resolve {host}") from exc
-        if not texts:
-            raise HttpTransportError("dns_nxdomain", f"could not resolve {host}")
-        addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
-        for text in texts:
-            parsed = _ip_literal(text)
-            if parsed is None:
-                raise SsrfBlocked(f"{host} resolves to a value that is not an IP address")
-            addresses.append(parsed)
-        return addresses
-
-    def _refusal(
-        self, address: ipaddress.IPv4Address | ipaddress.IPv6Address, port: int
-    ) -> str | None:
-        """Why this (address, port) may not be connected to, or None when it may."""
-        if (str(address), port) in self._policy.test_allow:
-            return None
-        if getattr(address, "scope_id", None) is not None:
-            return "scoped IPv6 addresses are not allowed"
-        if self._policy.permissive:
-            return None
-        if is_blocked_ip(address):
-            return f"the address {address} is not allowed"
-        if port not in STANDARD_PORTS:
-            return f"the port {port} is not allowed"
-        return None
+        address = await vet_host(host, port, self._policy)
+        return CheckedTarget(scheme=scheme, host=host, port=port, address=address)
 
     def _build_request(
         self,

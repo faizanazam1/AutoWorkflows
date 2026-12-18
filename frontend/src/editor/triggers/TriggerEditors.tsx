@@ -585,6 +585,29 @@ function mapOf(text: string, separator: string): Record<string, string> {
 
 const REQUEST_CREDENTIAL_KINDS = ["bearer", "header", "basic", "query"];
 
+type SearchKind = "ALL" | "UNSEEN" | "FROM" | "SUBJECT";
+const SEARCH_KINDS: SearchKind[] = ["ALL", "UNSEEN", "FROM", "SUBJECT"];
+
+/** The search keyword of a stored IMAP search text (`FROM a@b`, `UNSEEN`, ...). */
+function searchKindOf(text: unknown): SearchKind {
+  const head = typeof text === "string" ? text.split(" ")[0].toUpperCase() : "";
+  return SEARCH_KINDS.find((kind) => kind === head) ?? "ALL";
+}
+
+/** The value after the keyword of a stored IMAP search text, or "". */
+function searchValueOf(text: unknown): string {
+  if (typeof text !== "string") return "";
+  const at = text.indexOf(" ");
+  return at < 0 ? "" : text.slice(at + 1);
+}
+
+/** The IMAP search text the server stores: the keyword, then the value for FROM and SUBJECT. */
+function searchTextOf(kind: SearchKind, value: string): string {
+  return kind === "FROM" || kind === "SUBJECT"
+    ? `${kind} ${value.trim()}`
+    : kind;
+}
+
 function PollEditor({ workflowId, trigger, onClose }: EditorProps) {
   const id = useId();
   const create = useCreateTrigger(workflowId);
@@ -613,11 +636,35 @@ function PollEditor({ workflowId, trigger, onClose }: EditorProps) {
   const [interval, setInterval] = useState(
     typeof config.interval_s === "number" ? config.interval_s : 300,
   );
+  const [source, setSource] = useState<"http" | "imap">(
+    config.source === "imap" ? "imap" : "http",
+  );
+  const [imapCredentialId, setImapCredentialId] = useState<string | undefined>(
+    typeof config.credential_id === "string" ? config.credential_id : undefined,
+  );
+  const [mailbox, setMailbox] = useState(
+    typeof config.mailbox === "string" ? config.mailbox : "INBOX",
+  );
+  const [searchKind, setSearchKind] = useState<SearchKind>(
+    searchKindOf(config.search),
+  );
+  const [searchValue, setSearchValue] = useState(searchValueOf(config.search));
   const mutation = trigger ? update : create;
   const { general, byPath } = problemsOf(mutation.error);
 
   function submit(event: FormEvent) {
     event.preventDefault();
+    if (source === "imap") {
+      const imapConfig = {
+        source: "imap",
+        credential_id: imapCredentialId,
+        mailbox: mailbox.trim() || "INBOX",
+        search: searchTextOf(searchKind, searchValue),
+        interval_s: interval,
+      };
+      submitConfig(imapConfig);
+      return;
+    }
     const nextRequest: Record<string, unknown> = {
       ...request,
       method,
@@ -627,13 +674,16 @@ function PollEditor({ workflowId, trigger, onClose }: EditorProps) {
     };
     if (credentialId === undefined) delete nextRequest.credential_id;
     else nextRequest.credential_id = credentialId;
-    const next = {
-      ...config,
+    // Not spread from the stored config: a Trigger that was an IMAP source carries its keys.
+    submitConfig({
       request: nextRequest,
       items: items.trim(),
       dedupe_key: dedupeKey.trim(),
       interval_s: interval,
-    };
+    });
+  }
+
+  function submitConfig(next: Record<string, unknown>) {
     if (trigger) {
       update.mutate(
         { id: trigger.id, config: next },
@@ -660,122 +710,217 @@ function PollEditor({ workflowId, trigger, onClose }: EditorProps) {
           turns it back on.
         </ErrorNote>
       )}
-      <div className="grid grid-cols-[7rem_1fr] gap-3">
-        <Field
-          label="Method"
-          htmlFor={`${id}-method`}
-          message={byPath["config/request/method"]}
+      <Field label="Source" htmlFor={`${id}-source`}>
+        <NativeSelect
+          id={`${id}-source`}
+          value={source}
+          onChange={(event) =>
+            setSource(event.target.value === "imap" ? "imap" : "http")
+          }
         >
-          <NativeSelect
-            id={`${id}-method`}
-            value={method}
-            onChange={(event) => setMethod(event.target.value)}
-          >
-            <option>GET</option>
-            <option>POST</option>
-          </NativeSelect>
-        </Field>
-        <Field
-          label="URL"
-          htmlFor={`${id}-url`}
-          message={byPath["config/request/url"]}
-        >
-          <Input
-            id={`${id}-url`}
-            value={url}
-            placeholder="https://example.com/api/items"
-            aria-invalid={byPath["config/request/url"] ? true : undefined}
-            onChange={(event) => setUrl(event.target.value)}
-          />
-        </Field>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <Field
-          label="Headers (optional)"
-          htmlFor={`${id}-headers`}
-          message={byPath["config/request/headers"]}
-          hint="One per line: Name: value"
-        >
-          <Textarea
-            id={`${id}-headers`}
-            rows={3}
-            value={headers}
-            spellCheck={false}
-            onChange={(event) => setHeaders(event.target.value)}
-          />
-        </Field>
-        <Field
-          label="Query (optional)"
-          htmlFor={`${id}-query`}
-          message={byPath["config/request/query"]}
-          hint="One per line: name=value"
-        >
-          <Textarea
-            id={`${id}-query`}
-            rows={3}
-            value={query}
-            spellCheck={false}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </Field>
-      </div>
-      <Field
-        label="Credential (optional)"
-        htmlFor={`${id}-credential`}
-        message={byPath["config/request/credential_id"]}
-      >
-        <CredentialSelect
-          id={`${id}-credential`}
-          value={credentialId}
-          kinds={REQUEST_CREDENTIAL_KINDS}
-          onChange={setCredentialId}
-        />
+          <option value="http">HTTP request</option>
+          <option value="imap">IMAP mailbox (email)</option>
+        </NativeSelect>
       </Field>
-      <div className="grid grid-cols-[1fr_1fr_8rem] gap-3">
-        <Field
-          label="Items in the response"
-          htmlFor={`${id}-items`}
-          message={byPath["config/items"]}
-          hint="An expression that returns the list of items."
-        >
-          <Input
-            id={`${id}-items`}
-            className="font-mono"
-            value={items}
-            spellCheck={false}
-            aria-invalid={byPath["config/items"] ? true : undefined}
-            onChange={(event) => setItems(event.target.value)}
-          />
-        </Field>
-        <Field
-          label="Item identity field"
-          htmlFor={`${id}-identity`}
-          message={byPath["config/dedupe_key"]}
-          hint="Tells a new item from one already seen, for example id."
-        >
-          <Input
-            id={`${id}-identity`}
-            className="font-mono"
-            value={dedupeKey}
-            spellCheck={false}
-            aria-invalid={byPath["config/dedupe_key"] ? true : undefined}
-            onChange={(event) => setDedupeKey(event.target.value)}
-          />
-        </Field>
-        <Field
-          label="Every (seconds)"
-          htmlFor={`${id}-interval`}
-          message={byPath["config/interval_s"]}
-        >
-          <Input
-            id={`${id}-interval`}
-            type="number"
-            min={1}
-            value={Number.isNaN(interval) ? "" : interval}
-            onChange={(event) => setInterval(event.target.valueAsNumber)}
-          />
-        </Field>
-      </div>
+      {source === "imap" ? (
+        <>
+          <p className="text-sm text-muted-foreground">
+            For Gmail use imap.gmail.com, port 993, SSL, and an app password
+            (needs 2-Step Verification).
+          </p>
+          <Field
+            label="Credential"
+            htmlFor={`${id}-imap-credential`}
+            message={byPath["config/credential_id"]}
+            hint="An IMAP credential: the server, the login and the password."
+          >
+            <CredentialSelect
+              id={`${id}-imap-credential`}
+              value={imapCredentialId}
+              kinds={["imap"]}
+              onChange={setImapCredentialId}
+            />
+          </Field>
+          <div className="grid grid-cols-[1fr_1fr_8rem] gap-3">
+            <Field
+              label="Mailbox"
+              htmlFor={`${id}-mailbox`}
+              message={byPath["config/mailbox"]}
+            >
+              <Input
+                id={`${id}-mailbox`}
+                value={mailbox}
+                spellCheck={false}
+                onChange={(event) => setMailbox(event.target.value)}
+              />
+            </Field>
+            <Field
+              label="Messages"
+              htmlFor={`${id}-search`}
+              message={byPath["config/search"]}
+            >
+              <NativeSelect
+                id={`${id}-search`}
+                value={searchKind}
+                onChange={(event) =>
+                  setSearchKind(searchKindOf(event.target.value))
+                }
+              >
+                <option value="ALL">All messages</option>
+                <option value="UNSEEN">Unread messages</option>
+                <option value="FROM">From an address</option>
+                <option value="SUBJECT">Subject contains</option>
+              </NativeSelect>
+            </Field>
+            <Field
+              label="Every (seconds)"
+              htmlFor={`${id}-interval`}
+              message={byPath["config/interval_s"]}
+            >
+              <Input
+                id={`${id}-interval`}
+                type="number"
+                min={1}
+                value={Number.isNaN(interval) ? "" : interval}
+                onChange={(event) => setInterval(event.target.valueAsNumber)}
+              />
+            </Field>
+          </div>
+          {(searchKind === "FROM" || searchKind === "SUBJECT") && (
+            <Field
+              label={searchKind === "FROM" ? "Sender address" : "Subject text"}
+              htmlFor={`${id}-search-value`}
+              message={byPath["config/search"]}
+            >
+              <Input
+                id={`${id}-search-value`}
+                value={searchValue}
+                spellCheck={false}
+                onChange={(event) => setSearchValue(event.target.value)}
+              />
+            </Field>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="grid grid-cols-[7rem_1fr] gap-3">
+            <Field
+              label="Method"
+              htmlFor={`${id}-method`}
+              message={byPath["config/request/method"]}
+            >
+              <NativeSelect
+                id={`${id}-method`}
+                value={method}
+                onChange={(event) => setMethod(event.target.value)}
+              >
+                <option>GET</option>
+                <option>POST</option>
+              </NativeSelect>
+            </Field>
+            <Field
+              label="URL"
+              htmlFor={`${id}-url`}
+              message={byPath["config/request/url"]}
+            >
+              <Input
+                id={`${id}-url`}
+                value={url}
+                placeholder="https://example.com/api/items"
+                aria-invalid={byPath["config/request/url"] ? true : undefined}
+                onChange={(event) => setUrl(event.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <Field
+              label="Headers (optional)"
+              htmlFor={`${id}-headers`}
+              message={byPath["config/request/headers"]}
+              hint="One per line: Name: value"
+            >
+              <Textarea
+                id={`${id}-headers`}
+                rows={3}
+                value={headers}
+                spellCheck={false}
+                onChange={(event) => setHeaders(event.target.value)}
+              />
+            </Field>
+            <Field
+              label="Query (optional)"
+              htmlFor={`${id}-query`}
+              message={byPath["config/request/query"]}
+              hint="One per line: name=value"
+            >
+              <Textarea
+                id={`${id}-query`}
+                rows={3}
+                value={query}
+                spellCheck={false}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </Field>
+          </div>
+          <Field
+            label="Credential (optional)"
+            htmlFor={`${id}-credential`}
+            message={byPath["config/request/credential_id"]}
+          >
+            <CredentialSelect
+              id={`${id}-credential`}
+              value={credentialId}
+              kinds={REQUEST_CREDENTIAL_KINDS}
+              onChange={setCredentialId}
+            />
+          </Field>
+          <div className="grid grid-cols-[1fr_1fr_8rem] gap-3">
+            <Field
+              label="Items in the response"
+              htmlFor={`${id}-items`}
+              message={byPath["config/items"]}
+              hint="An expression that returns the list of items."
+            >
+              <Input
+                id={`${id}-items`}
+                className="font-mono"
+                value={items}
+                spellCheck={false}
+                aria-invalid={byPath["config/items"] ? true : undefined}
+                onChange={(event) => setItems(event.target.value)}
+              />
+            </Field>
+            <Field
+              label="Item identity field"
+              htmlFor={`${id}-identity`}
+              message={byPath["config/dedupe_key"]}
+              hint="Tells a new item from one already seen, for example id."
+            >
+              <Input
+                id={`${id}-identity`}
+                className="font-mono"
+                value={dedupeKey}
+                spellCheck={false}
+                aria-invalid={byPath["config/dedupe_key"] ? true : undefined}
+                onChange={(event) => setDedupeKey(event.target.value)}
+              />
+            </Field>
+            <Field
+              label="Every (seconds)"
+              htmlFor={`${id}-interval`}
+              message={byPath["config/interval_s"]}
+            >
+              <Input
+                id={`${id}-interval`}
+                type="number"
+                min={1}
+                value={Number.isNaN(interval) ? "" : interval}
+                onChange={(event) => setInterval(event.target.valueAsNumber)}
+              />
+            </Field>
+          </div>
+        </>
+      )}
       <DialogFooter>
         {trigger && (
           <DeleteControl

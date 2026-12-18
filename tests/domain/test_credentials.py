@@ -28,6 +28,16 @@ VALUE = "s3cret-VALUE-1"
                 "security": "starttls",
             },
         ),
+        (
+            "imap",
+            {
+                "host": "imap.gmail.com",
+                "port": "993",
+                "username": "me@gmail.com",
+                "password": VALUE,
+                "security": "ssl",
+            },
+        ),
     ],
 )
 def test_a_valid_secret_is_accepted(kind: str, secret: dict[str, str]) -> None:
@@ -62,6 +72,33 @@ def test_an_smtp_secret_needs_only_a_host_and_a_port_and_defaults_the_rest() -> 
         ("smtp", {"host": "mail", "port": "smtp"}, "/secret/port"),
         ("smtp", {"host": "ma il", "port": "25"}, "/secret/host"),
         ("smtp", {"host": "mail", "port": "25", "security": "tls13"}, "/secret/security"),
+        ("imap", {"host": "imap.example", "port": "993"}, "/secret/username"),
+        (
+            "imap",
+            {"host": "imap.example", "port": "993", "username": "a", "password": "p"},
+            "/secret/password",
+        ),
+        (
+            "imap",
+            {"host": "imap example", "port": "993", "username": "a", "password": VALUE},
+            "/secret/host",
+        ),
+        (
+            "imap",
+            {"host": "imap.example", "port": "0", "username": "a", "password": VALUE},
+            "/secret/port",
+        ),
+        (
+            "imap",
+            {
+                "host": "imap.example",
+                "port": "993",
+                "username": "a",
+                "password": VALUE,
+                "security": "tls13",
+            },
+            "/secret/security",
+        ),
         ("nope", {"token": VALUE}, "/kind"),
     ],
 )
@@ -87,3 +124,11 @@ def test_only_the_smtp_password_is_a_secret_value() -> None:
     assert secret_values("smtp", secret) == [VALUE]
     open_relay = parse_secret("smtp", {"host": "mail", "port": "25"})
     assert secret_values("smtp", open_relay) == []
+
+
+def test_an_imap_secret_defaults_to_ssl_and_only_its_password_is_secret() -> None:
+    secret = parse_secret(
+        "imap", {"host": "imap.gmail.com", "port": "993", "username": "me", "password": VALUE}
+    )
+    assert secret["security"] == "ssl"
+    assert secret_values("imap", secret) == [VALUE]

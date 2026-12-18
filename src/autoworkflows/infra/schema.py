@@ -575,6 +575,9 @@ triggers = Table(
     ),
     Column("disabled_at", TIMESTAMP(timezone=True), nullable=True),
     Column("disabled_reason", Text, nullable=True),
+    # Per-source state of a polling Trigger (migration 0038). The IMAP source keeps the mailbox's
+    # UIDVALIDITY here: a change of it starts a new Baseline. NULL for other sources.
+    Column("poll_state", JSONB, nullable=True),
     CheckConstraint(
         "(kind = 'webhook') = (webhook_token IS NOT NULL)",
         name="triggers_webhook_token_check",
@@ -751,7 +754,7 @@ credentials = Table(
         "kind",
         Text,
         CheckConstraint(
-            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'smtp')",
+            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'smtp', 'imap')",
             name="credentials_kind_check",
         ),
         nullable=False,
