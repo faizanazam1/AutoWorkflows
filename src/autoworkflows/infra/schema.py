@@ -761,6 +761,9 @@ credentials = Table(
         ),
         nullable=False,
     ),
+    # A non-secret detail for the list (domain/credentials.py display_value). NULL until the secret
+    # is saved or replaced after this column was added.
+    Column("display_value", Text, nullable=True),
     Column("key_version", Text, nullable=False),
     Column("nonce", BYTEA, nullable=False),
     Column("ciphertext", BYTEA, nullable=False),
