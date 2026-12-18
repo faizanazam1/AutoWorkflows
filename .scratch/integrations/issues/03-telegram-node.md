@@ -4,7 +4,7 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 Follow `nodes/discord.py` and `tests/nodes/test_discord.py`.
 
