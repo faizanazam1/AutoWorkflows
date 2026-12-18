@@ -36,6 +36,16 @@ VALUE = "s3cret-VALUE-1"
             "telegram_bot",
             {"token": "123456789:AAFakeTokenForTestsOnly_0123456789"},
         ),
+        (
+            "imap",
+            {
+                "host": "imap.gmail.com",
+                "port": "993",
+                "username": "me@gmail.com",
+                "password": VALUE,
+                "security": "ssl",
+            },
+        ),
     ],
 )
 def test_a_valid_secret_is_accepted(kind: str, secret: dict[str, str]) -> None:
@@ -79,6 +89,33 @@ def test_an_smtp_secret_needs_only_a_host_and_a_port_and_defaults_the_rest() -> 
         ("smtp", {"host": "mail", "port": "smtp"}, "/secret/port"),
         ("smtp", {"host": "ma il", "port": "25"}, "/secret/host"),
         ("smtp", {"host": "mail", "port": "25", "security": "tls13"}, "/secret/security"),
+        ("imap", {"host": "imap.example", "port": "993"}, "/secret/username"),
+        (
+            "imap",
+            {"host": "imap.example", "port": "993", "username": "a", "password": "p"},
+            "/secret/password",
+        ),
+        (
+            "imap",
+            {"host": "imap example", "port": "993", "username": "a", "password": VALUE},
+            "/secret/host",
+        ),
+        (
+            "imap",
+            {"host": "imap.example", "port": "0", "username": "a", "password": VALUE},
+            "/secret/port",
+        ),
+        (
+            "imap",
+            {
+                "host": "imap.example",
+                "port": "993",
+                "username": "a",
+                "password": VALUE,
+                "security": "tls13",
+            },
+            "/secret/security",
+        ),
         ("nope", {"token": VALUE}, "/kind"),
     ],
 )
@@ -126,3 +163,11 @@ def test_a_telegram_token_must_have_the_bot_id_and_a_secret_part(token: str) -> 
 def test_secret_values_for_telegram_is_the_token() -> None:
     token = "123456789:AAFakeTokenForTestsOnly_0123456789"
     assert secret_values("telegram_bot", {"token": token}) == [token]
+
+
+def test_an_imap_secret_defaults_to_ssl_and_only_its_password_is_secret() -> None:
+    secret = parse_secret(
+        "imap", {"host": "imap.gmail.com", "port": "993", "username": "me", "password": VALUE}
+    )
+    assert secret["security"] == "ssl"
+    assert secret_values("imap", secret) == [VALUE]

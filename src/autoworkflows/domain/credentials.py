@@ -11,6 +11,9 @@ A credential's plaintext is a JSON object. Its keys depend on the kind:
 - smtp:            {host, port, username, password, security}; `security` is none, starttls or
                    ssl. `username` and `password` may be empty (a local mail catcher needs none).
 - telegram_bot:    {token}; the bot token from BotFather, `<digits>:<characters>`.
+- imap:            {host, port, username, password, security}; the same shape as smtp, except
+                   that `security` defaults to ssl and a login is always made (the polling
+                   Trigger's IMAP source reads a mailbox, e.g. Gmail with an app password).
 
 Secret values are checked here, when stored, so a bad value is refused before it is encrypted.
 Error messages never repeat the value they reject: a pydantic error would, so the parsing below
@@ -35,6 +38,7 @@ CredentialKind = Literal[
     "slack_webhook",
     "smtp",
     "telegram_bot",
+    "imap",
 ]
 CREDENTIAL_KINDS: tuple[str, ...] = (
     "bearer",
@@ -45,6 +49,7 @@ CREDENTIAL_KINDS: tuple[str, ...] = (
     "slack_webhook",
     "smtp",
     "telegram_bot",
+    "imap",
 )
 
 MIN_SECRET_VALUE_LENGTH = 4
@@ -143,6 +148,17 @@ class TelegramBotSecret(_Secret):
     token: str = _value_field()
 
 
+class ImapSecret(_Secret):
+    """A mailbox server for the polling Trigger's IMAP source. Unlike SMTP, a login is always
+    made, so the username and password are required. `port` is a string, checked as a port."""
+
+    host: str = Field(min_length=1, max_length=255)
+    port: str = Field(min_length=1, max_length=5)
+    username: str = Field(min_length=1, max_length=MAX_SECRET_VALUE_LENGTH)
+    password: str = _value_field()
+    security: Literal["none", "starttls", "ssl"] = "ssl"
+
+
 # The kind registry: each kind's secret model. CREDENTIAL_KINDS above lists the same keys.
 _MODELS: dict[str, type[_Secret]] = {
     "bearer": BearerSecret,
@@ -153,6 +169,7 @@ _MODELS: dict[str, type[_Secret]] = {
     "slack_webhook": SlackWebhookSecret,
     "smtp": SmtpSecret,
     "telegram_bot": TelegramBotSecret,
+    "imap": ImapSecret,
 }
 
 
@@ -193,7 +210,7 @@ def _check_kind_rules(kind: str, values: dict[str, Any]) -> None:
         raise SecretError(
             "/secret/username", "secret_invalid", "/secret/username cannot contain a colon"
         )
-    if kind == "smtp":
+    if kind in ("smtp", "imap"):
         port = values["port"]
         if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
             raise SecretError("/secret/port", "secret_invalid", "/secret/port is not a port number")
@@ -235,7 +252,7 @@ def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
         match = _slack_match(secret["url"])
         token = match.group("token") if match is not None else ""
         return [secret["url"], token] if len(token) >= MIN_SECRET_VALUE_LENGTH else [secret["url"]]
-    if kind == "smtp":
+    if kind in ("smtp", "imap"):
         # Only the password is secret. Too short a value cannot be redacted reliably (see the
         # module docstring), so it is left out.
         password = secret["password"]
