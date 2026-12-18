@@ -751,7 +751,8 @@ credentials = Table(
         "kind",
         Text,
         CheckConstraint(
-            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'smtp')",
+            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'slack_webhook',"
+            " 'smtp')",
             name="credentials_kind_check",
         ),
         nullable=False,

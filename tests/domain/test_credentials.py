@@ -19,6 +19,10 @@ VALUE = "s3cret-VALUE-1"
             {"url": "https://discordapp.com/api/webhooks/1234/abc_DEF-1"},
         ),
         (
+            "slack_webhook",
+            {"url": "https://hooks.slack.com/services/T0123ABC/B0456DEF/abcDEF123xyz"},
+        ),
+        (
             "smtp",
             {
                 "host": "smtp.example.org",
@@ -56,6 +60,15 @@ def test_an_smtp_secret_needs_only_a_host_and_a_port_and_defaults_the_rest() -> 
         ("query", {"param": "a b", "value": VALUE}, "/secret/param"),
         ("discord_webhook", {"url": "https://evil.example/api/webhooks/1/abc"}, "/secret/url"),
         ("discord_webhook", {"url": "http://discord.com/api/webhooks/1/abc"}, "/secret/url"),
+        ("slack_webhook", {"url": "https://evil.example/services/T1/B2/abcdef"}, "/secret/url"),
+        ("slack_webhook", {"url": "http://hooks.slack.com/services/T1/B2/abcdef"}, "/secret/url"),
+        ("slack_webhook", {"url": "https://hooks.slack.com/services/T1/B2"}, "/secret/url"),
+        ("slack_webhook", {"url": "https://hooks.slack.com/services/T1/B2/abc-def"}, "/secret/url"),
+        (
+            "slack_webhook",
+            {"url": "https://hooks.slack.com/services/T1/B2/abcdef?x=1"},
+            "/secret/url",
+        ),
         ("smtp", {"port": "25"}, "/secret/host"),
         ("smtp", {"host": "mail", "port": "0"}, "/secret/port"),
         ("smtp", {"host": "mail", "port": "70000"}, "/secret/port"),

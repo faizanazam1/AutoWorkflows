@@ -12,6 +12,7 @@ import {
   GitBranch,
   Globe,
   Hand,
+  Hash,
   Hourglass,
   type LucideIcon,
   Mail,
@@ -101,6 +102,13 @@ export const NODE_VISUALS: Readonly<Record<string, NodeVisual>> = {
     category: "communication",
     label: "Discord",
     description: "Post a message to a Discord webhook.",
+  },
+  slack: {
+    icon: Hash,
+    category: "communication",
+    label: "Slack",
+    description:
+      "Post a message to a Slack channel through an incoming webhook.",
   },
   delay: {
     icon: AlarmClock,
