@@ -752,7 +752,7 @@ credentials = Table(
         Text,
         CheckConstraint(
             "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'slack_webhook',"
-            " 'smtp')",
+            " 'smtp', 'telegram_bot')",
             name="credentials_kind_check",
         ),
         nullable=False,

@@ -32,6 +32,10 @@ VALUE = "s3cret-VALUE-1"
                 "security": "starttls",
             },
         ),
+        (
+            "telegram_bot",
+            {"token": "123456789:AAFakeTokenForTestsOnly_0123456789"},
+        ),
     ],
 )
 def test_a_valid_secret_is_accepted(kind: str, secret: dict[str, str]) -> None:
@@ -100,3 +104,25 @@ def test_only_the_smtp_password_is_a_secret_value() -> None:
     assert secret_values("smtp", secret) == [VALUE]
     open_relay = parse_secret("smtp", {"host": "mail", "port": "25"})
     assert secret_values("smtp", open_relay) == []
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        "123456789:short",
+        "123456789AAFakeTokenForTestsOnly_0123456789",
+        ":AAFakeTokenForTestsOnly_0123456789",
+        "123456789:has space in the secret part_0123456789",
+    ],
+)
+def test_a_telegram_token_must_have_the_bot_id_and_a_secret_part(token: str) -> None:
+    with pytest.raises(SecretError) as refused:
+        parse_secret("telegram_bot", {"token": token})
+
+    assert refused.value.path == "/secret/token"
+    assert token not in str(refused.value)
+
+
+def test_secret_values_for_telegram_is_the_token() -> None:
+    token = "123456789:AAFakeTokenForTestsOnly_0123456789"
+    assert secret_values("telegram_bot", {"token": token}) == [token]

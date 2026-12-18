@@ -32,6 +32,7 @@ from autoworkflows.nodes.loop import LoopNode
 from autoworkflows.nodes.registry import NodeRegistry
 from autoworkflows.nodes.slack import SlackNode
 from autoworkflows.nodes.subworkflow import SubworkflowNode
+from autoworkflows.nodes.telegram import TelegramNode
 from autoworkflows.nodes.transform import TransformNode
 from autoworkflows.nodes.wait import WaitNode
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
@@ -158,6 +159,7 @@ def node_registry() -> NodeRegistry:
     registry.register(EmailNode)
     registry.register(DiscordNode)
     registry.register(SlackNode)
+    registry.register(TelegramNode)
     registry.register(DelayNode)
     registry.register(WaitNode)
     registry.register(ApprovalNode)

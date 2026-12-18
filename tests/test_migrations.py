@@ -18,7 +18,7 @@ def _config(url: str | None = None) -> Config:
 
 def test_baseline_is_the_only_head() -> None:
     script = ScriptDirectory.from_config(_config())
-    assert script.get_heads() == ["0038_slack_webhook_kind"]
+    assert script.get_heads() == ["0039_telegram_bot_kind"]
 
 
 def test_upgrade_head_runs_cleanly(db: TestDatabase) -> None:

@@ -60,6 +60,8 @@ async def test_the_listed_fields_are_the_ones_the_credential_api_accepts(
             secret = {"url": "https://discord.com/api/webhooks/123/abc-DEF_ghi"}
         if kind == "slack_webhook":
             secret = {"url": "https://hooks.slack.com/services/T0123ABC/B0456DEF/abcDEF123xyz"}
+        if kind == "telegram_bot":
+            secret = {"token": "123456789:AAFakeTokenForTestsOnly_0123456789"}
         response = await app_client.post(
             f"{API}/credentials", json={"name": f"cred-{kind}", "kind": kind, "secret": secret}
         )

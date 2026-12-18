@@ -10,6 +10,7 @@ A credential's plaintext is a JSON object. Its keys depend on the kind:
 - slack_webhook:   {url}
 - smtp:            {host, port, username, password, security}; `security` is none, starttls or
                    ssl. `username` and `password` may be empty (a local mail catcher needs none).
+- telegram_bot:    {token}; the bot token from BotFather, `<digits>:<characters>`.
 
 Secret values are checked here, when stored, so a bad value is refused before it is encrypted.
 Error messages never repeat the value they reject: a pydantic error would, so the parsing below
@@ -26,7 +27,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 CredentialKind = Literal[
-    "bearer", "header", "basic", "query", "discord_webhook", "slack_webhook", "smtp"
+    "bearer",
+    "header",
+    "basic",
+    "query",
+    "discord_webhook",
+    "slack_webhook",
+    "smtp",
+    "telegram_bot",
 ]
 CREDENTIAL_KINDS: tuple[str, ...] = (
     "bearer",
@@ -36,6 +44,7 @@ CREDENTIAL_KINDS: tuple[str, ...] = (
     "discord_webhook",
     "slack_webhook",
     "smtp",
+    "telegram_bot",
 )
 
 MIN_SECRET_VALUE_LENGTH = 4
@@ -54,6 +63,9 @@ SLACK_WEBHOOK_ORIGINS: tuple[str, ...] = ("https://hooks.slack.com",)
 _SLACK_PATH = re.compile(
     r"/services/(?P<team>[A-Za-z0-9]+)/(?P<bot>[A-Za-z0-9]+)/(?P<token>[A-Za-z0-9]+)"
 )
+# Telegram bot tokens: <bot id>:<secret>, as BotFather issues them. The secret is at least 30
+# characters (Telegram's own tokens are 35), so a short token is refused without a network call.
+_TELEGRAM_TOKEN = re.compile(r"[0-9]+:[A-Za-z0-9_-]{30,}")
 
 
 def _discord_match(url: str) -> re.Match[str] | None:
@@ -127,6 +139,10 @@ class SmtpSecret(_Secret):
     security: Literal["none", "starttls", "ssl"] = "starttls"
 
 
+class TelegramBotSecret(_Secret):
+    token: str = _value_field()
+
+
 # The kind registry: each kind's secret model. CREDENTIAL_KINDS above lists the same keys.
 _MODELS: dict[str, type[_Secret]] = {
     "bearer": BearerSecret,
@@ -136,6 +152,7 @@ _MODELS: dict[str, type[_Secret]] = {
     "discord_webhook": DiscordWebhookSecret,
     "slack_webhook": SlackWebhookSecret,
     "smtp": SmtpSecret,
+    "telegram_bot": TelegramBotSecret,
 }
 
 
@@ -188,13 +205,17 @@ def _check_kind_rules(kind: str, values: dict[str, Any]) -> None:
         )
     if kind == "slack_webhook" and _slack_match(values["url"]) is None:
         raise SecretError("/secret/url", "secret_invalid", "/secret/url is not a Slack webhook URL")
+    if kind == "telegram_bot" and not _TELEGRAM_TOKEN.fullmatch(values["token"]):
+        raise SecretError(
+            "/secret/token", "secret_invalid", "/secret/token is not a Telegram bot token"
+        )
 
 
 def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
     """Every string that must never appear in output: the secret values, and for basic auth the
     joined `username:password` that Basic auth sends. The engine's redactor derives the base64
     and URL-encoded forms of each of them."""
-    if kind == "bearer":
+    if kind == "bearer" or kind == "telegram_bot":
         return [secret["token"]]
     if kind == "header":
         return [secret["value"]]

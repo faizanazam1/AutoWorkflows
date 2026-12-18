@@ -20,6 +20,7 @@ import {
   MousePointerClick,
   Radar,
   Repeat,
+  Send,
   ShieldCheck,
   Shuffle,
   Webhook,
@@ -109,6 +110,12 @@ export const NODE_VISUALS: Readonly<Record<string, NodeVisual>> = {
     label: "Slack",
     description:
       "Post a message to a Slack channel through an incoming webhook.",
+  },
+  telegram: {
+    icon: Send,
+    category: "communication",
+    label: "Telegram",
+    description: "Send a message through a Telegram bot.",
   },
   delay: {
     icon: AlarmClock,
