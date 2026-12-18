@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (its `delivery` field gains a new value here)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Context
 
