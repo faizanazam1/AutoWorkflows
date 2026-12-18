@@ -1,8 +1,11 @@
 """The Credential kinds endpoint: every kind with its fields, read from the domain registry."""
 
+import json
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import AsyncClient
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -33,6 +36,7 @@ async def test_every_registered_kind_is_listed_with_its_fields(app_client: Async
         "required": True,
         "type": "string",
         "choices": [],
+        "multiline": False,
     }
     header = _fields(kinds["header"])
     assert header["header_name"]["secret"] is False
@@ -54,6 +58,10 @@ def _sample_value(field: dict) -> object:
 async def test_the_listed_fields_are_the_ones_the_credential_api_accepts(
     app_client: AsyncClient,
 ) -> None:
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode("ascii")
     for kind, spec in (await _kinds(app_client)).items():
         secret = {f["name"]: _sample_value(f) for f in spec["fields"] if f["required"]}
         if kind == "discord_webhook":
@@ -67,6 +75,14 @@ async def test_the_listed_fields_are_the_ones_the_credential_api_accepts(
         if kind == "resend":
             # `from` must be one email address (ticket 05), so the generic sample does not fit.
             secret = {"api_key": "re_sample_key_1234", "from": "noreply@example.test"}
+        if kind == "google_service_account":
+            key_json = {
+                "type": "service_account",
+                "private_key": pem,
+                "client_email": "bot@demo.iam.gserviceaccount.com",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            }
+            secret = {"key_json": json.dumps(key_json, indent=2)}
         response = await app_client.post(
             f"{API}/credentials", json={"name": f"cred-{kind}", "kind": kind, "secret": secret}
         )

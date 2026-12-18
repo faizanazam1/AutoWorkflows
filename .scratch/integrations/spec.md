@@ -28,16 +28,24 @@ Add a few dedicated Node types and Credential kinds that reuse the shared pieces
 
 | # | Ticket | Status |
 |---|--------|--------|
-| 01 | Email Node says when a message was only logged | ready-for-agent |
-| 02 | Slack Node | ready-for-agent |
-| 03 | Telegram Node | ready-for-agent |
-| 04 | AI Node (Claude, OpenAI, Gemini, OpenAI-compatible) | ready-for-agent |
-| 05 | Resend as an Email Node transport | ready-for-agent |
-| 06 | Example: GitHub releases to Discord with a polling Trigger | ready-for-agent |
-| 07 | Google service-account Credential and a Google Sheets Node | ready-for-agent |
-| 08 | IMAP source for the polling Trigger (Gmail with an app password) | ready-for-agent |
+| 01 | Email Node says when a message was only logged | resolved |
+| 02 | Slack Node | resolved |
+| 03 | Telegram Node | resolved |
+| 04 | AI Node (Claude, OpenAI, Gemini, OpenAI-compatible) | resolved |
+| 05 | Resend as an Email Node transport | resolved |
+| 06 | Example: GitHub releases to Discord with a polling Trigger | resolved |
+| 07 | Google service-account Credential and a Google Sheets Node | resolved |
+| 08 | IMAP source for the polling Trigger (Gmail with an app password) | resolved |
 
 01 to 04 and 06 to 08 are independent of each other; 05 waits on 01. 07 and 08 record their design decisions at the top of the ticket.
+
+## Follow-ups found during the build
+
+| # | Follow-up | Status |
+|---|-----------|--------|
+| 09 | Documentation: README node list, `docs/local.md` (email delivery options incl. Resend and the `delivery` field, Google service accounts, IMAP/Gmail app passwords), `docs/design.md` outbound and rate-limit tables, GLOSSARY terms (AI Node, provider adapter), an ADR for "Nodes call provider APIs through `ctx.http`, not provider SDKs" | needs-triage |
+| 10 | The SMTP sender (`infra/email.py`) connects without the address guard that HTTP and IMAP use (`infra/http.vet_host`) | needs-triage |
+| 11 | Show a `google_service_account` Credential's `client_email` on the Credentials page (a generic non-secret display field in the Credential list API) | needs-triage |
 
 ## Out of scope
 

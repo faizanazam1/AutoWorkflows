@@ -207,7 +207,9 @@ async def _fetch(
     headers = dict(request.headers)
     redactor = Redactor()
     if request.credential_id is not None:
-        credentials = EngineCredentials(ctx.api_engine, ctx.keyring, redactor, workspace_id)
+        credentials = EngineCredentials(
+            ctx.api_engine, ctx.keyring, redactor, workspace_id, ctx.http
+        )
         bound = await bind_credential(credentials, request.credential_id, url, headers)
         if isinstance(bound, Fail):
             return _Failure(bound.error_class, bound.message)
@@ -302,7 +304,7 @@ async def _imap_account(
 ) -> ImapAccount | _Failure:
     """The connection details of the Trigger's `imap` Credential. Its password is registered with
     the redactor before anything else sees it."""
-    credentials = EngineCredentials(ctx.api_engine, ctx.keyring, redactor, workspace_id)
+    credentials = EngineCredentials(ctx.api_engine, ctx.keyring, redactor, workspace_id, ctx.http)
     try:
         credential = await credentials.get(config.credential_id)
     except MissingCredential:

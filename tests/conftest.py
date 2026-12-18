@@ -28,6 +28,7 @@ from autoworkflows.nodes.condition import ConditionNode
 from autoworkflows.nodes.delay import DelayNode
 from autoworkflows.nodes.discord import DiscordNode
 from autoworkflows.nodes.email import EmailNode
+from autoworkflows.nodes.google_sheets import GoogleSheetsNode
 from autoworkflows.nodes.http import HttpNode
 from autoworkflows.nodes.loop import LoopNode
 from autoworkflows.nodes.registry import NodeRegistry
@@ -161,6 +162,7 @@ def node_registry() -> NodeRegistry:
     registry.register(DiscordNode)
     registry.register(SlackNode)
     registry.register(TelegramNode)
+    registry.register(GoogleSheetsNode)
     registry.register(DelayNode)
     registry.register(WaitNode)
     registry.register(ApprovalNode)

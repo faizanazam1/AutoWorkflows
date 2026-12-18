@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Shuffle,
   Sparkles,
+  Table,
   Webhook,
   Workflow,
 } from "lucide-react";
@@ -123,6 +124,12 @@ export const NODE_VISUALS: Readonly<Record<string, NodeVisual>> = {
     category: "communication",
     label: "Telegram",
     description: "Send a message through a Telegram bot.",
+  },
+  google_sheets: {
+    icon: Table,
+    category: "data",
+    label: "Google Sheets",
+    description: "Append rows to, or read rows from, a Google Sheet.",
   },
   delay: {
     icon: AlarmClock,

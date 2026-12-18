@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, Field
 
-from autoworkflows.domain.credentials import SecretError, parse_secret
+from autoworkflows.domain.credentials import GOOGLE_SERVICE_ACCOUNT_KIND, SecretError, parse_secret
 from autoworkflows.domain.retries import (
     http_status_retryable,
     parse_retry_after,
@@ -22,6 +22,7 @@ from autoworkflows.nodes.sdk import (
     Complete,
     Credential,
     CredentialsPort,
+    CredentialTokenError,
     CredentialUnreadable,
     ExpressionFailed,
     Fail,
@@ -52,7 +53,9 @@ class HttpConfig(BaseModel):
     timeout_s: float = Field(default=30, ge=1, le=300)
     # A stored credential (spec "Secrets"). Its kind decides how it is sent: bearer and basic set
     # Authorization, header sets the named header, query appends the parameter to the URL.
-    credential_id: uuid.UUID | None = credential_field(("bearer", "header", "basic", "query"))
+    credential_id: uuid.UUID | None = credential_field(
+        ("bearer", "header", "basic", "query", GOOGLE_SERVICE_ACCOUNT_KIND)
+    )
     # Opt-in outbound rate limit: at most this many requests a minute to the same host from this
     # Workspace (a token bucket, so a burst up to the limit is allowed). None: no limit.
     rate_limit_per_min: int | None = Field(default=None, ge=1, le=100_000)
@@ -186,6 +189,22 @@ async def bind_credential(
         secret = parse_secret(credential.kind, credential.secret)
     except SecretError:
         return Fail("credential_unreadable", "the credential has an unexpected shape")
+    if credential.kind == GOOGLE_SERVICE_ACCOUNT_KIND:
+        # A Google API takes the access token the service account's key buys (ticket 07).
+        try:
+            token = await credentials.access_token(credential_id)
+        except MissingCredential:
+            return Fail("missing_credential", "the credential does not exist in this workspace")
+        except CredentialUnreadable:
+            return Fail("credential_unreadable", "the credential could not be decrypted")
+        except CredentialTokenError as exc:
+            return Fail(
+                exc.error_class,
+                exc.message,
+                retryable=exc.retryable,
+                retry_after_s=exc.retry_after_s,
+            )
+        return url, _with_header(headers, "Authorization", f"Bearer {token}")
     return _apply_credential(credential, secret, url, headers)
 
 
