@@ -68,7 +68,6 @@ def _ai(credential_id: str, provider: str, key: str = "ask", **config: Any) -> d
     spec = node(
         key,
         "ai",
-        provider=provider,
         credential_id=credential_id,
         model=config.pop("model", DEFAULT_MODEL.get(provider, "model-x")),
         prompt=config.pop("prompt", "Greet {{ trigger.name }}"),
@@ -256,12 +255,12 @@ async def test_a_local_compatible_server_needs_no_key_and_sends_no_authorization
 # ---- credentials ------------------------------------------------------------------------------
 
 
-async def test_a_credential_of_another_provider_is_refused_before_any_request(
+async def test_a_credential_of_a_non_ai_kind_is_refused_before_any_request(
     owner: AsyncClient, engine_harness: EngineHarness, scripted_http: ScriptedHttpServer
 ) -> None:
-    openai = await _credential(owner, "openai", {"api_key": OPENAI_KEY})
+    bearer = await _credential(owner, "bearer", {"token": "tok-abcdef"})
 
-    _run_id, steps = await _run(owner, engine_harness, [_ai(openai, "anthropic")])
+    _run_id, steps = await _run(owner, engine_harness, [_ai(bearer, "anthropic")])
 
     assert steps["ask"]["status"] == "failed"
     assert steps["ask"]["error"]["error_class"] == "credential_kind_mismatch"
@@ -610,7 +609,7 @@ async def test_an_openai_compatible_key_and_base_url_never_appear(
 # ---- the catalog ------------------------------------------------------------------------------
 
 
-async def test_the_ai_node_is_in_the_node_catalog_with_its_provider_fields(
+async def test_the_ai_node_is_in_the_node_catalog_with_its_fields(
     workspace_factory: WorkspaceFactory, as_workspace: AsWorkspace
 ) -> None:
     ws = await workspace_factory.create()
@@ -623,7 +622,9 @@ async def test_the_ai_node_is_in_the_node_catalog_with_its_provider_fields(
     ai_item = items[("ai", 1)]
     assert ai_item["ports"] == ["main"]
     schema = ai_item["config_schema"]
-    assert {"provider", "credential_id", "model", "prompt", "max_tokens", "output_schema"} <= set(
+    assert {"credential_id", "model", "prompt", "max_tokens", "output_schema"} <= set(
         schema["properties"]
     )
-    assert {"provider", "credential_id", "model", "prompt"} <= set(schema["required"])
+    assert "provider" not in schema["properties"]
+    assert {"credential_id", "model", "prompt"} <= set(schema["required"])
+    assert "description" in schema["properties"]["model"]

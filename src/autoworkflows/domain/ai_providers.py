@@ -147,10 +147,11 @@ def _chat_request(
         # openai_compatible servers implement the older parameter name, and take no effort.
         body["max_tokens"] = request.max_tokens
     if request.output_schema is not None:
-        body["response_format"] = {
-            "type": "json_schema",
-            "json_schema": {"name": "output", "schema": request.output_schema, "strict": True},
-        }
+        # Strict mode is OpenAI's own. Many compatible servers reject or ignore the flag.
+        json_schema: dict[str, Any] = {"name": "output", "schema": request.output_schema}
+        if provider == "openai":
+            json_schema["strict"] = True
+        body["response_format"] = {"type": "json_schema", "json_schema": json_schema}
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"

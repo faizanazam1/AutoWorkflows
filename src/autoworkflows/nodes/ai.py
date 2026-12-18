@@ -1,9 +1,11 @@
 """AI Node (ticket 04, spec "Node types", "Secrets" and "Outbound integrations").
 
 One Node type for four providers: Anthropic, OpenAI, Gemini and any OpenAI-compatible server. The
-`provider` field picks the adapter in domain/ai_providers.py, which builds the request and reads
-the answer. This module does what is shared: the Credential (its kind must match `provider`), the
-request through ctx.http, the pacing, and the Step's output or failure.
+provider is the kind of the Credential the Node names, so there is no separate provider field and
+no mismatch to check. The kind picks the adapter in domain/ai_providers.py, which builds the request
+and reads the answer. A Credential of any other kind is refused (credential_kind_mismatch). This
+module does what is shared: the Credential, the request through ctx.http, the pacing, and the
+Step's output or failure.
 
 The answer is recorded under the Lineage key (ctx.side_effect) as soon as the provider returns it,
 whatever it says. A retry after a crash past the answer, or a Replay, returns the recorded answer
@@ -59,17 +61,21 @@ TIMEOUT_S = 300.0
 MAX_SCHEMA_CHARS = 20_000
 MAX_OUTPUT_TOKENS = 64_000
 
-Provider = Literal["anthropic", "openai", "gemini", "openai_compatible"]
 Effort = Literal["low", "medium", "high"]
 
 
 class AiConfig(BaseModel):
-    provider: Provider
-    # The Credential's kind must equal `provider`. The kinds offered here are all four, because the
-    # editor cannot yet filter a picker by another field's value.
+    # The Credential's kind names the provider (anthropic, openai, gemini or openai_compatible).
     credential_id: uuid.UUID = credential_field(PROVIDERS, default=...)
     # Literal, not a Template: the model name is part of the request, not data a run supplies.
-    model: str = Field(min_length=1, max_length=200)
+    model: str = Field(
+        min_length=1,
+        max_length=200,
+        description=(
+            "The model id. Examples: claude-opus-5-5 (Anthropic), gpt-5 (OpenAI), "
+            "gemini-3-pro-preview (Gemini), llama3.1 (Ollama)."
+        ),
+    )
     system: str | None = template_field(default=None, min_length=1, max_length=20_000)
     prompt: str = template_field(min_length=1, max_length=100_000)
     max_tokens: int = Field(default=4096, ge=1, le=MAX_OUTPUT_TOKENS)
@@ -94,7 +100,7 @@ class AiNode(NodeType):
     version: ClassVar[int] = 1
     Config = AiConfig
     ports: ClassVar[tuple[str, ...]] = ("main",)
-    literal_fields: ClassVar[tuple[str, ...]] = ("/credential_id", "/provider", "/model")
+    literal_fields: ClassVar[tuple[str, ...]] = ("/credential_id", "/model")
     credential_fields: ClassVar[tuple[str, ...]] = ("/credential_id",)
 
     # Pacing per Workspace and Credential: 50 requests a minute to one key.
@@ -113,22 +119,23 @@ class AiNode(NodeType):
             return Fail("missing_credential", "the credential does not exist in this workspace")
         except CredentialUnreadable:
             return Fail("credential_unreadable", "the credential could not be decrypted")
-        if credential.kind != config.provider:
+        # The kind is the provider. Any other kind is a Credential for a different Node type.
+        if credential.kind not in PROVIDERS:
             return Fail(
                 "credential_kind_mismatch",
-                f"a {credential.kind} credential cannot be used by an AI Node "
-                f"for {config.provider}",
+                f"a {credential.kind} credential cannot be used by an AI Node",
                 retryable=False,
             )
+        provider = credential.kind
         try:
             secret = parse_secret(credential.kind, credential.secret)
         except SecretError:
             return Fail("credential_unreadable", "the credential has an unexpected shape")
 
         api_key = secret.get("api_key") or None
-        base_url = base_url_for(config.provider, secret.get("base_url"))
+        base_url = base_url_for(provider, secret.get("base_url"))
         request = build_request(
-            config.provider,
+            provider,
             AiRequest(
                 model=config.model,
                 prompt=config.prompt,
@@ -158,9 +165,7 @@ class AiNode(NodeType):
             except OutboundTransportError as exc:
                 return Fail(exc.kind, exc.message, retryable=transport_error_retryable(exc.kind))
 
-            parsed = parse_response(
-                config.provider, response.status, response.headers, response.body
-            )
+            parsed = parse_response(provider, response.status, response.headers, response.body)
             if isinstance(parsed, AiFailure):
                 return Fail(
                     parsed.error_class,
@@ -171,10 +176,10 @@ class AiNode(NodeType):
             answer = parsed
             await ctx.side_effect.finish(ctx.idempotency_key, dataclasses.asdict(answer))
 
-        return _step_result(config, answer)
+        return _step_result(provider, config, answer)
 
 
-def _step_result(config: AiConfig, answer: AiAnswer) -> NodeResult:
+def _step_result(provider: str, config: AiConfig, answer: AiAnswer) -> NodeResult:
     """The Step's outcome for a recorded answer: a refusal or a truncation fails, and a schema
     answer must parse as JSON."""
     if answer.stop_reason == "refusal":
@@ -187,7 +192,7 @@ def _step_result(config: AiConfig, answer: AiAnswer) -> NodeResult:
             retryable=False,
         )
     output: dict[str, Any] = {
-        "provider": config.provider,
+        "provider": provider,
         "model": config.model,
         "text": answer.text,
         "stop_reason": answer.stop_reason,

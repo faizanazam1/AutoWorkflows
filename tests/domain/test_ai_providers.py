@@ -219,6 +219,20 @@ def test_openai_compatible_without_a_key_sends_no_authorization_header() -> None
     assert "Authorization" not in built.headers
 
 
+def test_openai_compatible_schema_is_sent_without_the_strict_flag() -> None:
+    built = build_request(
+        "openai_compatible",
+        _request(output_schema=SCHEMA),
+        api_key=None,
+        base_url="http://127.0.0.1:1/v1",
+    )
+
+    assert built.body["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "output", "schema": SCHEMA},
+    }
+
+
 def test_openai_text_answer_reads_the_first_choice() -> None:
     body = _json(
         {
