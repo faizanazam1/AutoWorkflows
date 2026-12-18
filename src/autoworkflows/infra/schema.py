@@ -756,7 +756,7 @@ credentials = Table(
         CheckConstraint(
             "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'slack_webhook',"
             " 'smtp', 'telegram_bot', 'imap', 'anthropic', 'openai', 'gemini',"
-            " 'openai_compatible')",
+            " 'openai_compatible', 'resend')",
             name="credentials_kind_check",
         ),
         nullable=False,

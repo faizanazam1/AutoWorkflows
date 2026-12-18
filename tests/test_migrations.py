@@ -18,7 +18,7 @@ def _config(url: str | None = None) -> Config:
 
 def test_baseline_is_the_only_head() -> None:
     script = ScriptDirectory.from_config(_config())
-    assert script.get_heads() == ["0041_ai_credential_kinds"]
+    assert script.get_heads() == ["0042_resend_kind"]
 
 
 def test_upgrade_head_runs_cleanly(db: TestDatabase) -> None:
