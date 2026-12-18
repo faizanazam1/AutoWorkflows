@@ -7,6 +7,7 @@ A credential's plaintext is a JSON object. Its keys depend on the kind:
 - basic:           {username, password}
 - query:           {param, value}
 - discord_webhook: {url}
+- slack_webhook:   {url}
 - smtp:            {host, port, username, password, security}; `security` is none, starttls or
                    ssl. `username` and `password` may be empty (a local mail catcher needs none).
 
@@ -24,13 +25,16 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-CredentialKind = Literal["bearer", "header", "basic", "query", "discord_webhook", "smtp"]
+CredentialKind = Literal[
+    "bearer", "header", "basic", "query", "discord_webhook", "slack_webhook", "smtp"
+]
 CREDENTIAL_KINDS: tuple[str, ...] = (
     "bearer",
     "header",
     "basic",
     "query",
     "discord_webhook",
+    "slack_webhook",
     "smtp",
 )
 
@@ -44,12 +48,25 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # of DISCORD_WEBHOOK_ORIGINS. Tests add the scripted server's origin to it (its only seam).
 DISCORD_WEBHOOK_ORIGINS: tuple[str, ...] = ("https://discord.com", "https://discordapp.com")
 _DISCORD_PATH = re.compile(r"/api/webhooks/(?P<id>\d+)/(?P<token>[A-Za-z0-9_-]+)")
+# Slack incoming webhook URLs: <origin>/services/<T…>/<B…>/<token>, nothing else. The origin must be
+# one of SLACK_WEBHOOK_ORIGINS. Tests add the scripted server's origin to it (its only seam).
+SLACK_WEBHOOK_ORIGINS: tuple[str, ...] = ("https://hooks.slack.com",)
+_SLACK_PATH = re.compile(
+    r"/services/(?P<team>[A-Za-z0-9]+)/(?P<bot>[A-Za-z0-9]+)/(?P<token>[A-Za-z0-9]+)"
+)
 
 
 def _discord_match(url: str) -> re.Match[str] | None:
     for origin in DISCORD_WEBHOOK_ORIGINS:
         if url.startswith(origin + "/"):
             return _DISCORD_PATH.fullmatch(url[len(origin) :])
+    return None
+
+
+def _slack_match(url: str) -> re.Match[str] | None:
+    for origin in SLACK_WEBHOOK_ORIGINS:
+        if url.startswith(origin + "/"):
+            return _SLACK_PATH.fullmatch(url[len(origin) :])
     return None
 
 
@@ -95,6 +112,10 @@ class DiscordWebhookSecret(_Secret):
     url: str = Field(min_length=1, max_length=512)
 
 
+class SlackWebhookSecret(_Secret):
+    url: str = Field(min_length=1, max_length=512)
+
+
 class SmtpSecret(_Secret):
     """An SMTP server (the Email Node's transport). `port` is kept as a string like every secret
     value, and is checked to be a port number. Without a username there is no login."""
@@ -113,6 +134,7 @@ _MODELS: dict[str, type[_Secret]] = {
     "basic": BasicSecret,
     "query": QuerySecret,
     "discord_webhook": DiscordWebhookSecret,
+    "slack_webhook": SlackWebhookSecret,
     "smtp": SmtpSecret,
 }
 
@@ -164,6 +186,8 @@ def _check_kind_rules(kind: str, values: dict[str, Any]) -> None:
         raise SecretError(
             "/secret/url", "secret_invalid", "/secret/url is not a Discord webhook URL"
         )
+    if kind == "slack_webhook" and _slack_match(values["url"]) is None:
+        raise SecretError("/secret/url", "secret_invalid", "/secret/url is not a Slack webhook URL")
 
 
 def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
@@ -184,6 +208,10 @@ def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
         return [secret["value"]]
     if kind == "discord_webhook":
         match = _discord_match(secret["url"])
+        token = match.group("token") if match is not None else ""
+        return [secret["url"], token] if len(token) >= MIN_SECRET_VALUE_LENGTH else [secret["url"]]
+    if kind == "slack_webhook":
+        match = _slack_match(secret["url"])
         token = match.group("token") if match is not None else ""
         return [secret["url"], token] if len(token) >= MIN_SECRET_VALUE_LENGTH else [secret["url"]]
     if kind == "smtp":

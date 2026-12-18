@@ -24,7 +24,8 @@ describe("node visuals", () => {
     ]);
     expect(categories(["transform"])).toEqual(["data"]);
     expect(categories(["http"])).toEqual(["network"]);
-    expect(categories(["email", "discord"])).toEqual([
+    expect(categories(["email", "discord", "slack"])).toEqual([
+      "communication",
       "communication",
       "communication",
     ]);
