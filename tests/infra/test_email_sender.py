@@ -67,7 +67,7 @@ async def test_the_smtp_sender_delivers_one_message_to_every_recipient() -> None
             sender_email="noreply@example.test",
             sender_name="AutoWorkflows",
         )
-        message_id = await sender.send(
+        sent = await sender.send(
             EmailMessage(
                 to="a@one.example, b@two.example",
                 subject="Subject line",
@@ -83,7 +83,8 @@ async def test_the_smtp_sender_delivers_one_message_to_every_recipient() -> None
     assert mail.recipients == ("a@one.example", "b@two.example")
     assert mail.message["From"] == "AutoWorkflows <noreply@example.test>"
     assert mail.message["Reply-To"] == "replies@example.test"
-    assert mail.message["Message-ID"] == message_id
+    assert mail.message["Message-ID"] == sent.message_id
+    assert sent.delivery == "smtp"
     assert mail.message.get_content().strip() == "Body text"
 
 

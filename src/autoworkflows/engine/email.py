@@ -107,7 +107,7 @@ class EngineEmail:
         )
         sender = self._service.sender if smtp is None else self._smtp_sender(smtp)
         try:
-            message_id = await sender.send(message)
+            sent = await sender.send(message)
         except EmailDeliveryError as exc:
             raise EmailFailed(
                 exc.kind,
@@ -115,7 +115,7 @@ class EngineEmail:
                 retryable=exc.retryable,
                 retry_after_s=exc.retry_after_s,
             ) from exc
-        return EmailReceipt(message_id=message_id)
+        return EmailReceipt(message_id=sent.message_id, delivery=sent.delivery)
 
     def _smtp_sender(self, smtp: SmtpServer) -> EmailSender:
         return SmtpEmailSender(

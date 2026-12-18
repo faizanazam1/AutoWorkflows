@@ -14,6 +14,8 @@ from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
+from autoworkflows.domain.email_delivery import EmailDelivery
+
 PortName = str
 
 # Widget markers the editor reads from a config field's JSON Schema (ticket 44). The frontend picks
@@ -291,6 +293,8 @@ class EmailFailed(Exception):
 @dataclass(frozen=True)
 class EmailReceipt:
     message_id: str | None
+    # How the message left the service: smtp, brevo or logged (domain/email_delivery.py).
+    delivery: EmailDelivery
 
 
 SmtpSecurity = Literal["none", "starttls", "ssl"]
