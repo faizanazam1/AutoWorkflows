@@ -24,7 +24,7 @@ from autoworkflows.api.context import EditorContextDep, OwnerContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError
-from autoworkflows.domain.credentials import SecretError, parse_secret
+from autoworkflows.domain.credentials import SecretError, display_value, parse_secret
 from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.crypto import Keyring, credential_aad
 from autoworkflows.infra.ids import new_id
@@ -46,6 +46,7 @@ _METADATA = (
     credentials.c.id,
     credentials.c.name,
     credentials.c.kind,
+    credentials.c.display_value,
     credentials.c.created_at,
     credentials.c.updated_at,
 )
@@ -94,6 +95,7 @@ def _meta(row: Any) -> dict[str, Any]:
         "id": row["id"],
         "name": row["name"],
         "kind": row["kind"],
+        "display_value": row["display_value"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -208,6 +210,7 @@ async def create_credential(
         secret = parse_secret(body.kind, body.secret)
     except SecretError as exc:
         raise _invalid(exc) from None
+    shown = display_value(body.kind, secret)
     credential_id = new_id()
     stored = _encrypt(_keyring(request), ctx.workspace_id, credential_id, secret)
     try:
@@ -220,6 +223,7 @@ async def create_credential(
                         workspace_id=ctx.workspace_id,
                         name=body.name,
                         kind=body.kind,
+                        display_value=shown,
                         **stored,
                     )
                     .returning(*_METADATA)
@@ -294,6 +298,7 @@ async def update_credential(
                 except SecretError as exc:
                     raise _invalid(exc) from None
                 values.update(_encrypt(_keyring(request), ctx.workspace_id, credential_id, secret))
+                values["display_value"] = display_value(current["kind"], secret)
                 # Only the fact of the rotation is recorded, never the value.
                 diff["secret"] = "rotated"
             if values:

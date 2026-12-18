@@ -52,6 +52,12 @@ export function CredentialsPage() {
   );
   const [problem, setProblem] = useState<string | null>(null);
 
+  /** The non-secret detail, with a lead-in where the bare value would not say what it is. */
+  const detailText = (credential: CredentialSummary) =>
+    credential.kind === "google_service_account"
+      ? `Share sheets with ${credential.display_value}`
+      : credential.display_value;
+
   const kindLabel = (kind: string) =>
     kinds.data?.find((candidate) => candidate.kind === kind)?.label ?? kind;
   const items = credentials.data?.items ?? [];
@@ -129,7 +135,14 @@ export function CredentialsPage() {
           <tbody>
             {items.map((credential) => (
               <tr key={credential.id}>
-                <td className="font-medium">{credential.name}</td>
+                <td>
+                  <div className="font-medium">{credential.name}</div>
+                  {credential.display_value && (
+                    <div className="text-xs text-muted-foreground">
+                      {detailText(credential)}
+                    </div>
+                  )}
+                </td>
                 <td>
                   <Badge>{kindLabel(credential.kind)}</Badge>
                 </td>

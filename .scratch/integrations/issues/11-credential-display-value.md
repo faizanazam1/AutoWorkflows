@@ -4,7 +4,7 @@
 
 **Blocked by:** none
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Decisions
 
@@ -22,9 +22,13 @@
 
 ## Acceptance criteria
 
-- [ ] `display_value` exists with the mapping above; unit tests per kind, plus the "never contains a secret value" test across all kinds.
-- [ ] Migration adds the column; schema and head assertion updated.
-- [ ] Create and replace-secret store it; rename keeps it; list/get return it; an old row with NULL returns `null`. API tests cover these.
-- [ ] Credentials page shows it (Testing Library test for a Google Credential showing "Share sheets with bot@…", and for a Credential with no display value showing nothing extra).
-- [ ] RLS and tenant rules unchanged (the column is on an existing tenant table; the catalog guard test stays green).
-- [ ] All checks in `spec.md` pass, backend and frontend.
+- [x] `display_value` exists with the mapping above; unit tests per kind, plus the "never contains a secret value" test across all kinds.
+- [x] Migration adds the column; schema and head assertion updated.
+- [x] Create and replace-secret store it; rename keeps it; list/get return it; an old row with NULL returns `null`. API tests cover these.
+- [x] Credentials page shows it (Testing Library test for a Google Credential showing "Share sheets with bot@…", and for a Credential with no display value showing nothing extra).
+- [x] RLS and tenant rules unchanged (the column is on an existing tenant table; the catalog guard test stays green).
+- [x] All checks in `spec.md` pass, backend and frontend.
+
+## Comments
+
+- `display_value` is pure (domain/credentials.py) and stored in plaintext (migration 0044). No backfill: Credentials saved before this change show nothing until their secret is replaced. The credential routes return untyped dicts, so OpenAPI is unchanged; `CredentialSummary` in `frontend/src/api/credentials.ts` was edited by hand. Full backend suite: 1445 passed (load tests deselected by pyproject).

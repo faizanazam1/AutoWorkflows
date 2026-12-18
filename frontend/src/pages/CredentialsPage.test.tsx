@@ -71,6 +71,7 @@ const EXISTING = {
   id: "c1",
   name: "Team token",
   kind: "bearer",
+  display_value: null,
   created_at: "2026-12-01T10:00:00Z",
   updated_at: "2026-12-02T10:00:00Z",
 };
@@ -234,5 +235,51 @@ describe("the Credentials page", () => {
         a.textContent?.includes("not valid for kind"),
       ),
     ).toBe(true);
+  });
+});
+
+describe("the non-secret detail under a Credential's name", () => {
+  const SERVICE_ACCOUNT = {
+    id: "c3",
+    name: "Sheets bot",
+    kind: "google_service_account",
+    display_value: "bot@demo.iam.gserviceaccount.com",
+    created_at: "2026-12-01T10:00:00Z",
+    updated_at: "2026-12-02T10:00:00Z",
+  };
+
+  it("shows a Google service account's email as the sheets to share with", async () => {
+    stubFetch({
+      "GET /api/v1/credentials": () =>
+        jsonResponse(200, {
+          items: [SERVICE_ACCOUNT, EXISTING],
+          next_cursor: null,
+        }),
+      "GET /api/v1/credential-kinds": () => jsonResponse(200, KINDS),
+    });
+    renderPage();
+
+    const table = await screen.findByRole("table", { name: "Credentials" });
+    expect(
+      within(table).getByText(
+        "Share sheets with bot@demo.iam.gserviceaccount.com",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("shows nothing extra for a Credential with no display value", async () => {
+    stubFetch({
+      "GET /api/v1/credentials": () =>
+        jsonResponse(200, { items: [EXISTING], next_cursor: null }),
+      "GET /api/v1/credential-kinds": () => jsonResponse(200, KINDS),
+    });
+    renderPage();
+
+    const row = (await screen.findByText("Team token")).closest("tr");
+    expect(row?.textContent).not.toMatch(/Share sheets/);
+    expect(within(row as HTMLElement).getByText("Saved, hidden")).toBeTruthy();
+    // The name cell holds only the name: no detail line under it.
+    const nameCell = row?.querySelector("td");
+    expect(nameCell?.children.length).toBe(1);
   });
 });

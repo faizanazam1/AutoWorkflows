@@ -54,7 +54,7 @@ async def test_create_returns_metadata_and_never_the_secret(owner: AsyncClient) 
 
     assert response.status_code == 201
     body = response.json()
-    assert set(body) == {"id", "name", "kind", "created_at", "updated_at"}
+    assert set(body) == {"id", "name", "kind", "display_value", "created_at", "updated_at"}
     assert body["kind"] == "bearer"
     assert SECRET not in response.text
 
@@ -238,3 +238,67 @@ async def test_another_workspace_cannot_see_or_change_the_credential(
 
     assert (await stranger.get(f"{CREDENTIALS}/{created['id']}")).status_code == 404
     assert (await stranger.delete(f"{CREDENTIALS}/{created['id']}")).status_code == 404
+
+
+SMTP = {"host": "smtp.example.org", "port": "587", "username": "mailer", "password": SECRET}
+
+
+async def _create_smtp(client: AsyncClient, name: str = "mail") -> dict[str, Any]:
+    response = await client.post(CREDENTIALS, json={"name": name, "kind": "smtp", "secret": SMTP})
+    assert response.status_code == 201, response.text
+    created: dict[str, Any] = response.json()
+    return created
+
+
+async def test_create_stores_the_display_value_and_list_and_get_return_it(
+    owner: AsyncClient,
+) -> None:
+    created = await _create_smtp(owner)
+
+    assert created["display_value"] == "mailer@smtp.example.org:587"
+    listing = (await owner.get(CREDENTIALS)).json()["items"]
+    assert [item["display_value"] for item in listing] == ["mailer@smtp.example.org:587"]
+    single = await owner.get(f"{CREDENTIALS}/{created['id']}")
+    assert single.json()["display_value"] == "mailer@smtp.example.org:587"
+    assert SECRET not in single.text
+
+
+async def test_a_kind_with_a_secret_only_has_a_null_display_value(owner: AsyncClient) -> None:
+    created = await _create(owner)
+
+    assert created["display_value"] is None
+    assert (await owner.get(f"{CREDENTIALS}/{created['id']}")).json()["display_value"] is None
+
+
+async def test_a_rename_keeps_the_display_value_and_a_new_secret_replaces_it(
+    owner: AsyncClient,
+) -> None:
+    created = await _create_smtp(owner)
+    url = f"{CREDENTIALS}/{created['id']}"
+
+    renamed = await owner.put(url, json={"name": "outgoing mail"})
+    assert renamed.json()["display_value"] == "mailer@smtp.example.org:587"
+
+    replaced = await owner.put(
+        url, json={"secret": {**SMTP, "host": "mail.example.net", "port": "25"}}
+    )
+    assert replaced.json()["display_value"] == "mailer@mail.example.net:25"
+    assert (await owner.get(url)).json()["display_value"] == "mailer@mail.example.net:25"
+
+
+async def test_a_credential_saved_before_the_column_shows_null_until_its_secret_is_replaced(
+    owner: AsyncClient, db: TestDatabase
+) -> None:
+    created = await _create_smtp(owner)
+    url = f"{CREDENTIALS}/{created['id']}"
+    async with db.owner_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE credentials SET display_value = NULL WHERE id = :id"),
+            {"id": uuid.UUID(created["id"])},
+        )
+
+    assert (await owner.get(url)).json()["display_value"] is None
+    assert (await owner.get(CREDENTIALS)).json()["items"][0]["display_value"] is None
+
+    await owner.put(url, json={"secret": SMTP})
+    assert (await owner.get(url)).json()["display_value"] == "mailer@smtp.example.org:587"

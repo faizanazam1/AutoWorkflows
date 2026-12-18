@@ -385,6 +385,27 @@ def _service_account_key(key_json: str) -> ServiceAccountKey:
         ) from None
 
 
+def display_value(kind: str, secret: Mapping[str, str]) -> str | None:
+    """A non-secret detail of a Credential, shown under its name on the Credentials page.
+
+    The API stores it in plaintext next to the ciphertext (`credentials.display_value`), so it
+    must never be, or contain, a value from `secret_values`. Tokens, keys and webhook URLs are
+    secret, so their kinds have none.
+    """
+    if kind == GOOGLE_SERVICE_ACCOUNT_KIND:
+        return _service_account_key(secret["key_json"]).client_email
+    if kind in ("smtp", "imap"):
+        endpoint = f"{secret['host']}:{secret['port']}"
+        username = secret.get("username", "")
+        return f"{username}@{endpoint}" if username else endpoint
+    if kind == "openai_compatible":
+        return secret["base_url"]
+    if kind == "resend":
+        # parse_secret keys the sender by its wire name, `from`.
+        return secret["from"]
+    return None
+
+
 def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
     """Every string that must never appear in output: the secret values, and for basic auth the
     joined `username:password` that Basic auth sends. The engine's redactor derives the base64
