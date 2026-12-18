@@ -159,7 +159,9 @@ async def _fetch(ctx: JobContext, workspace_id: uuid.UUID, config: PollConfig) -
     headers = dict(request.headers)
     redactor = Redactor()
     if request.credential_id is not None:
-        credentials = EngineCredentials(ctx.api_engine, ctx.keyring, redactor, workspace_id)
+        credentials = EngineCredentials(
+            ctx.api_engine, ctx.keyring, redactor, workspace_id, ctx.http
+        )
         bound = await bind_credential(credentials, request.credential_id, url, headers)
         if isinstance(bound, Fail):
             return _Failure(bound.error_class, bound.message)

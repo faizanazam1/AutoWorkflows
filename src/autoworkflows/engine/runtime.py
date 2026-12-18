@@ -279,7 +279,7 @@ async def run_claimed_step(
             attempt=begun.attempt,
             redactor=redactor,
         )
-        credentials = EngineCredentials(api_engine, keyring, redactor, claimed.workspace_id)
+        credentials = EngineCredentials(api_engine, keyring, redactor, claimed.workspace_id, http)
         side_effects = EngineSideEffects(api_engine, claimed.workspace_id)
         mail: EmailPort = UnconfiguredEmail() if email is None else EngineEmail(email)
         stop_flushing = asyncio.Event()

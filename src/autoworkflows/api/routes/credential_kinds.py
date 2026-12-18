@@ -4,7 +4,8 @@ Read from the domain's kind registry (`domain/credentials.py`), so a kind added 
 here with no change to this module. The Credentials page builds its form from this list.
 
 A field's label, and whether it is a secret, come from the field's `json_schema_extra`
-(`{"label": ..., "secret": True}`) when the domain sets them. Otherwise the label is the field
+(`{"label": ..., "secret": True}`) when the domain sets them. `"multiline": True` asks for a
+multi-line input. Otherwise the label is the field
 name in words, and a field named like a secret value (token, value, password, url) is secret.
 """
 
@@ -30,6 +31,8 @@ class CredentialKindField(BaseModel):
     type: str
     # The allowed values, when the field is a choice. Empty otherwise.
     choices: list[str]
+    # A secret that spans lines (a JSON key file): the form shows a multi-line input.
+    multiline: bool = False
 
 
 class CredentialKind(BaseModel):
@@ -72,6 +75,7 @@ def _kind_fields(model: Any) -> list[CredentialKindField]:
                 required=name in required,
                 type=_field_type(prop),
                 choices=[str(choice) for choice in prop.get("enum", [])],
+                multiline=bool(prop.get("multiline", False)),
             )
         )
     return fields

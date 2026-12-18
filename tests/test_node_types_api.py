@@ -76,4 +76,10 @@ async def test_config_fields_carry_the_widget_markers_the_editor_reads(
     assert prop(("approval", 1), "message")["x-aw-widget"] == "template"
     credential = prop(("http", 1), "credential_id")
     assert credential["x-aw-widget"] == "credential"
-    assert credential["x-aw-credential-kinds"] == ["bearer", "header", "basic", "query"]
+    assert credential["x-aw-credential-kinds"] == [
+        "bearer",
+        "header",
+        "basic",
+        "query",
+        "google_service_account",
+    ]

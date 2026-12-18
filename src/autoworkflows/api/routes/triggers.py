@@ -41,7 +41,9 @@ from autoworkflows.triggers.poll import (
 from autoworkflows.triggers.webhook import WebhookConfig, new_webhook_token
 
 router = APIRouter(tags=["triggers"])
-_REQUEST_CREDENTIAL_KINDS = frozenset({"bearer", "header", "basic", "query"})
+_REQUEST_CREDENTIAL_KINDS = frozenset(
+    {"bearer", "header", "basic", "query", "google_service_account"}
+)
 
 _COLUMNS = (
     triggers.c.id,

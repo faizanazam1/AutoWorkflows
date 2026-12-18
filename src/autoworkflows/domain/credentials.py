@@ -9,6 +9,8 @@ A credential's plaintext is a JSON object. Its keys depend on the kind:
 - discord_webhook: {url}
 - smtp:            {host, port, username, password, security}; `security` is none, starttls or
                    ssl. `username` and `password` may be empty (a local mail catcher needs none).
+- google_service_account: {key_json, scopes}; `key_json` is the service account's JSON key file
+                   (multi-line), `scopes` the space-separated OAuth scopes (domain/google_jwt.py).
 
 Secret values are checked here, when stored, so a bad value is refused before it is encrypted.
 Error messages never repeat the value they reject: a pydantic error would, so the parsing below
@@ -24,7 +26,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-CredentialKind = Literal["bearer", "header", "basic", "query", "discord_webhook", "smtp"]
+from autoworkflows.domain.google_jwt import (
+    ServiceAccountKey,
+    ServiceAccountKeyError,
+    parse_service_account_key,
+)
+
+CredentialKind = Literal[
+    "bearer", "header", "basic", "query", "discord_webhook", "smtp", "google_service_account"
+]
 CREDENTIAL_KINDS: tuple[str, ...] = (
     "bearer",
     "header",
@@ -32,7 +42,10 @@ CREDENTIAL_KINDS: tuple[str, ...] = (
     "query",
     "discord_webhook",
     "smtp",
+    "google_service_account",
 )
+GOOGLE_SERVICE_ACCOUNT_KIND = "google_service_account"
+GOOGLE_DEFAULT_SCOPES = "https://www.googleapis.com/auth/spreadsheets"
 
 MIN_SECRET_VALUE_LENGTH = 4
 MAX_SECRET_VALUE_LENGTH = 4096
@@ -40,6 +53,15 @@ MAX_SECRET_VALUE_LENGTH = 4096
 # RFC 9110 token characters: header and query parameter names.
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# A multi-line secret field may hold line breaks and tabs (a JSON file has them), but no other
+# control character. Only the fields listed in _MULTILINE_FIELDS may use it.
+_CONTROL_MULTILINE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MULTILINE_FIELDS: frozenset[tuple[str, str]] = frozenset(
+    {(GOOGLE_SERVICE_ACCOUNT_KIND, "key_json")}
+)
+# The token endpoints a service account key may name. Google's own endpoint is the only one in
+# production; tests extend this tuple with the scripted server, like DISCORD_WEBHOOK_ORIGINS.
+GOOGLE_TOKEN_URIS: tuple[str, ...] = ("https://oauth2.googleapis.com/token",)
 # Discord webhook URLs: <origin>/api/webhooks/<id>/<token>, nothing else. The origin must be one
 # of DISCORD_WEBHOOK_ORIGINS. Tests add the scripted server's origin to it (its only seam).
 DISCORD_WEBHOOK_ORIGINS: tuple[str, ...] = ("https://discord.com", "https://discordapp.com")
@@ -95,6 +117,27 @@ class DiscordWebhookSecret(_Secret):
     url: str = Field(min_length=1, max_length=512)
 
 
+class GoogleServiceAccountSecret(_Secret):
+    """A service account key file (domain/google_jwt.py) and the scopes its token asks for. The
+    key is one secret field: the form takes the whole JSON file, multi-line."""
+
+    key_json: str = Field(
+        min_length=MIN_SECRET_VALUE_LENGTH,
+        max_length=MAX_SECRET_VALUE_LENGTH,
+        json_schema_extra={
+            "label": "Service account key (JSON)",
+            "secret": True,
+            "multiline": True,
+        },
+    )
+    scopes: str = Field(
+        default=GOOGLE_DEFAULT_SCOPES,
+        min_length=1,
+        max_length=2000,
+        json_schema_extra={"label": "Scopes (space-separated)"},
+    )
+
+
 class SmtpSecret(_Secret):
     """An SMTP server (the Email Node's transport). `port` is kept as a string like every secret
     value, and is checked to be a port number. Without a username there is no login."""
@@ -114,6 +157,7 @@ _MODELS: dict[str, type[_Secret]] = {
     "query": QuerySecret,
     "discord_webhook": DiscordWebhookSecret,
     "smtp": SmtpSecret,
+    GOOGLE_SERVICE_ACCOUNT_KIND: GoogleServiceAccountSecret,
 }
 
 
@@ -137,7 +181,8 @@ def parse_secret(kind: str, secret: Any) -> dict[str, str]:
         raise SecretError(path, code, f"{path} is not valid for kind {kind!r}") from None
     values = parsed.model_dump()
     for name, value in values.items():
-        if _CONTROL.search(value):
+        pattern = _CONTROL_MULTILINE if (kind, name) in _MULTILINE_FIELDS else _CONTROL
+        if pattern.search(value):
             raise SecretError(
                 f"/secret/{name}", "secret_invalid", f"/secret/{name} has a control character"
             )
@@ -164,6 +209,23 @@ def _check_kind_rules(kind: str, values: dict[str, Any]) -> None:
         raise SecretError(
             "/secret/url", "secret_invalid", "/secret/url is not a Discord webhook URL"
         )
+    if kind == GOOGLE_SERVICE_ACCOUNT_KIND:
+        key = _service_account_key(values["key_json"])
+        if key.token_uri not in GOOGLE_TOKEN_URIS:
+            raise SecretError(
+                "/secret/key_json",
+                "secret_invalid",
+                "/secret/key_json: token_uri is not Google's token endpoint",
+            )
+
+
+def _service_account_key(key_json: str) -> ServiceAccountKey:
+    try:
+        return parse_service_account_key(key_json)
+    except ServiceAccountKeyError as exc:
+        raise SecretError(
+            "/secret/key_json", "secret_invalid", f"/secret/key_json: {exc.message}"
+        ) from None
 
 
 def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
@@ -186,6 +248,10 @@ def secret_values(kind: str, secret: Mapping[str, str]) -> list[str]:
         match = _discord_match(secret["url"])
         token = match.group("token") if match is not None else ""
         return [secret["url"], token] if len(token) >= MIN_SECRET_VALUE_LENGTH else [secret["url"]]
+    if kind == GOOGLE_SERVICE_ACCOUNT_KIND:
+        # The whole key file and its private key: both would reveal the service account.
+        key = _service_account_key(secret["key_json"])
+        return [secret["key_json"], key.private_key]
     if kind == "smtp":
         # Only the password is secret. Too short a value cannot be redacted reliably (see the
         # module docstring), so it is left out.

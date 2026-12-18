@@ -225,15 +225,44 @@ class CredentialUnreadable(Exception):
     fails fatally with `credential_unreadable`."""
 
 
+class CredentialTokenError(Exception):
+    """An access token could not be issued for a google_service_account Credential. The Step
+    fails with `error_class`, and retries when `retryable` (spec "Retries and error
+    classification"). The message carries no secret value."""
+
+    def __init__(
+        self,
+        error_class: str,
+        message: str,
+        *,
+        retryable: bool,
+        retry_after_s: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_class = error_class
+        self.message = message
+        self.retryable = retryable
+        self.retry_after_s = retry_after_s
+
+
 class CredentialsPort(Protocol):
     """Reads credentials for the Step's Workspace, under RLS (ADR-0005). The engine decrypts
-    them and registers their values with the Attempt's redactor before returning them."""
+    them and registers their values with the Attempt's redactor before returning them.
+
+    `access_token` returns a bearer token for a google_service_account Credential: the engine
+    exchanges a signed JWT for it, caches it, and registers it with the redactor. It raises
+    MissingCredential, CredentialUnreadable or CredentialTokenError."""
 
     async def get(self, credential_id: uuid.UUID) -> Credential: ...
+
+    async def access_token(self, credential_id: uuid.UUID) -> str: ...
 
 
 class _NoCredentials:
     async def get(self, credential_id: uuid.UUID) -> Credential:
+        raise RuntimeError("this StepContext was built without a credentials port")
+
+    async def access_token(self, credential_id: uuid.UUID) -> str:
         raise RuntimeError("this StepContext was built without a credentials port")
 
 

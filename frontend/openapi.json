@@ -95,6 +95,11 @@
             "title": "Label",
             "type": "string"
           },
+          "multiline": {
+            "default": false,
+            "title": "Multiline",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"

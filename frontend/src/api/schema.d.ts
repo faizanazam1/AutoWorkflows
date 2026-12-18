@@ -835,6 +835,11 @@ export interface components {
             choices: string[];
             /** Label */
             label: string;
+            /**
+             * Multiline
+             * @default false
+             */
+            multiline: boolean;
             /** Name */
             name: string;
             /** Required */

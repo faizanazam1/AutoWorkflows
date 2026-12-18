@@ -21,6 +21,7 @@ import {
   Repeat,
   ShieldCheck,
   Shuffle,
+  Table,
   Webhook,
   Workflow,
 } from "lucide-react";
@@ -101,6 +102,12 @@ export const NODE_VISUALS: Readonly<Record<string, NodeVisual>> = {
     category: "communication",
     label: "Discord",
     description: "Post a message to a Discord webhook.",
+  },
+  google_sheets: {
+    icon: Table,
+    category: "data",
+    label: "Google Sheets",
+    description: "Append rows to, or read rows from, a Google Sheet.",
   },
   delay: {
     icon: AlarmClock,
