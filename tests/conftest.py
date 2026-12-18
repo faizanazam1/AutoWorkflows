@@ -22,6 +22,7 @@ from autoworkflows.infra.email import BrevoEmailSender
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import GuardedHttpClient
 from autoworkflows.infra.settings import DEV_SECRET_KEYS, Settings
+from autoworkflows.nodes.ai import AiNode
 from autoworkflows.nodes.approval import ApprovalNode
 from autoworkflows.nodes.condition import ConditionNode
 from autoworkflows.nodes.delay import DelayNode
@@ -165,6 +166,7 @@ def node_registry() -> NodeRegistry:
     registry.register(ApprovalNode)
     registry.register(SubworkflowNode)
     registry.register(LoopNode)
+    registry.register(AiNode)
     registry.register(RateLimitedNode)
     registry.register(HookNode)
     return registry
