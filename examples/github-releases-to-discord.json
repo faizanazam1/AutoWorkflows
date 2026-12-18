@@ -1,0 +1,46 @@
+{
+  "format": "autoworkflows.workflow",
+  "format_version": 1,
+  "name": "GitHub releases to Discord",
+  "draft": {
+    "schema_version": 1,
+    "nodes": [
+      {
+        "key": "shape",
+        "type": "transform",
+        "type_version": 1,
+        "config": {
+          "expression": "\"New release \" & trigger.item.name & \" (\" & trigger.item.tag_name & \"): \" & trigger.item.html_url"
+        }
+      },
+      {
+        "key": "discord",
+        "type": "discord",
+        "type_version": 1,
+        "config": {
+          "credential_id": {
+            "$credential": {
+              "name": "Discord",
+              "kind": "discord_webhook"
+            }
+          },
+          "content": "{{ steps.shape.output }}"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "from": "shape",
+        "port": "main",
+        "to": "discord"
+      }
+    ]
+  },
+  "output_expression": null,
+  "settings": {
+    "max_concurrent_runs": null,
+    "on_limit": "queue",
+    "run_timeout_s": 86400
+  }
+}
