@@ -26,7 +26,7 @@ from autoworkflows.infra.email import (
     ResendEmailSender,
     SmtpEmailSender,
 )
-from autoworkflows.infra.http import GuardedHttpClient
+from autoworkflows.infra.http import GuardedHttpClient, SsrfPolicy
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, side_effects
 from autoworkflows.infra.tenancy import tenant_transaction
@@ -91,10 +91,12 @@ class EngineSideEffects:
 
 
 class EngineEmail:
-    """EmailPort for one Attempt: picks the backend, then sends."""
+    """EmailPort for one Attempt: picks the backend, then sends. `policy` is the Worker's outbound
+    network policy; an `smtp` Credential's host is checked against it (ticket 10)."""
 
-    def __init__(self, service: EmailService) -> None:
+    def __init__(self, service: EmailService, *, policy: SsrfPolicy) -> None:
         self._service = service
+        self._policy = policy
 
     async def send(
         self,
@@ -149,6 +151,7 @@ class EngineEmail:
             security=smtp.security,
             sender_email=self._service.from_address,
             sender_name=self._service.from_name,
+            policy=self._policy,
         )
 
 

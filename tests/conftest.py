@@ -20,7 +20,7 @@ from autoworkflows.infra.clock import FakeClock
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.email import BrevoEmailSender
 from autoworkflows.infra.expressions import Expressions
-from autoworkflows.infra.http import GuardedHttpClient
+from autoworkflows.infra.http import GuardedHttpClient, SsrfPolicy
 from autoworkflows.infra.settings import DEV_SECRET_KEYS, Settings
 from autoworkflows.nodes.ai import AiNode
 from autoworkflows.nodes.approval import ApprovalNode
@@ -207,20 +207,27 @@ def fake_dns() -> FakeResolver:
     return FakeResolver()
 
 
+@pytest.fixture
+def harness_policy(scripted_http: ScriptedHttpServer, fake_dns: FakeResolver) -> SsrfPolicy:
+    """The outbound policy of `engine_harness`'s workers. A module may override it (the Email
+    Node tests run under the default policy, since their mail catcher is on loopback)."""
+    return scripted_policy(scripted_http, fake_dns)
+
+
 @pytest_asyncio.fixture(loop_scope="function")
 async def engine_harness(
     db: TestDatabase,
     node_registry: NodeRegistry,
     expressions: Expressions,
     scripted_http: ScriptedHttpServer,
-    fake_dns: FakeResolver,
+    harness_policy: SsrfPolicy,
     keyring: Keyring,
     settings: Settings,
 ) -> AsyncIterator[EngineHarness]:
     """Drains the queue in-process with the same claim, execute and complete code as the worker.
     Its workers use the test SSRF policy, so the scripted server is reachable and nothing else.
     Email goes through the real Brevo backend, pointed at the scripted server."""
-    policy = scripted_policy(scripted_http, fake_dns)
+    policy = harness_policy
     provider_client = GuardedHttpClient(policy)
     email = EmailService(
         sender=BrevoEmailSender(

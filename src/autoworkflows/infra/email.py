@@ -1,7 +1,9 @@
 """Outbound email behind one interface (spec "Email").
 
 Three backends. `SmtpEmailSender` speaks SMTP to the server of an `smtp` Credential (the Email
-Node's normal path; the compose file runs a local mail catcher for it). `BrevoEmailSender` posts
+Node's normal path; the compose file runs a local mail catcher for it). Its host goes through the
+outbound network policy when the caller passes one (ticket 10; the worker always does for the
+Credential path). `BrevoEmailSender` posts
 to Brevo's HTTPS API (`POST /v3/smtp/email`) through the guarded client; it is used when a Brevo
 key is configured and the Node names no SMTP Credential. `ConsoleEmailSender` writes each message
 to the log and is the fallback when neither exists. Tests use a recording sender
@@ -20,6 +22,7 @@ import asyncio
 import json
 import logging
 import smtplib
+import socket
 import ssl
 from dataclasses import dataclass
 from email.message import EmailMessage as MimeMessage
@@ -37,7 +40,9 @@ from autoworkflows.infra.http import (
     HttpTransportError,
     ResponseTooLarge,
     SsrfBlocked,
+    SsrfPolicy,
     TooManyRedirects,
+    vet_host,
 )
 from autoworkflows.infra.settings import Settings
 
@@ -263,13 +268,36 @@ class ResendEmailSender:
         )
 
 
+class _PinnedSMTP(smtplib.SMTP):
+    """An SMTP session to a checked address that still names the host for TLS: the socket goes to
+    `address`, and the certificate and SNI are checked against `server_name`. Nothing resolves
+    `server_name` again. Same technique as infra/imap.py."""
+
+    def __init__(
+        self, *, address: str, server_name: str, port: int, timeout: float, implicit_tls: bool
+    ) -> None:
+        self._address = address
+        self._implicit_tls = implicit_tls
+        super().__init__(server_name, port, timeout=timeout)
+
+    def _get_socket(self, host: str, port: int, timeout: float) -> socket.socket:
+        sock = socket.create_connection((self._address, port), timeout)
+        if self._implicit_tls:
+            return ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        return sock
+
+
 class SmtpEmailSender:
     """Sends through one SMTP server, with the standard library's client in a worker thread.
 
     `security` is `starttls` (upgrade after EHLO, certificate verified), `ssl` (TLS from the
     first byte) or `none` (plain, for a local mail catcher). A login is made only when a username
-    is set. The server is the user's own choice (a Credential), so it is not behind the HTTP
-    guard's address rules.
+    is set.
+
+    `policy` is the outbound network policy. The per-Credential path passes the worker's policy:
+    the host then goes through the same address rules as HTTP (`vet_host`), and the connection is
+    pinned to the checked address while TLS keeps the Credential's host name. The service's own
+    SMTP settings (`smtp_*`) pass None: that is operator configuration, exempt from the guard.
     """
 
     def __init__(
@@ -283,6 +311,7 @@ class SmtpEmailSender:
         sender_email: str,
         sender_name: str,
         timeout_s: float = SMTP_TIMEOUT_S,
+        policy: SsrfPolicy | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -292,6 +321,7 @@ class SmtpEmailSender:
         self._sender_email = sender_email
         self._sender_name = sender_name
         self._timeout_s = timeout_s
+        self._policy = policy
 
     async def send(
         self, message: EmailMessage, *, idempotency_key: str | None = None
@@ -307,8 +337,9 @@ class SmtpEmailSender:
             mime["Reply-To"] = message.reply_to
         mime.set_content(message.text)
         recipients = [address.strip() for address in message.to.split(",")]
+        address = await self._vet()
         try:
-            await asyncio.to_thread(self._deliver, mime, recipients)
+            await asyncio.to_thread(self._deliver, address, mime, recipients)
         except smtplib.SMTPAuthenticationError as exc:
             raise EmailDeliveryError(
                 "smtp_auth_failed", "the SMTP server refused the login", retryable=False
@@ -329,17 +360,32 @@ class SmtpEmailSender:
             ) from exc
         return EmailSendResult(message_id=message_id, delivery="smtp")
 
-    def _deliver(self, mime: MimeMessage, recipients: list[str]) -> None:
-        client: smtplib.SMTP
-        if self._security == "ssl":
-            client = smtplib.SMTP_SSL(
-                self._host,
-                self._port,
-                timeout=self._timeout_s,
-                context=ssl.create_default_context(),
-            )
-        else:
-            client = smtplib.SMTP(self._host, self._port, timeout=self._timeout_s)
+    async def _vet(self) -> str:
+        """The guard on the host, before anything connects. Returns the address to connect to.
+        With no policy (the service's SMTP settings) that is the host itself."""
+        if self._policy is None:
+            return self._host
+        host = self._host.strip().lower()
+        try:
+            address = await vet_host(host, self._port, self._policy, standard_ports_only=False)
+        except SsrfBlocked as exc:
+            raise EmailDeliveryError(
+                "smtp_blocked", f"the SMTP host {host} is not allowed ({exc})", retryable=False
+            ) from None
+        except HttpTransportError:
+            raise EmailDeliveryError(
+                "smtp_connection", f"could not resolve the SMTP host {host}", retryable=True
+            ) from None
+        return str(address)
+
+    def _deliver(self, address: str, mime: MimeMessage, recipients: list[str]) -> None:
+        client = _PinnedSMTP(
+            address=address,
+            server_name=self._host.strip().lower(),
+            port=self._port,
+            timeout=self._timeout_s,
+            implicit_tls=self._security == "ssl",
+        )
         with client:
             if self._security == "starttls":
                 client.starttls(context=ssl.create_default_context())

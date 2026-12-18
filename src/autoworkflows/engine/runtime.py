@@ -47,6 +47,7 @@ from autoworkflows.infra import metrics
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import UNDEFINED, ExpressionError, Expressions
 from autoworkflows.infra.failpoints import failpoint
+from autoworkflows.infra.http import SsrfPolicy
 from autoworkflows.infra.logging_setup import set_attempt
 from autoworkflows.infra.rate_limits import take_token
 from autoworkflows.infra.schema import runs, step_runs, workflow_versions
@@ -205,10 +206,14 @@ async def run_claimed_step(
     *,
     heartbeat_interval_s: float = HEARTBEAT_INTERVAL_S,
     email: EmailService | None = None,
+    policy: SsrfPolicy,
     error_workflow: ErrorWorkflowContext,
     public_base_url: str,
 ) -> None:
     """Run one Step from its claim to its completion. Fenced-out Steps are dropped silently.
+
+    `policy` is the Worker's outbound network policy: an `smtp` Credential's host is checked
+    against it (ticket 10).
 
     `api_engine` (role aw_api) and `keyring` are for credentials: the executor reads them under
     RLS and decrypts them (engine/credentials.py). `tracing` (None: no spans) is called after
@@ -281,7 +286,9 @@ async def run_claimed_step(
         )
         credentials = EngineCredentials(api_engine, keyring, redactor, claimed.workspace_id, http)
         side_effects = EngineSideEffects(api_engine, claimed.workspace_id)
-        mail: EmailPort = UnconfiguredEmail() if email is None else EngineEmail(email)
+        mail: EmailPort = (
+            UnconfiguredEmail() if email is None else EngineEmail(email, policy=policy)
+        )
         stop_flushing = asyncio.Event()
         flusher = asyncio.create_task(flush_periodically(engine, logs, stop_flushing))
         try:

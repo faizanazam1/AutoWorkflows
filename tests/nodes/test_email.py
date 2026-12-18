@@ -10,6 +10,7 @@ emails a Workspace sends.
 import json
 import logging
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -21,6 +22,7 @@ from autoworkflows.engine.email import EmailService
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.email import ConsoleEmailSender, EmailSender, SmtpEmailSender
 from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.http import SsrfPolicy
 from autoworkflows.infra.settings import Settings
 from autoworkflows.nodes.registry import NodeRegistry
 from tests.harness.auth import AsWorkspace, CreatedWorkspace, WorkspaceFactory
@@ -35,6 +37,14 @@ RUNS = "/api/v1/runs"
 CREDENTIALS = "/api/v1/credentials"
 SEND = "/v3/smtp/email"
 RECIPIENT = "anyone@example.org"
+
+
+@pytest.fixture
+def harness_policy(scripted_http: ScriptedHttpServer, fake_dns: FakeResolver) -> SsrfPolicy:
+    """The scripted policy with the default (non-strict) address rules: HTTP_STRICT_NETWORK is
+    off in production, and the mail catcher is on loopback. The fake DNS still answers for the
+    scripted server's name."""
+    return replace(scripted_policy(scripted_http, fake_dns), permissive=True)
 
 
 @pytest_asyncio.fixture(loop_scope="function")
@@ -606,3 +616,35 @@ async def test_a_replay_of_a_logged_send_returns_the_logged_delivery_and_does_no
 def _json(raw: bytes) -> dict[str, Any]:
     value: dict[str, Any] = json.loads(raw)
     return value
+
+
+async def test_a_credential_pointing_at_loopback_is_refused_under_the_strict_policy(
+    db: TestDatabase,
+    owner_ws: CreatedWorkspace,
+    as_workspace: AsWorkspace,
+    node_registry: NodeRegistry,
+    expressions: Expressions,
+    fake_dns: FakeResolver,
+    keyring: Keyring,
+    settings: Settings,
+    smtp_server: ScriptedSmtpServer,
+) -> None:
+    harness = EngineHarness(
+        db,
+        node_registry,
+        expressions,
+        SsrfPolicy(resolver=fake_dns),
+        keyring,
+        email=EmailService(sender=ConsoleEmailSender()),
+        settings=settings,
+    )
+    try:
+        client = await as_workspace(owner_ws.id, "owner")
+        credential_id = await _smtp_credential(client, smtp_server)
+        _run, step = await _run_email(client, harness, _email_node(credential_id=credential_id))
+    finally:
+        await harness.aclose()
+
+    assert step["status"] == "failed", step
+    assert step["error"]["error_class"] == "smtp_blocked"
+    assert smtp_server.received == []

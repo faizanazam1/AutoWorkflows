@@ -354,6 +354,7 @@ class Worker:
                 claimed,
                 self._tracing,
                 email=self._email,
+                policy=self._http_policy,
                 heartbeat_interval_s=self._heartbeat_interval_s,
                 error_workflow=self._error_workflow,
                 public_base_url=self._public_base_url,

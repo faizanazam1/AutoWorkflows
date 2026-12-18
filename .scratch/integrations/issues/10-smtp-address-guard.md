@@ -19,10 +19,17 @@
 
 ## Acceptance criteria
 
-- [ ] A refused host fails the Step before any connection, fatal, with error class `smtp_blocked` (or the existing guard code if one fits better) and a message that names the host but no secret.
-- [ ] Under the default (non-strict) policy a `localhost` / `127.0.0.1` SMTP Credential still works (the existing mail-catcher tests stay green unchanged).
-- [ ] Under the strict policy a Credential pointing at `127.0.0.1` or a private address is refused; a test proves it (the strict policy with a fake resolver, as the IMAP and HTTP guard tests do).
-- [ ] A name that resolves to several addresses is refused if any of them is blocked (same rule as HTTP).
-- [ ] `ssl` and `starttls` still verify the certificate against the Credential's hostname, not the IP. A unit test shows the hostname used for TLS is the configured name while the socket connects to the vetted IP.
-- [ ] The service SMTP settings path is unchanged and documented as exempt in the module docstring; the old docstring sentence is updated.
-- [ ] All checks in `spec.md` pass.
+- [x] A refused host fails the Step before any connection, fatal, with error class `smtp_blocked` (or the existing guard code if one fits better) and a message that names the host but no secret.
+- [x] Under the default (non-strict) policy a `localhost` / `127.0.0.1` SMTP Credential still works (the existing mail-catcher tests stay green unchanged).
+- [x] Under the strict policy a Credential pointing at `127.0.0.1` or a private address is refused; a test proves it (the strict policy with a fake resolver, as the IMAP and HTTP guard tests do).
+- [x] A name that resolves to several addresses is refused if any of them is blocked (same rule as HTTP).
+- [x] `ssl` and `starttls` still verify the certificate against the Credential's hostname, not the IP. A unit test shows the hostname used for TLS is the configured name while the socket connects to the vetted IP.
+- [x] The service SMTP settings path is unchanged and documented as exempt in the module docstring; the old docstring sentence is updated.
+- [x] All checks in `spec.md` pass.
+
+## Comments
+
+- Built in `infra/email.py` (`SmtpEmailSender(policy=...)`, `_PinnedSMTP`) and threaded from the Worker through `run_claimed_step` into `EngineEmail`. The service `smtp_*` path passes no policy and stays exempt.
+- Blocked hosts fail fatal as `smtp_blocked`; DNS failures are retryable `smtp_connection`, as IMAP maps them.
+- The engine tests' harness policy is now the `harness_policy` fixture (non-strict address rules, fake DNS kept). The `ssl` TLS-name test patches `ssl.create_default_context`; the `starttls` path has no direct test (the scripted server does not offer STARTTLS).
+- No migration, no frontend change.
