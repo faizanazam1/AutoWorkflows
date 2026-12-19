@@ -309,3 +309,15 @@ def test_no_display_value_contains_a_secret_value_for_any_kind(
             continue
         for value in secret_values(kind, secret):
             assert value not in shown, kind
+
+
+@pytest.mark.parametrize("scopes", ["", "   "])
+def test_blank_google_scopes_mean_the_default_scope(
+    scopes: str, service_account_key_json: str
+) -> None:
+    # An API client that sends the optional field empty gets the same as leaving it out.
+    secret = parse_secret(
+        "google_service_account", {"key_json": service_account_key_json, "scopes": scopes}
+    )
+
+    assert secret["scopes"] == "https://www.googleapis.com/auth/spreadsheets"

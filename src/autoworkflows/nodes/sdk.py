@@ -42,6 +42,8 @@ def expression_field(*, default: Any = ..., **kwargs: Any) -> Any:
 def credential_field(kinds: tuple[str, ...], *, default: Any = None, **kwargs: Any) -> Any:
     """A credential id field. The editor offers the Workspace's credentials of these kinds only."""
     extra = {WIDGET_KEY: WIDGET_CREDENTIAL, CREDENTIAL_KINDS_KEY: list(kinds)}
+    # Without a title the editor would label the field "Credential Id", from its name.
+    kwargs.setdefault("title", "Credential")
     return Field(default, json_schema_extra=extra, **kwargs)
 
 

@@ -41,7 +41,14 @@ class CredentialKind(BaseModel):
     fields: list[CredentialKindField]
 
 
-_ACRONYMS = {"smtp": "SMTP", "http": "HTTP", "api": "API", "openai": "OpenAI"}
+_ACRONYMS = {
+    "smtp": "SMTP",
+    "imap": "IMAP",
+    "http": "HTTP",
+    "api": "API",
+    "url": "URL",
+    "openai": "OpenAI",
+}
 
 
 def _words(name: str) -> str:

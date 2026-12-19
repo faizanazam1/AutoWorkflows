@@ -453,13 +453,37 @@ def test_gemini_max_tokens_is_truncation() -> None:
 
 
 def test_gemini_errors_are_classified_and_the_message_is_kept() -> None:
+    body = _json({"error": {"code": 400, "message": "Unknown name", "status": "INVALID_ARGUMENT"}})
+
+    failure = parse_response("gemini", 400, {}, body)
+
+    assert failure == AiFailure("ai_bad_request", "Unknown name", False, None)
+
+
+def test_a_bad_gemini_key_is_unauthorized_although_gemini_answers_400() -> None:
+    # Gemini's own reply to a wrong key: HTTP 400, with the reason in error.details.
     body = _json(
-        {"error": {"code": 400, "message": "API key not valid", "status": "INVALID_ARGUMENT"}}
+        {
+            "error": {
+                "code": 400,
+                "message": "API key not valid. Please pass a valid API key.",
+                "status": "INVALID_ARGUMENT",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                        "reason": "API_KEY_INVALID",
+                        "domain": "googleapis.com",
+                    }
+                ],
+            }
+        }
     )
 
     failure = parse_response("gemini", 400, {}, body)
 
-    assert failure == AiFailure("ai_bad_request", "API key not valid", False, None)
+    assert failure == AiFailure(
+        "ai_unauthorized", "API key not valid. Please pass a valid API key.", False, None
+    )
 
 
 def test_a_long_provider_message_is_cut() -> None:

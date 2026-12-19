@@ -98,7 +98,7 @@ export const NODE_VISUALS: Readonly<Record<string, NodeVisual>> = {
     icon: Mail,
     category: "communication",
     label: "Email",
-    description: "Send an email over SMTP.",
+    description: "Send an email over SMTP or Resend.",
   },
   ai: {
     icon: Sparkles,

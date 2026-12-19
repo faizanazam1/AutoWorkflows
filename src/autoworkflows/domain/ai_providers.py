@@ -300,6 +300,15 @@ def _gemini_answer(data: dict[str, Any]) -> AiAnswer | AiFailure:
 # ---- errors -----------------------------------------------------------------------------------
 
 
+def _gemini_bad_key(error: dict[str, Any]) -> bool:
+    """Gemini answers a wrong or expired key with HTTP 400 and names the reason in
+    error.details (google.rpc.ErrorInfo), so the status alone reads as a bad request."""
+    return any(
+        _str(_obj(detail).get("reason")) in ("API_KEY_INVALID", "API_KEY_EXPIRED")
+        for detail in _list(error.get("details"))
+    )
+
+
 def _failure(
     provider: str, status: int, headers: Mapping[str, str], data: dict[str, Any] | None
 ) -> AiFailure:
@@ -310,7 +319,7 @@ def _failure(
     code = _str(error.get("code")) or _str(error.get("type")) or ""
     retry_after = parse_retry_after(headers.get("retry-after"))
 
-    if status in (401, 403):
+    if status in (401, 403) or (provider == "gemini" and _gemini_bad_key(error)):
         return AiFailure("ai_unauthorized", message, False)
     if status == 404:
         return AiFailure("ai_model_not_found", message, False)

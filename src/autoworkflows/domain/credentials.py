@@ -36,7 +36,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from autoworkflows.domain.email_addresses import RecipientError, parse_recipients
 from autoworkflows.domain.google_jwt import (
@@ -191,6 +191,14 @@ class GoogleServiceAccountSecret(_Secret):
         max_length=2000,
         json_schema_extra={"label": "Scopes (space-separated)"},
     )
+
+    @field_validator("scopes", mode="before")
+    @classmethod
+    def _blank_scopes_are_the_default(cls, value: Any) -> Any:
+        # The field is optional: an empty value means the same as leaving it out.
+        if isinstance(value, str) and not value.strip():
+            return GOOGLE_DEFAULT_SCOPES
+        return value
 
 
 class SmtpSecret(_Secret):
