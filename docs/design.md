@@ -8,7 +8,7 @@ Reading path: sections 1 and 2 give the shape, 4 to 6 the mechanisms, 7 where th
 
 ## 1. Problem and Airflow mapping
 
-People who automate across web services (webhooks, schedules, HTTP APIs, Discord, email) need Workflows that do not silently drop or duplicate work when something crashes or a provider fails, that show what happened in each Step, and that can be replayed from the point of failure. AutoWorkflows is an engine that provides this, and it runs on one machine. It runs on Postgres alone: the queue, the leases and the clock are all in the database ([ADR-0001](adr/0001-postgres-is-the-queue.md), [ADR-0008](adr/0008-database-owns-the-clock.md)). It starts with `docker compose up` ([ADR-0010](adr/0010-local-only-no-deployment.md)). It was first designed as a public hosted demo. That plan's accounts, quotas and shared-host limits have been removed or relaxed. The database still has Workspaces and row-level security, with one Workspace in use ([ADR-0005](adr/0005-rls-two-roles.md), [ADR-0012](adr/0012-no-accounts-single-local-owner.md)).
+People who automate across web services (webhooks, schedules, HTTP APIs, chat and AI providers, Google Sheets, email, IMAP mailboxes) need Workflows that do not silently drop or duplicate work when something crashes or a provider fails, that show what happened in each Step, and that can be replayed from the point of failure. AutoWorkflows is an engine that provides this, and it runs on one machine. It runs on Postgres alone: the queue, the leases and the clock are all in the database ([ADR-0001](adr/0001-postgres-is-the-queue.md), [ADR-0008](adr/0008-database-owns-the-clock.md)). It starts with `docker compose up` ([ADR-0010](adr/0010-local-only-no-deployment.md)). It was first designed as a public hosted demo. That plan's accounts, quotas and shared-host limits have been removed or relaxed. The database still has Workspaces and row-level security, with one Workspace in use ([ADR-0005](adr/0005-rls-two-roles.md), [ADR-0012](adr/0012-no-accounts-single-local-owner.md)).
 
 The concepts map onto Airflow's, which the author uses as the reference point:
 
@@ -210,7 +210,11 @@ Run timeouts are checked by the scheduler tick, once a second. The spec says eve
 | Loop | `main` | Items come from an Expression: at most 256 KB of JSON, with no item-count limit. K concurrent children, default 5, maximum 20. |
 | Sub-workflow | `main` | One Child Run, with its Workflow's output as the result. |
 | Email | `main` | Sends to every address in `to` (one or more, at most 100). Transport order in section 8.5. No daily limit. |
-| Discord | `main` | Webhook URL is a credential. 20 per minute per Workspace. |
+| Discord | `main` | Webhook URL is a credential. 20 per minute per Workspace. Records its post (section 5.8). |
+| Slack | `main` | Webhook URL is a credential (`slack_webhook`). `blocks`, if given, must evaluate to an array. 60 per minute per Workspace. Records its post. |
+| Telegram | `main` | Bot token is a credential (`telegram_bot`). 30 per minute per Workspace. Records its send. |
+| AI | `main` | One Credential kind per provider (anthropic, openai, gemini, openai_compatible); the Credential's kind is the provider. 50 per minute per Credential. Records its answer. |
+| Google Sheets | `main` | `append_rows` or `read_range`, with a `google_service_account` Credential. 60 per minute per Credential. An append is recorded; a read is not. |
 
 Every Node also has an implicit `error` port (`nodes/sdk.py`, `ERROR_PORT`). An Error edge is how a failure is handled. The default retry policy is 4 attempts, a 2 s base, a 5 min cap and full jitter, computed in SQL (`engine/transitions.py`). A Node may declare up to 10 attempts. Transform, Condition, Delay, Wait, Approval, Loop and Sub-workflow default to one Attempt. For the suspending Nodes (Delay, Wait, Approval, Loop, Sub-workflow), a crash during their resumed Attempt therefore fails the Step as `lease_expired`, and an Error edge can take it.
 
@@ -272,6 +276,20 @@ Errors are returned together, as `[{node_key?, edge_id?, path, code, message}]`.
 - **Re-run** is a fresh Run on the current active Version, with the original trigger payload and a new Lineage. It reuses nothing.
 - **Error workflow.** When a Root Run finalizes as failed, its transaction creates a Run of the Workspace's error Workflow. The payload is `{run_id, workflow{id, name, version}, failure_reason, failed_steps[{key, error_class, message}], run_url}`. It never fires for a Run of the error Workflow itself, nor for a cancelled Run. If the error Workflow is disabled, archived or unpublished, a warning event is written on the failed Run (ticket 29).
 - **Dead-letter queue.** A view: Unhandled failures in failed Runs that have not been replayed (`GET /dead-letter`).
+
+### 5.8 Side effects and idempotency
+
+Each Step has an idempotency key, `<lineage_id>:<node key>` (`engine/runtime.py`). Section 5.7 explains Lineage. Its Attempts and its Replays share the key. The HTTP Node sends it as `Idempotency-Key` unless its config sets that header itself. A provider that honours the header can drop a repeat. Among the built-in Nodes, only the Resend send relies on it (table below).
+
+The Email, Discord, Slack, Telegram, Google Sheets and AI Nodes also write a `side_effects` record under that key. The record is `pending` before the call and `done` after it succeeds. A Step whose record is `done` returns the recorded result and makes no call, so a retry or a Replay on the same Lineage does not repeat the send. What each Node records, and the window that remains, is:
+
+| Node | What is recorded | The window that remains |
+|---|---|---|
+| Email, `smtp` or the service's default transport | The send | A crash between the send and the `done` write sends again. SMTP and Brevo have no key. |
+| Email, `resend` | The send. Every send carries the key as Resend's `Idempotency-Key`, which Resend keeps for 24 hours (per the sender's code comment) | Closed by the provider key, for a retry within that window |
+| Discord, Slack, Telegram | The post or send | A crash between the call and the `done` write repeats it. None of the three takes a key. |
+| Google Sheets (`append_rows` only) | The append | A crash between the append and the `done` write appends the row again. Sheets has no key. Reads record nothing. |
+| AI | The answer, as soon as the provider returns it, whatever it says | A crash after the provider answered and before the answer is recorded asks the provider again, so it is paid for twice and may answer differently. A failure with no answer (a 429, a 5xx, a transport error) is not recorded, so the next Attempt asks again. A Replay returns the recorded answer and makes no request. |
 
 ## 6. Queue and leases
 
@@ -370,6 +388,17 @@ Every time comparison in SQL uses `app_now()`, which is `clock_timestamp()` unle
 
 The full list is in [docs/agents/engine-design.md](agents/engine-design.md) ("Lock order"). The deadlock that the test `test_concurrent_finalizes_of_one_workflow_admit_without_deadlock` covers came from a `FOR KEY SHARE` taken by a foreign-key check, and it was fixed by locking the Workflow row `FOR NO KEY UPDATE` everywhere (ticket 27).
 
+### 6.11 Polling Triggers
+
+A polling Trigger's config has a `source`: `http` (the default, and what a stored config without `source` means) or `imap` (`triggers/poll.py`). Each poll runs as a `poll_trigger` Job (`engine/poll_trigger.py`), and the source is read outside any transaction.
+
+- **HTTP source.** It makes a request, takes the items with a JSONata Expression, and gives each item a dedupe key (a string or a number). Its Credential can be `bearer`, `header`, `basic`, `query` or `google_service_account`.
+- **IMAP source.** It reads one mailbox (default `INBOX`) with a search (`ALL`, `UNSEEN`, `FROM <address>` or `SUBJECT <text>`). Its items are messages, and each key is `<UIDVALIDITY>:<UID>`. The poll lists the newest 50 matching UIDs, then fetches the ones not yet seen with `BODY.PEEK[]`, so reading never sets `\Seen`. The Credential is an `imap` one.
+- **Seen keys.** `poll_seen_keys` holds a hash of each key seen. A new key's Run is created in the same transaction as its seen row, and a refused Run rolls both back, so a later poll picks the key up. At most 50 Runs start per poll.
+- **State.** `triggers.poll_state` holds the IMAP source's last UIDVALIDITY. `triggers.baseline_done` records that the first poll ran.
+- **Baseline and re-baseline.** A poll on a Trigger with no Baseline yet records every key it sees and starts no Runs. So does a poll whose UIDVALIDITY differs from the stored one, which means the server renumbered the mailbox. A re-baseline does not bump `poll_generation`.
+- **Failures.** A read that fails (an HTTP error status, a refused address, an IMAP login or mailbox error) is a failed poll, and the Job still completes. After 10 consecutive failed polls the Trigger is disabled.
+
 ## 7. Guarantees and where they stop
 
 Each row gives the guarantee, the mechanism, the gap that remains, and the test that proves the mechanism. Test paths are relative to the repository root. Each test named here exists; `grep` confirms it.
@@ -395,7 +424,7 @@ Each row gives the guarantee, the mechanism, the gap that remains, and the test 
 | A duplicate webhook delivery is accepted once, and a changed body with the same key is refused | Unique `(workflow_id, idempotency_key)`; body hash compared | Keys live as long as the Run, and only for the Workflow they arrived on | `tests/triggers/test_webhook.py::test_idempotency_key_with_a_different_body_is_409`; `tests/triggers/test_webhook_hmac.py::test_a_refused_delivery_does_not_record_its_idempotency_key` |
 | A cron fire creates one Run | `(trigger_id, fire_time)` unique key, inserted with the `next_fire_at` advance | A fire refused by the concurrency cap is logged and skipped, and that path has no integration test (ticket 36) | `tests/triggers/test_cron_triggers.py::test_two_concurrent_ticks_create_exactly_one_run`; `tests/triggers/test_cron_triggers.py::test_dst_end_to_end_skips_the_gap_and_fires_once_on_the_next_day` |
 | A polled item starts one Run | Seen-key insert with `ON CONFLICT DO NOTHING RETURNING`, in the Run's transaction | At most 50 Runs per poll; the rest wait for the next poll (by design). Poll requests skip the outbound buckets (ticket 54). | `tests/triggers/test_polling_triggers.py::test_a_new_item_starts_exactly_one_run_keyed_by_its_dedupe_key`; `tests/triggers/test_polling_triggers.py::test_the_baseline_poll_records_existing_items_and_starts_no_runs` |
-| An email or Discord Step is not re-sent on Replay | `side_effects` row written before the send and marked `done` after; a done row returns the recorded result | A crash between the send and the update can send twice. Brevo and Discord do not take a key that stops this (tickets 39, 40). | `tests/nodes/test_email.py::test_a_replay_from_the_email_step_reuses_the_recorded_send`; `tests/nodes/test_discord.py::test_a_replay_from_the_discord_step_reuses_the_recorded_post` |
+| An email, Discord, Slack, Telegram or Google Sheets append Step is not re-sent on Replay, and an AI Step returns its recorded answer | `side_effects` row written before the call and marked `done` after; a done row returns the recorded result (section 5.8) | A crash between the call and the update can repeat it. Only the Resend send closes this, with its key. An AI call made after a crash past the provider's answer, and before the answer is recorded, is asked again. | `tests/nodes/test_email.py::test_a_replay_from_the_email_step_reuses_the_recorded_send`; `tests/nodes/test_discord.py::test_a_replay_from_the_discord_step_reuses_the_recorded_post`; `tests/nodes/test_slack.py::test_a_replay_from_the_slack_step_reuses_the_recorded_post`; `tests/nodes/test_telegram.py::test_a_replay_from_the_telegram_step_reuses_the_recorded_send`; `tests/nodes/test_google_sheets.py::test_a_replay_from_the_append_reuses_the_recorded_append`; `tests/nodes/test_ai.py::test_a_replay_returns_the_recorded_answer_and_asks_the_provider_nothing` |
 | A Workspace cannot read or write another Workspace's rows | RLS `tenant_isolation`, forced; composite foreign keys; the `aw_api` role | The engine's `aw_engine` role bypasses RLS, so its isolation is the code and its tests (ADR-0005). Global tables have no RLS. | `tests/tenancy/test_cross_tenant.py::test_workspace_a_rows_are_invisible_to_workspace_b`; `tests/tenancy/test_cross_tenant.py::test_missing_tenant_setting_reads_nothing`; `tests/tenancy/test_catalog.py::test_every_non_allowlisted_table_is_a_complete_tenant_table` |
 | A pre-tenant lookup finds only the row whose key the caller set | SELECT-only policies keyed on `app.*` settings | None known | `tests/tenancy/test_resume_lookup.py::test_the_lookup_policy_finds_a_wait_in_another_workspace_only_by_its_hash` |
 | A credential's ciphertext is bound to its Workspace and row | AES-256-GCM, fresh 96-bit nonce, AAD `workspace_id \|\| credential_id` | A rotation needs an operator to run the job and check it (section 8.3) | `tests/infra/test_crypto.py::test_wrong_workspace_in_the_aad_fails`; `tests/infra/test_crypto.py::test_the_first_key_encrypts_and_older_keys_still_decrypt`; `tests/engine/test_key_rotation.py::test_the_job_moves_every_credential_and_the_canary_to_the_current_key` |
@@ -442,6 +471,22 @@ Section 3.2 covers RLS, the roles and the pre-tenant lookups. Three points matte
 - **Rotation.** Prepend a key. The `reencrypt_credentials` Job moves rows to it in batches. `ops/key_status.py` prints the rows per key version, and an old key is removed only after it reports zero rows on that key. A process that still runs the old keyring while another runs the new one can write an old-key row after the Job has finished. The Job is not re-armed for the same version, so the status check is the safeguard (ticket 33, [docs/local.md](local.md)).
 - **Binding.** A credential is referenced only through a typed field (`x-aw-widget: credential_field`). A Template cannot reach it (`tests/nodes/test_http_credentials.py::test_a_template_cannot_reach_a_credential`). A secret of the wrong kind is refused before any request (for example, a Discord credential used by HTTP). The API returns metadata only, and never the secret.
 - **Engine reads.** Executors that need a credential read it through the `aw_api` path, with the Step's Workspace set (ADR-0005).
+- **Kinds.** A kind fixes the shape of its secret, which is checked when the Credential is saved (`domain/credentials.py`, `CREDENTIAL_KINDS`). Each kind is used by these Nodes or Triggers:
+
+  | Kind | Secret | Used by |
+  |---|---|---|
+  | `bearer`, `header`, `basic`, `query` | a token; a header name and value; a username and password; a parameter and value | HTTP Node; HTTP polling source |
+  | `google_service_account` | `key_json` (the key file) and `scopes` | Google Sheets Node; HTTP Node; HTTP polling source |
+  | `discord_webhook`, `slack_webhook` | `url` | Discord Node; Slack Node |
+  | `telegram_bot` | `token`, in the form `<digits>:<characters>` | Telegram Node |
+  | `smtp` | host, port, username, password, security | Email Node |
+  | `resend` | `api_key` and `from`, one bare address | Email Node |
+  | `imap` | host, port, username, password, security (default `ssl`) | IMAP polling source |
+  | `anthropic`, `openai`, `gemini` | `api_key` | AI Node |
+  | `openai_compatible` | `base_url` and an optional `api_key` | AI Node |
+
+- **Display value.** `credentials.display_value` is the one non-secret detail the Credentials list shows (`display_value()` in `domain/credentials.py`). It is stored in plaintext, so it is never a value from `secret_values`: tokens, keys and webhook URLs have none. Credentials saved before migration `0044` have no value until their secret is replaced. There is no backfill, because the migration has no keyring.
+- **Google access tokens.** A `google_service_account` Credential gives a bearer token through `CredentialsPort.access_token` (`engine/credentials.py`). The engine signs a JWT assertion with the key (RS256, `domain/google_jwt.py`) and trades it at the key's `token_uri` for an access token, with the jwt-bearer grant. Tokens are cached per process, not stored, and each entry is refreshed five minutes before Google says it expires. The cache is keyed by the Credential's `updated_at`, so an edit forces a new exchange. Each use registers the token with the Attempt's redactor.
 
 ### 8.4 Redaction
 
@@ -449,19 +494,25 @@ A per-Step redactor registers each secret that the Step resolves, in its raw, ba
 
 ### 8.5 Outbound protection
 
-- **SSRF guard.** Two policies (`infra/http.py`). The default is permissive, as for a local install: localhost, private addresses and any port are allowed, so a Workflow can call the user's own services. `HTTP_STRICT_NETWORK=true` selects the strict policy: only `http` and `https`, on ports 80 and 443, and no blocked address range. Under either policy the guard resolves the name itself, rejects the name if any answer fails the policy, and connects to the checked address with the original Host and SNI. So the address it checked is the one it uses, and there is no rebinding window between check and connect. The strict policy's blocked ranges are listed in the spec; `tests/infra/test_ssrf.py::test_blocked_ranges` covers them, and IPv4-mapped IPv6 addresses are unwrapped and checked. Redirects are followed by hand, at most five, and each is checked again. The HTTP client has no cookie jar, so one Workspace's cookies cannot reach another (`tests/nodes/test_http.py::test_one_workers_cookies_are_never_sent_to_another_request`).
-- **Policy.** `HTTP_STRICT_NETWORK` (default `false`) selects the policy for HTTP Nodes and polling Triggers. Only test fixtures inject an exact allowlist (`tests/infra/test_ssrf_policy_only_in_tests.py`).
-- **Email.** The Email node tries, in order: the `smtp` Credential on the Node, Brevo's HTTPS API when `BREVO_API_KEY` is set, the fallback `SMTP_HOST` (compose sets it to the local mail catcher), and the log. Any recipient is allowed, up to 100 in `to`. There is no daily limit.
+- **SSRF guard.** Two policies (`infra/http.py`). The default is permissive, as for a local install: localhost, private addresses and any port are allowed, so a Workflow can call the user's own services. `HTTP_STRICT_NETWORK=true` selects the strict policy: only `http` and `https`, on ports 80 and 443, and no blocked address range. Under either policy the guard resolves the name itself, rejects the name if any answer fails the policy, and connects to the checked address with the original Host and SNI. So the address it checked is the one it uses, and there is no rebinding window between check and connect. The strict policy's blocked ranges are listed in the spec; `tests/infra/test_ssrf.py::test_blocked_ranges` covers them, and IPv4-mapped IPv6 addresses are unwrapped and checked. Redirects are followed by hand, at most five, and each is checked again. The IMAP polling source and the `smtp` Credential sends use the same `vet_host` check (`infra/http.py`). The connection goes to the checked address, and TLS is verified against the host name the Credential gives (`_PinnedSMTP` in `infra/email.py`; `infra/imap.py`). Those protocols use other ports, so the strict policy's 80/443 rule is not applied to them. The HTTP client has no cookie jar, so one Workspace's cookies cannot reach another (`tests/nodes/test_http.py::test_one_workers_cookies_are_never_sent_to_another_request`).
+- **Policy.** `HTTP_STRICT_NETWORK` (default `false`) selects the policy for HTTP Nodes, polling Triggers (both sources) and `smtp` Credential sends. The service's own `SMTP_*` settings are not checked. Only test fixtures inject an exact allowlist (`tests/infra/test_ssrf_policy_only_in_tests.py`).
+- **Email.** The Email node tries, in order: a Credential chosen on the Node (`smtp` or `resend`), Brevo's HTTPS API when `BREVO_API_KEY` is set, the fallback `SMTP_HOST` (compose sets it to the local mail catcher), and the log. Any recipient is allowed, up to 100 in `to`. There is no daily limit. Its output's `delivery` names the transport that was used (`smtp`, `resend`, `brevo` or `logged`; see [docs/local.md](local.md)).
 - **Webhook intake.** There is no rate limit on intake. Payloads are at most 1 MB. HMAC supports `generic`, `stripe` and `slack` schemes, with `sha256` or `sha1`, hex or base64, and an optional timestamp with a ±5 minute tolerance.
 
 ### 8.6 Rate limits
 
-There are no quotas: no daily Run or Step limits, and no limits on Workflows per Workspace, Nodes per Workflow, emails or webhook deliveries. Two outbound limits remain. Each is a token bucket, and an empty bucket defers the Step (section 6.5) without spending a retry.
+There are no quotas: no daily Run or Step limits, and no limits on Workflows per Workspace, Nodes per Workflow, emails or webhook deliveries. Outbound limits remain for five integration Nodes and for HTTP. Each is a token bucket, and an empty bucket defers the Step (section 6.5) without spending a retry. The bucket key decides the scope: a Workspace, or a Credential.
 
 | Limit | Default | Where it is enforced |
 |---|---|---|
+| Slack posts | 60 per minute per Workspace, one bucket for every Slack webhook | Constant in the Slack node, not a setting |
+| Telegram messages | 30 per minute per Workspace | Constant in the Telegram node |
 | Discord posts | 20 per minute per Workspace | Constant in the Discord node, not a setting |
+| AI requests | 50 per minute per Credential | AI node |
+| Google Sheets calls | 60 per minute per Credential, reads and appends | Google Sheets node |
 | HTTP requests | Off. With `rate_limit_per_min` set on the node, that many per minute per host | HTTP node |
+
+Email, Resend and the polling Triggers have no bucket. Poll requests skip the outbound buckets (section 7).
 
 The size and shape limits that remain are not quotas:
 
@@ -544,7 +595,9 @@ Each ADR is a file in [docs/adr/](adr/). The trade-off is the one the ADR accept
 | [0010](adr/0010-local-only-no-deployment.md) | Runs locally only; no deployment; no backups. The hosted-plan limits were removed, and the ADR's table lists each one | No backups, and no protection beyond the listening address and the browser checks ([ADR-0012](adr/0012-no-accounts-single-local-owner.md)). |
 | [0011](adr/0011-tailwind-radix-lucide-frontend.md) | The frontend uses Tailwind, Radix primitives (shadcn style) and Lucide icons | A larger dependency set and a build with tooling. Components are copied into `src/components/ui/`, so they can be changed. |
 | [0012](adr/0012-no-accounts-single-local-owner.md) | No accounts: one fixed local owner in one hidden Workspace. Workspaces, RLS and the two roles are kept | With no login, the app is protected only by where it listens and by the browser checks (section 8.2). |
-| [0013](adr/0013-trigger-cards-are-not-nodes.md) | Triggers are drawn as cards on the canvas but are not Nodes | The dashed link is drawn, not stored, so it cannot be edited.
+| [0013](adr/0013-trigger-cards-are-not-nodes.md) | Triggers are drawn as cards on the canvas but are not Nodes | The dashed link is drawn, not stored, so it cannot be edited. |
+| [0014](adr/0014-nodes-call-providers-through-the-guarded-client.md) | Nodes build provider requests themselves and send them through `ctx.http`, not through provider SDKs | Request shapes are ours to keep current with each provider's API. In return every call gets the same SSRF guard, redaction, tracing, retry classification and pacing. |
+| [0015](adr/0015-google-service-accounts-not-oauth.md) | Google access uses service-account keys, not OAuth sign-in | Each sheet must be shared with the service account. Personal Gmail is read through IMAP app passwords instead. |
 
 Notable decisions from the ticket record, which the ADRs do not cover:
 

@@ -152,6 +152,24 @@ _Avoid_: Dead step
 **Handled failure**:
 A failed Step whose failure was routed through an Error edge. It does not fail the Run.
 
+## Integrations
+
+**Credential**:
+A stored, encrypted secret of one kind, such as an API key, a bot token, a webhook URL or a service account key file. A Node or a Trigger names the Credential it uses.
+_Avoid_: Connection, login, account
+
+**Display value**:
+The one non-secret detail of a Credential that the Credentials list shows under its name, such as a service account's email address. It is stored in plaintext, so it is never a secret.
+_Avoid_: Preview, hint
+
+**Polling source**:
+Where a polling Trigger reads its items from: an HTTP request (`http`) or an IMAP mailbox (`imap`).
+_Avoid_: Feed, poller
+
+**Provider adapter**:
+The pure code for one AI provider. It builds that provider's request and reads its answer, and it does no I/O (`domain/ai_providers.py`).
+_Avoid_: SDK, client, driver
+
 ## Recovery
 
 **Cancellation**:

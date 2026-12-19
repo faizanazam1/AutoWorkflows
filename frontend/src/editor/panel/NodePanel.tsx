@@ -2,6 +2,7 @@ import { AlertTriangle, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
 import type { ValidationIssue } from "../../api/client";
 import type { DraftNode } from "../../api/types";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { NativeSelect } from "../../components/ui/native-select";
 import {
@@ -30,6 +31,20 @@ import { useDraft, useEditor, useEditorState } from "../store/EditorProvider";
 import { DataPane } from "./DataPane";
 import { NodeSettingsTab } from "./NodeSettingsTab";
 import { type NodeSettingsPatch, withNodeSettings } from "./nodeSettings";
+
+/**
+ * An Email Node's output says `delivery: "logged"` when the service only wrote the message to its
+ * log (no mail server configured). The Step still succeeded, so the panel marks it. Returns the
+ * output's note when the send was logged only, and null otherwise.
+ */
+function loggedEmailNote(type: string, output: unknown): string | null {
+  if (type !== "email" || typeof output !== "object" || output === null) {
+    return null;
+  }
+  const { delivery, note } = output as { delivery?: unknown; note?: unknown };
+  if (delivery !== "logged") return null;
+  return typeof note === "string" ? note : "";
+}
 
 /** The server's problems with a Node's config, by top-level field name (`/nodes/2/config/url`). */
 function configProblems(
@@ -156,6 +171,7 @@ export function NodePanel({
   }
 
   const self = lastRun[node.key];
+  const loggedNote = loggedEmailNote(node.type, self?.output);
   const parentStep = source === "self" ? undefined : lastRun[source];
   const inputValue = source === "self" ? self?.input : parentStep?.output;
   const hasInput =
@@ -306,6 +322,14 @@ export function NodePanel({
           error={failed ? self?.error : undefined}
           emptyTitle="No output data yet"
           emptyText="Test the workflow to see what this node produced."
+          badge={
+            loggedNote !== null ? (
+              <Badge variant="warning" title={loggedNote}>
+                <AlertTriangle />
+                Logged only, not sent
+              </Badge>
+            ) : undefined
+          }
         />
       </div>
     </>

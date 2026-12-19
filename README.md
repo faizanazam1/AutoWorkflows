@@ -1,13 +1,21 @@
 # AutoWorkflows
 
 A workflow engine with an n8n-style visual editor. Workflows are graphs of Nodes (HTTP,
-Transform, Condition, Delay, Wait, Approval, Loop, Sub-workflow, Email, Discord). Each Run is
+Transform, Condition, Delay, Wait, Approval, Loop, Sub-workflow, Email, Discord, Slack, Telegram,
+AI, Google Sheets). Each Run is
 durable: its Steps are queued in Postgres, retried with backoff, and recovered after a crash, and
 every Step's status and output is recorded in an append-only event log that the UI streams live.
 
 It runs locally only, on your own machine. There is no deployment
 ([ADR-0010](docs/adr/0010-local-only-no-deployment.md)) and no login: you open it and start
 building ([ADR-0012](docs/adr/0012-no-accounts-single-local-owner.md)).
+
+A Workflow starts from a webhook, a schedule, a manual start, or a polling Trigger. A polling
+Trigger reads an HTTP endpoint or an IMAP mailbox. The Email Node sends through an `smtp` or
+`resend` Credential, through Brevo, or through a configured SMTP server. The integration Nodes
+(Slack, Telegram, Discord, AI, Google Sheets) use a Credential for their secret. The setup for each
+is in [docs/local.md](docs/local.md). [examples/](examples/README.md) has a GitHub releases to
+Discord Workflow that shows a polling Trigger end to end.
 
 ## Quickstart
 
@@ -48,7 +56,7 @@ make typecheck     # pyright
 
 - [docs/design.md](docs/design.md): the design doc. Section 7 maps each guarantee to its mechanism,
   its gap and the test that proves it.
-- [docs/local.md](docs/local.md): settings, email, observability and rotating the encryption key.
+- [docs/local.md](docs/local.md): settings, email, the integration Credentials (Google, IMAP, AI), observability and rotating the encryption key.
 - [docs/adr/](docs/adr/): the architecture decision records, including the trade-offs.
 - [GLOSSARY.md](GLOSSARY.md): the vocabulary (Workflow, Version, Run, Step, Attempt, and so on).
 

@@ -1,11 +1,16 @@
 """Polling Triggers (ticket 54, spec "Triggers", "Idempotency and side effects"; engine-design.md
 "Polling").
 
-Config:
+Config (source "http", the default; a stored config without `source` is http):
     {"request": {"method": "GET", "url": "...", "headers": {}, "query": {}, "credential_id": "..."},
      "items": "<JSONata over the response body>",
      "dedupe_key": "<JSONata over one item: a string or a number>",
      "interval_s": 300}
+
+Config (source "imap", ticket 08): a mailbox read over IMAP, with no items or dedupe_key:
+    {"source": "imap", "credential_id": "...", "mailbox": "INBOX", "search": "ALL",
+     "interval_s": 300}
+`search` is ALL, UNSEEN, FROM <address> or SUBJECT <text>.
 
 `parse_poll_config` checks the shape and the interval; `check_expressions` parses the two
 Expressions. Both run on save, so a bad poller cannot be stored. Refusals carry a domain code
@@ -40,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from autoworkflows.infra.expressions import ExpressionError, Expressions
 from autoworkflows.infra.ids import new_id
+from autoworkflows.infra.imap import ImapSearch, parse_search, valid_mailbox
 from autoworkflows.infra.schema import APP_NOW, jobs, triggers
 from autoworkflows.triggers.cron import STORED_CONFIG_MIN_INTERVAL_S, workflow_runnable
 
@@ -59,6 +65,11 @@ CODE_INTERVAL_TOO_SHORT = "poll_interval_too_short"
 CODE_EXPRESSION_INVALID = "expression_invalid"
 
 _CONFIG_FIELDS = frozenset({"request", "items", "dedupe_key", "interval_s"})
+_IMAP_FIELDS = frozenset({"source", "credential_id", "mailbox", "search", "interval_s"})
+SOURCE_HTTP = "http"
+SOURCE_IMAP = "imap"
+DEFAULT_MAILBOX = "INBOX"
+DEFAULT_SEARCH = "ALL"
 _REQUEST_FIELDS = frozenset({"method", "url", "headers", "query", "credential_id"})
 _HEADER_NAME_CHARS = frozenset(
     "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -123,32 +134,105 @@ class PollConfig:
         }
 
 
+@dataclass(frozen=True)
+class ImapPollConfig:
+    """The IMAP source (ticket 08): one mailbox, read with a search. Its items are the messages,
+    and a message's dedupe key is its UIDVALIDITY and UID, so the config has no Expressions."""
+
+    credential_id: uuid.UUID
+    mailbox: str
+    search: ImapSearch
+    interval_s: int
+
+    @property
+    def interval(self) -> timedelta:
+        return timedelta(seconds=self.interval_s)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "source": SOURCE_IMAP,
+            "credential_id": str(self.credential_id),
+            "mailbox": self.mailbox,
+            "search": self.search.text,
+            "interval_s": self.interval_s,
+        }
+
+    def fetch_identity(self) -> dict[str, Any]:
+        """What decides the messages: a change starts a new Baseline. The interval does not."""
+        stored = self.to_json()
+        return {
+            "source": SOURCE_IMAP,
+            "credential_id": stored["credential_id"],
+            "mailbox": stored["mailbox"],
+            "search": stored["search"],
+        }
+
+
+# Either source. Callers branch on the type; the interval and the state fields are common.
+AnyPollConfig = PollConfig | ImapPollConfig
+
 # A poll interval is at least a second. (Cron fires at most once a minute by its own syntax.)
 MIN_POLL_INTERVAL_S = 1
 
 
-def parse_poll_config(raw: Mapping[str, Any], *, min_interval_s: int) -> PollConfig:
-    """Validate the shape of a poll config and return it normalised. Raises PollConfigError. The
-    interval must be at least `min_interval_s`.
+def parse_poll_config(raw: Mapping[str, Any], *, min_interval_s: int) -> AnyPollConfig:
+    """Validate the shape of a poll config and return it normalised, for its source. Raises
+    PollConfigError. The interval must be at least `min_interval_s`.
 
-    The Expressions are not parsed here: check_expressions does that, so the scheduler can read a
-    stored config without an Expressions instance."""
-    unknown = sorted(set(raw) - _CONFIG_FIELDS)
+    The Expressions are not parsed here: check_expressions does that for an HTTP source, so the
+    scheduler can read a stored config without an Expressions instance."""
+    source = raw.get("source", SOURCE_HTTP)
+    if source == SOURCE_IMAP:
+        return _parse_imap(raw, min_interval_s=min_interval_s)
+    if source != SOURCE_HTTP:
+        raise PollConfigError(CODE_INVALID, "config/source", "source must be http or imap")
+    body = {key: value for key, value in raw.items() if key != "source"}
+    unknown = sorted(set(body) - _CONFIG_FIELDS)
     if unknown:
         raise PollConfigError(CODE_INVALID, "config", f"unknown field(s): {', '.join(unknown)}")
-    request = _parse_request(raw.get("request"))
-    items = _non_empty_string(raw.get("items"), "config/items")
-    dedupe_key = _non_empty_string(raw.get("dedupe_key"), "config/dedupe_key")
-    interval = raw.get("interval_s")
-    if isinstance(interval, bool) or not isinstance(interval, int):
+    request = _parse_request(body.get("request"))
+    items = _non_empty_string(body.get("items"), "config/items")
+    dedupe_key = _non_empty_string(body.get("dedupe_key"), "config/dedupe_key")
+    interval = _interval(body.get("interval_s"), min_interval_s)
+    return PollConfig(request=request, items=items, dedupe_key=dedupe_key, interval_s=interval)
+
+
+def _parse_imap(raw: Mapping[str, Any], *, min_interval_s: int) -> ImapPollConfig:
+    unknown = sorted(set(raw) - _IMAP_FIELDS)
+    if unknown:
+        raise PollConfigError(CODE_INVALID, "config", f"unknown field(s): {', '.join(unknown)}")
+    credential_id = _parse_credential_id(raw.get("credential_id"), "config/credential_id")
+    if credential_id is None:
+        raise PollConfigError(CODE_INVALID, "config/credential_id", "credential_id is required")
+    mailbox = raw.get("mailbox", DEFAULT_MAILBOX)
+    if not isinstance(mailbox, str) or not valid_mailbox(mailbox):
+        raise PollConfigError(
+            CODE_INVALID, "config/mailbox", "mailbox must be 1 to 255 printable ASCII characters"
+        )
+    search_text = raw.get("search", DEFAULT_SEARCH)
+    search = parse_search(search_text) if isinstance(search_text, str) else None
+    if search is None:
+        raise PollConfigError(
+            CODE_INVALID,
+            "config/search",
+            "search must be ALL, UNSEEN, FROM <address> or SUBJECT <text>",
+        )
+    interval = _interval(raw.get("interval_s"), min_interval_s)
+    return ImapPollConfig(
+        credential_id=credential_id, mailbox=mailbox, search=search, interval_s=interval
+    )
+
+
+def _interval(value: Any, min_interval_s: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
         raise PollConfigError(CODE_INVALID, "config/interval_s", "interval_s must be an integer")
-    if interval < min_interval_s:
+    if value < min_interval_s:
         raise PollConfigError(
             CODE_INTERVAL_TOO_SHORT,
             "config/interval_s",
             f"interval_s must be at least {min_interval_s} seconds",
         )
-    return PollConfig(request=request, items=items, dedupe_key=dedupe_key, interval_s=interval)
+    return value
 
 
 def check_expressions(config: PollConfig, expressions: Expressions) -> None:
@@ -217,15 +301,15 @@ def _string_map(value: Any, path: str) -> dict[str, str]:
     return {str(key): str(item) for key, item in value.items()}
 
 
-def _parse_credential_id(value: Any) -> uuid.UUID | None:
+def _parse_credential_id(
+    value: Any, path: str = "config/request/credential_id"
+) -> uuid.UUID | None:
     if value is None:
         return None
     try:
         return uuid.UUID(str(value))
     except ValueError as exc:
-        raise PollConfigError(
-            CODE_INVALID, "config/request/credential_id", "credential_id must be a UUID"
-        ) from exc
+        raise PollConfigError(CODE_INVALID, path, "credential_id must be a UUID") from exc
 
 
 # ---- the seen-set key ------------------------------------------------------------------------

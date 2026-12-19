@@ -16,16 +16,56 @@ There is no login ([ADR-0012](adr/0012-no-accounts-single-local-owner.md)). Open
 - `AW_ALLOWED_HOSTS` (default empty): extra Host names, comma-separated, that `/api` and the SPA accept, for example the name of a reverse proxy you put in front of the app yourself.
 - `RETENTION_DAYS` (default `30`): how long finished Runs are kept before the hourly prune Job deletes them.
 - `WORKER_CONCURRENCY` (default `16`): Steps one worker runs at once.
-- `HTTP_STRICT_NETWORK` (default `false`): the HTTP node may call any address and port, including `localhost` and private networks. Set `true` to allow only ports 80 and 443 on public addresses.
+- `HTTP_STRICT_NETWORK` (default `false`): the HTTP node may call any address and port, including `localhost` and private networks. Set `true` to allow only ports 80 and 443 on public addresses. The setting also applies to the IMAP source of a polling Trigger and to `smtp` Credentials: their hosts must pass the address rules, but not the 80/443 port rule, because IMAP and SMTP use other ports. It does not apply to the fallback SMTP server in `SMTP_HOST`.
 - Optional: `LOG_LEVEL` (default `INFO`), `SHUTDOWN_GRACE_S` (default `25`: on shutdown the worker waits this long for running Steps before abandoning them to lease recovery).
 
 Postgres in compose runs with its default settings. One `all` process has two connection pools, each with 10 connections and up to 10 more under load, plus a few LISTEN connections.
 
 ### Email
 
-The Email node picks its transport in this order: the `smtp` Credential chosen on the Node, then Brevo when `BREVO_API_KEY` is set, then the fallback `SMTP_HOST` (compose sets it to the local mail catcher), then the log. Any recipient is allowed; the Node's `to` field takes one or more addresses.
+The Email node picks its transport in this order:
+
+1. A Credential chosen on the Node. An `smtp` Credential sends through that SMTP server. A `resend` Credential sends through Resend's API, with the API key and one sender address (`from`).
+2. Brevo, when `BREVO_API_KEY` is set.
+3. The fallback SMTP server, when `SMTP_HOST` is set (compose sets it to the local mail catcher).
+4. Otherwise the message is written to the server log and is not sent.
+
+Any recipient is allowed; the Node's `to` field takes one or more addresses, up to 100.
+
+The Node's output has `delivery`, which says how the message left: `smtp`, `resend`, `brevo` or `logged`. A `logged` send also has a `note` that says no mail server is configured. The Email node in the editor shows a "Logged only, not sent" badge on that Output, with the note as its tooltip. A send that is already recorded in a Run is not sent again when that Run is replayed. Brevo has no idempotency key, so a crash between the send and the record can still send twice. Resend's `Idempotency-Key` closes that gap.
 
 The compose file starts a mail catcher (Mailpit). Its web page is at http://127.0.0.1:8025. To send through it from an Email node, create an `smtp` Credential on the Credentials page with host `mailcatcher`, port `1025` and security `none`. To send real email, use the Credential form with your provider's SMTP host, or set `BREVO_API_KEY` and an `EMAIL_FROM_ADDRESS` that is a sender verified with Brevo (the default `noreply@example.com` is not). `EMAIL_FROM_NAME` (default `AutoWorkflows`) and `EMAIL_REPLY_TO` are optional. SMTP settings for the fallback server are `SMTP_HOST`, `SMTP_PORT` (default 1025), `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_SECURITY` (`none`, `starttls` or `ssl`).
+
+## Integrations
+
+Credentials are made on the Credentials page. Each one has a kind, and a Node or a Trigger names one Credential. The secret is encrypted with the rest of the Credentials. The Credentials list shows one line of detail under each name, the display value. It is not secret. For a Google service account it reads `Share sheets with <email>`. For `smtp` and `imap` it is `username@host:port` (or `host:port` with no username). For `openai_compatible` it is the base URL, and for `resend` it is the sender address. A Credential saved before this line existed shows nothing until its secret is replaced.
+
+### Google Sheets
+
+1. In Google Cloud, create a service account in a project where the Google Sheets API is enabled. Create a JSON key for it and download the key file.
+2. On the Credentials page, create a `google_service_account` Credential. Paste the whole key file into "Service account key (JSON)". "Scopes" defaults to `https://www.googleapis.com/auth/spreadsheets`. Change it only for other Google APIs.
+3. Share each spreadsheet with the service account's email, the address the Credentials page shows. The service account can read and write only the sheets shared with it. A 403 from the Google Sheets node names this address.
+4. Use the Credential in a Google Sheets node, with the `append_rows` or `read_range` operation. The same Credential works in an HTTP node, and in an HTTP polling Trigger, for other Google APIs whose scopes the Credential includes.
+
+Each Google Sheets call is paced at 60 a minute per Credential.
+
+### Gmail and IMAP
+
+A polling Trigger with `source` `imap` reads a mailbox. Its config is `mailbox` (default `INBOX`), `search` (`ALL`, `UNSEEN`, `FROM <address>` or `SUBJECT <text>`, default `ALL`) and `interval_s`. Its Credential is an `imap` Credential with a host, port, username, password and security. The security defaults to SSL.
+
+For Gmail, use host `imap.gmail.com`, port `993`, security SSL, your address as the username, and an app password as the password. An app password needs 2-Step Verification on the account, and an administrator of a Google Workspace account can turn app passwords off.
+
+- Polling never marks mail as read. Messages are fetched with `BODY.PEEK`, and attachments are read from the server but their content is not kept.
+- Each poll looks at the newest 50 messages that match `search`. It starts a Run for each one it has not seen, at most 50 Runs a poll.
+- The first poll is a Baseline. It records the mail that is already there and starts no Runs.
+- A message is identified by its mailbox's UIDVALIDITY and UID. If the server renumbers the mailbox (its UIDVALIDITY changes), the next poll is a new Baseline, so it does not start a Run for every message.
+- After 10 consecutive failed polls the Trigger is disabled.
+
+### AI
+
+The AI Node has one Credential kind per provider. `anthropic`, `openai` and `gemini` take an `api_key`. `openai_compatible` takes a `base_url` and an optional `api_key`. The provider is the kind of the Credential the Node names, so the Node has no provider field.
+
+For a local model server such as Ollama or LM Studio, create an `openai_compatible` Credential. Its base URL is the server's OpenAI-compatible address, including `/v1`, for example `http://localhost:11434/v1` for Ollama. The Node appends `/chat/completions` to it. Leave the key empty. Local addresses are allowed by default, and they are refused when `HTTP_STRICT_NETWORK=true`.
 
 ## Observability
 

@@ -5,7 +5,7 @@ AutoWorkflows runs on one machine, started with `docker compose up` (Postgres 17
 ## Consequences
 
 - **One configuration surface: local.** `.env.example` and `docker-compose.yml` hold working development defaults, so `docker compose up` and `make test` need no setup. [docs/local.md](../local.md) describes the settings.
-- **Email.** The Email node sends over SMTP to any recipient, using an `smtp` Credential. Brevo's HTTPS API is used when `BREVO_API_KEY` is set. With neither, email is written to the log. The compose file runs a local mail catcher so messages can be read.
+- **Email.** The Email node sends over SMTP or Resend to any recipient, using an `smtp` or `resend` Credential. Brevo's HTTPS API is used when `BREVO_API_KEY` is set. With none of these, email is written to the log. The compose file runs a local mail catcher so messages can be read.
 - **The SSRF guard is permissive by default** (localhost, private addresses, any port). `HTTP_STRICT_NETWORK` turns the strict policy (ports 80/443, no private addresses) back on.
 - **No backups.** The database lives in the `pgdata` Docker volume; `docker compose down -v` resets it. The `SECRET_KEYS` canary check at startup stays.
 - **`AW_ROLE` stays.** The local app runs `all`; the fault-injection and load suites start separate `worker` processes.
@@ -25,8 +25,8 @@ These were taken because the project was to run as a public, multi-tenant demo o
 | `DB_STORAGE_BUDGET`, the 70% / 90% space guard, 7-day retention | **Removed / changed.** The guard and the budget are gone. Retention stays, as `RETENTION_DAYS`, default 30 | `engine/retention.py` |
 | Multi-tenancy: Workspaces, RLS with two roles, tenant guard tests | **Kept, hidden.** One Workspace exists and the UI never shows it | [ADR-0005](0005-rls-two-roles.md), [ADR-0012](0012-no-accounts-single-local-owner.md) |
 | Sign-up, email verification, login throttling, password reset, Guest Workspaces, sessions, API keys, roles | **Removed** | [ADR-0012](0012-no-accounts-single-local-owner.md) |
-| Per-Workspace quotas, outbound rate limits, the platform email budget, fair scheduling | **Removed.** Outbound rate limits remain only for Discord (20 a minute) and for an HTTP node that sets `rate_limit_per_min` | design doc 8.7 |
-| Email only through Brevo, only to the owner's verified address | **Changed.** SMTP or Brevo, any recipient | `engine/email.py` |
+| Per-Workspace quotas, outbound rate limits, the platform email budget, fair scheduling | **Removed.** Outbound rate limits remain only for Slack (60 a minute per Workspace), Telegram (30 a minute per Workspace), Discord (20 a minute per Workspace), AI (50 a minute per Credential), Google Sheets (60 a minute per Credential) and an HTTP node that sets `rate_limit_per_min` | design doc 8.6 |
+| Email only through Brevo, only to the owner's verified address | **Changed.** SMTP, Resend or Brevo, any recipient | `engine/email.py` |
 | The strict SSRF policy with no setting | **Changed.** Permissive by default; `HTTP_STRICT_NETWORK` opts in to strict | design doc 8.6 |
 | SSE streams closed by the server every 4 minutes, and 5 per Workspace | **Removed** | `api/run_stream.py` |
 | uvicorn trusts `X-Forwarded-For` from any peer | **Removed.** The port binds to `127.0.0.1`, and a Host allowlist guards `/api` and the SPA | `Dockerfile`, `docker-compose.yml`, [ADR-0012](0012-no-accounts-single-local-owner.md) |

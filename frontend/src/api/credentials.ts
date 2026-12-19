@@ -6,6 +6,9 @@ export interface CredentialSummary {
   id: string;
   name: string;
   kind: string;
+  /** A non-secret detail under the name (the sheet-sharing email, the SMTP host). Null when the
+   * kind has none, or the Credential was saved before the detail existed. */
+  display_value: string | null;
   created_at: string;
   updated_at: string;
 }

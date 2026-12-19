@@ -49,6 +49,7 @@ email_service = EmailService(
     from_address=settings.email_from_address,
     from_name=settings.email_from_name,
     reply_to=settings.email_reply_to,
+    client=email_client,
 )
 logger = logging.getLogger("autoworkflows")
 # Seconds past the worker's shutdown grace period that lifespan shutdown waits for the loops.

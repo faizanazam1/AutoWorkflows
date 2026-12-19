@@ -10,6 +10,7 @@ emails a Workspace sends.
 import json
 import logging
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -19,8 +20,9 @@ from httpx import AsyncClient
 
 from autoworkflows.engine.email import EmailService
 from autoworkflows.infra.crypto import Keyring
-from autoworkflows.infra.email import ConsoleEmailSender
+from autoworkflows.infra.email import ConsoleEmailSender, EmailSender, SmtpEmailSender
 from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.http import SsrfPolicy
 from autoworkflows.infra.settings import Settings
 from autoworkflows.nodes.registry import NodeRegistry
 from tests.harness.auth import AsWorkspace, CreatedWorkspace, WorkspaceFactory
@@ -35,6 +37,14 @@ RUNS = "/api/v1/runs"
 CREDENTIALS = "/api/v1/credentials"
 SEND = "/v3/smtp/email"
 RECIPIENT = "anyone@example.org"
+
+
+@pytest.fixture
+def harness_policy(scripted_http: ScriptedHttpServer, fake_dns: FakeResolver) -> SsrfPolicy:
+    """The scripted policy with the default (non-strict) address rules: HTTP_STRICT_NETWORK is
+    off in production, and the mail catcher is on loopback. The fake DNS still answers for the
+    scripted server's name."""
+    return replace(scripted_policy(scripted_http, fake_dns), permissive=True)
 
 
 @pytest_asyncio.fixture(loop_scope="function")
@@ -139,6 +149,8 @@ async def test_an_smtp_credential_sends_to_any_recipient_with_templates_rendered
     assert mail.message["To"] == "stranger@elsewhere.example"
     assert mail.message.get_content().strip() == "Hi Ada"
     assert step["output"]["message_id"] == mail.message["Message-ID"]
+    assert step["output"]["delivery"] == "smtp"
+    assert "note" not in step["output"]
     assert scripted_http.requests(SEND) == []  # Brevo is not used when a Credential is named
 
 
@@ -322,7 +334,7 @@ async def test_without_a_credential_the_brevo_backend_sends_to_any_recipient(
     )
 
     assert step["status"] == "succeeded", step
-    assert step["output"] == {"message_id": "<m-1@brevo>"}
+    assert step["output"] == {"message_id": "<m-1@brevo>", "delivery": "brevo"}
     [request] = scripted_http.requests(SEND)
     assert request.headers["api-key"] == "test-key"
     body = _json(request.body)
@@ -330,6 +342,30 @@ async def test_without_a_credential_the_brevo_backend_sends_to_any_recipient(
     assert body["subject"] == "Hello Ada"
     assert body["textContent"] == "Hi Ada"
     assert body["sender"]["email"] == "noreply@example.test"
+
+
+LOGGED_NOTE = "No mail server is configured; the message was written to the server log only."
+
+
+def _harness_with_sender(
+    sender: EmailSender,
+    db: TestDatabase,
+    node_registry: NodeRegistry,
+    expressions: Expressions,
+    scripted_http: ScriptedHttpServer,
+    fake_dns: FakeResolver,
+    keyring: Keyring,
+    settings: Settings,
+) -> EngineHarness:
+    return EngineHarness(
+        db,
+        node_registry,
+        expressions,
+        scripted_policy(scripted_http, fake_dns),
+        keyring,
+        email=EmailService(sender=sender),
+        settings=settings,
+    )
 
 
 async def test_with_no_credential_and_no_key_the_email_is_written_to_the_log(
@@ -344,14 +380,15 @@ async def test_with_no_credential_and_no_key_the_email_is_written_to_the_log(
     settings: Settings,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    harness = EngineHarness(
+    harness = _harness_with_sender(
+        ConsoleEmailSender(),
         db,
         node_registry,
         expressions,
-        scripted_policy(scripted_http, fake_dns),
+        scripted_http,
+        fake_dns,
         keyring,
-        email=EmailService(sender=ConsoleEmailSender()),
-        settings=settings,
+        settings,
     )
     try:
         client = await as_workspace(owner_ws.id, "owner")
@@ -360,12 +397,51 @@ async def test_with_no_credential_and_no_key_the_email_is_written_to_the_log(
     finally:
         await harness.aclose()
 
+    # A logged send still succeeds (the local default works with no setup), but says so.
     assert step["status"] == "succeeded", step
-    assert step["output"] == {"message_id": None}
+    assert step["output"] == {"message_id": None, "delivery": "logged", "note": LOGGED_NOTE}
     assert any(
         RECIPIENT in record.getMessage() and "Logged body" in record.getMessage()
         for record in caplog.records
     )
+
+
+async def test_the_smtp_settings_deliver_when_no_credential_is_named_and_report_smtp(
+    db: TestDatabase,
+    owner_ws: CreatedWorkspace,
+    as_workspace: AsWorkspace,
+    node_registry: NodeRegistry,
+    expressions: Expressions,
+    scripted_http: ScriptedHttpServer,
+    fake_dns: FakeResolver,
+    keyring: Keyring,
+    settings: Settings,
+    smtp_server: ScriptedSmtpServer,
+) -> None:
+    # The service's own SMTP settings (smtp_host) are the engine's sender when there is no key.
+    sender = SmtpEmailSender(
+        host="127.0.0.1",
+        port=smtp_server.port,
+        username="",
+        password="",
+        security="none",
+        sender_email="noreply@example.test",
+        sender_name="AutoWorkflows",
+    )
+    harness = _harness_with_sender(
+        sender, db, node_registry, expressions, scripted_http, fake_dns, keyring, settings
+    )
+    try:
+        client = await as_workspace(owner_ws.id, "owner")
+        _run, step = await _run_email(client, harness, _email_node())
+    finally:
+        await harness.aclose()
+
+    assert step["status"] == "succeeded", step
+    assert step["output"]["delivery"] == "smtp"
+    assert step["output"]["message_id"] == smtp_server.received[0].message["Message-ID"]
+    assert "note" not in step["output"]
+    assert scripted_http.requests(SEND) == []
 
 
 async def test_a_rate_limited_send_is_retried_after_retry_after(
@@ -392,7 +468,7 @@ async def test_a_rate_limited_send_is_retried_after_retry_after(
 
     steps = (await client.get(f"{RUNS}/{run_id}/steps")).json()["items"]
     assert steps[0]["status"] == "succeeded"
-    assert steps[0]["output"] == {"message_id": "<m-2@brevo>"}
+    assert steps[0]["output"] == {"message_id": "<m-2@brevo>", "delivery": "brevo"}
     attempts = await _attempts(client, run_id, steps[0]["id"])
     assert [a["outcome"] for a in attempts] == ["retry_scheduled", "succeeded"]
     assert len(scripted_http.requests(SEND)) == 2
@@ -475,11 +551,100 @@ async def test_a_replay_from_the_email_step_reuses_the_recorded_send(
     by_key = {step["node_key"]: step for step in steps}
     assert by_key["mail"]["status"] == "succeeded"
     assert by_key["mail"]["reused_from_step_id"] is None
-    assert by_key["mail"]["output"] == {"message_id": "<m-1@brevo>"}
+    assert by_key["mail"]["output"] == {"message_id": "<m-1@brevo>", "delivery": "brevo"}
     assert by_key["after"]["status"] == "succeeded"
     assert len(scripted_http.requests(SEND)) == 1
+
+
+async def test_a_replay_of_a_logged_send_returns_the_logged_delivery_and_does_not_log_twice(
+    db: TestDatabase,
+    owner_ws: CreatedWorkspace,
+    as_workspace: AsWorkspace,
+    node_registry: NodeRegistry,
+    expressions: Expressions,
+    scripted_http: ScriptedHttpServer,
+    fake_dns: FakeResolver,
+    keyring: Keyring,
+    settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    scripted_http.script("/flaky", Reply.text("down", 500), Reply.json({"ok": 1}))
+    flaky = node("after", "http", method="GET", url=scripted_http.url("/flaky"))
+    flaky["retry"] = {"max_attempts": 1, "base_delay_s": 1, "max_delay_s": 1}
+    harness = _harness_with_sender(
+        ConsoleEmailSender(),
+        db,
+        node_registry,
+        expressions,
+        scripted_http,
+        fake_dns,
+        keyring,
+        settings,
+    )
+    try:
+        client = await as_workspace(owner_ws.id, "owner")
+        workflow_id = await publish_workflow(
+            client,
+            graph([_email_node(body="Logged once"), flaky], [edge("e_mail", "mail", "after")]),
+        )
+        started = await client.post(
+            f"{WORKFLOWS}/{workflow_id}/runs", json={"payload": {"name": "Ada"}}
+        )
+        run_id = started.json()["id"]
+        with caplog.at_level(logging.INFO, logger="autoworkflows.infra.email"):
+            await harness.run_until_idle()
+            assert (await client.get(f"{RUNS}/{run_id}")).json()["status"] == "failed"
+
+            replay = await client.post(f"{RUNS}/{run_id}/replay", json={"from_node_key": "mail"})
+            assert replay.status_code == 201, replay.text
+            await harness.run_until_idle()
+    finally:
+        await harness.aclose()
+
+    steps = (await client.get(f"{RUNS}/{replay.json()['id']}/steps")).json()["items"]
+    by_key = {step["node_key"]: step for step in steps}
+    assert by_key["mail"]["reused_from_step_id"] is None
+    assert by_key["mail"]["output"] == {
+        "message_id": None,
+        "delivery": "logged",
+        "note": LOGGED_NOTE,
+    }
+    logged = [record for record in caplog.records if "Logged once" in record.getMessage()]
+    assert len(logged) == 1
 
 
 def _json(raw: bytes) -> dict[str, Any]:
     value: dict[str, Any] = json.loads(raw)
     return value
+
+
+async def test_a_credential_pointing_at_loopback_is_refused_under_the_strict_policy(
+    db: TestDatabase,
+    owner_ws: CreatedWorkspace,
+    as_workspace: AsWorkspace,
+    node_registry: NodeRegistry,
+    expressions: Expressions,
+    fake_dns: FakeResolver,
+    keyring: Keyring,
+    settings: Settings,
+    smtp_server: ScriptedSmtpServer,
+) -> None:
+    harness = EngineHarness(
+        db,
+        node_registry,
+        expressions,
+        SsrfPolicy(resolver=fake_dns),
+        keyring,
+        email=EmailService(sender=ConsoleEmailSender()),
+        settings=settings,
+    )
+    try:
+        client = await as_workspace(owner_ws.id, "owner")
+        credential_id = await _smtp_credential(client, smtp_server)
+        _run, step = await _run_email(client, harness, _email_node(credential_id=credential_id))
+    finally:
+        await harness.aclose()
+
+    assert step["status"] == "failed", step
+    assert step["error"]["error_class"] == "smtp_blocked"
+    assert smtp_server.received == []

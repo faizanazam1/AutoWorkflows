@@ -133,6 +133,7 @@ class Worker:
         # One guarded client per worker. The policy is permissive unless HTTP_STRICT_NETWORK is
         # set; test fixtures pass their own.
         self._http = OutboundHttp(GuardedHttpClient(http_policy))
+        self._http_policy = http_policy
         self._tracing = RunTracing(tracer_provider) if tracer_provider is not None else None
         self._email = email
         self._heartbeat_interval_s = heartbeat_interval_s
@@ -320,6 +321,7 @@ class Worker:
                         keyring=self._keyring,
                         api_engine=self._api_engine,
                         http=self._http,
+                        policy=self._http_policy,
                         expressions=self._expressions,
                         catalog=self._error_workflow.catalog,
                     )
@@ -352,6 +354,7 @@ class Worker:
                 claimed,
                 self._tracing,
                 email=self._email,
+                policy=self._http_policy,
                 heartbeat_interval_s=self._heartbeat_interval_s,
                 error_workflow=self._error_workflow,
                 public_base_url=self._public_base_url,

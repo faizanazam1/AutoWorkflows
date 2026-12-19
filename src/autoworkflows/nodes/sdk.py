@@ -14,6 +14,8 @@ from typing import Any, ClassVar, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
+from autoworkflows.domain.email_delivery import EmailDelivery
+
 PortName = str
 
 # Widget markers the editor reads from a config field's JSON Schema (ticket 44). The frontend picks
@@ -40,6 +42,8 @@ def expression_field(*, default: Any = ..., **kwargs: Any) -> Any:
 def credential_field(kinds: tuple[str, ...], *, default: Any = None, **kwargs: Any) -> Any:
     """A credential id field. The editor offers the Workspace's credentials of these kinds only."""
     extra = {WIDGET_KEY: WIDGET_CREDENTIAL, CREDENTIAL_KINDS_KEY: list(kinds)}
+    # Without a title the editor would label the field "Credential Id", from its name.
+    kwargs.setdefault("title", "Credential")
     return Field(default, json_schema_extra=extra, **kwargs)
 
 
@@ -225,15 +229,44 @@ class CredentialUnreadable(Exception):
     fails fatally with `credential_unreadable`."""
 
 
+class CredentialTokenError(Exception):
+    """An access token could not be issued for a google_service_account Credential. The Step
+    fails with `error_class`, and retries when `retryable` (spec "Retries and error
+    classification"). The message carries no secret value."""
+
+    def __init__(
+        self,
+        error_class: str,
+        message: str,
+        *,
+        retryable: bool,
+        retry_after_s: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.error_class = error_class
+        self.message = message
+        self.retryable = retryable
+        self.retry_after_s = retry_after_s
+
+
 class CredentialsPort(Protocol):
     """Reads credentials for the Step's Workspace, under RLS (ADR-0005). The engine decrypts
-    them and registers their values with the Attempt's redactor before returning them."""
+    them and registers their values with the Attempt's redactor before returning them.
+
+    `access_token` returns a bearer token for a google_service_account Credential: the engine
+    exchanges a signed JWT for it, caches it, and registers it with the redactor. It raises
+    MissingCredential, CredentialUnreadable or CredentialTokenError."""
 
     async def get(self, credential_id: uuid.UUID) -> Credential: ...
+
+    async def access_token(self, credential_id: uuid.UUID) -> str: ...
 
 
 class _NoCredentials:
     async def get(self, credential_id: uuid.UUID) -> Credential:
+        raise RuntimeError("this StepContext was built without a credentials port")
+
+    async def access_token(self, credential_id: uuid.UUID) -> str:
         raise RuntimeError("this StepContext was built without a credentials port")
 
 
@@ -291,6 +324,8 @@ class EmailFailed(Exception):
 @dataclass(frozen=True)
 class EmailReceipt:
     message_id: str | None
+    # How the message left the service: smtp, brevo or logged (domain/email_delivery.py).
+    delivery: EmailDelivery
 
 
 SmtpSecurity = Literal["none", "starttls", "ssl"]
@@ -308,12 +343,30 @@ class SmtpServer:
     security: SmtpSecurity
 
 
+@dataclass(frozen=True)
+class ResendServer:
+    """The Resend API key of a `resend` Credential, as the Email Node hands it to the engine
+    (ticket 05). `from_address` is the sender every message of the Credential goes out from."""
+
+    api_key: str
+    from_address: str
+
+
 class EmailPort(Protocol):
-    """Sends one email to `to` (spec "Email"): through `smtp` when given, otherwise through the
-    engine's own sender (Brevo with a key, the log without). Raises EmailRefused or EmailFailed."""
+    """Sends one email to `to` (spec "Email"): through `smtp` or `resend` when given, otherwise
+    through the engine's own sender (Brevo with a key, the log without). `idempotency_key` is the
+    Step's Lineage key; the provider uses it to refuse a second delivery of the same send. Raises
+    EmailRefused or EmailFailed."""
 
     async def send(
-        self, subject: str, text: str, *, to: tuple[str, ...], smtp: SmtpServer | None = None
+        self,
+        subject: str,
+        text: str,
+        *,
+        to: tuple[str, ...],
+        smtp: SmtpServer | None = None,
+        resend: ResendServer | None = None,
+        idempotency_key: str | None = None,
     ) -> EmailReceipt: ...
 
 
@@ -327,7 +380,14 @@ class _NoSideEffects:
 
 class _NoEmail:
     async def send(
-        self, subject: str, text: str, *, to: tuple[str, ...], smtp: SmtpServer | None = None
+        self,
+        subject: str,
+        text: str,
+        *,
+        to: tuple[str, ...],
+        smtp: SmtpServer | None = None,
+        resend: ResendServer | None = None,
+        idempotency_key: str | None = None,
     ) -> EmailReceipt:
         raise RuntimeError("this StepContext was built without an email port")
 

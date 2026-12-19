@@ -575,6 +575,9 @@ triggers = Table(
     ),
     Column("disabled_at", TIMESTAMP(timezone=True), nullable=True),
     Column("disabled_reason", Text, nullable=True),
+    # Per-source state of a polling Trigger (migration 0038). The IMAP source keeps the mailbox's
+    # UIDVALIDITY here: a change of it starts a new Baseline. NULL for other sources.
+    Column("poll_state", JSONB, nullable=True),
     CheckConstraint(
         "(kind = 'webhook') = (webhook_token IS NOT NULL)",
         name="triggers_webhook_token_check",
@@ -751,11 +754,16 @@ credentials = Table(
         "kind",
         Text,
         CheckConstraint(
-            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'smtp')",
+            "kind IN ('bearer', 'header', 'basic', 'query', 'discord_webhook', 'slack_webhook',"
+            " 'smtp', 'telegram_bot', 'imap', 'anthropic', 'openai', 'gemini',"
+            " 'openai_compatible', 'resend', 'google_service_account')",
             name="credentials_kind_check",
         ),
         nullable=False,
     ),
+    # A non-secret detail for the list (domain/credentials.py display_value). NULL until the secret
+    # is saved or replaced after this column was added.
+    Column("display_value", Text, nullable=True),
     Column("key_version", Text, nullable=False),
     Column("nonce", BYTEA, nullable=False),
     Column("ciphertext", BYTEA, nullable=False),

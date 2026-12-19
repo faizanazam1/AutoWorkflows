@@ -1,0 +1,3 @@
+# Google access uses service-account keys, not OAuth sign-in
+
+Google Sheets, and the HTTP Node and polling Trigger for other Google APIs, use a `google_service_account` Credential holding a JSON key file. We did not use OAuth sign-in. The app has one local owner and no login, so an OAuth flow would need a redirect back to the app and storage of refresh tokens. A service account needs neither: the engine signs a JWT with the key and exchanges it for a short-lived access token, which is cached in memory and never stored. The cost is that each sheet must be shared with the service account's email address. Personal Gmail is reached through IMAP app passwords instead, because a service account cannot read a personal mailbox.
