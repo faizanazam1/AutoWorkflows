@@ -14,7 +14,7 @@ import type {
 import { ErrorNote } from "../components/page";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
-import { Input, Label } from "../components/ui/input";
+import { Input, Label, Textarea } from "../components/ui/input";
 import { NativeSelect } from "../components/ui/native-select";
 
 export interface CredentialFormProps {
@@ -291,6 +291,17 @@ function SecretField({
                 </option>
               ))}
             </NativeSelect>
+          ) : field.multiline ? (
+            <Textarea
+              id={id}
+              rows={6}
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={message ? true : undefined}
+              className="font-mono text-xs"
+              value={typeof value === "string" ? value : ""}
+              onChange={(event) => onChange(event.target.value)}
+            />
           ) : (
             <Input
               id={id}

@@ -437,6 +437,63 @@ describe("adding Triggers", () => {
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
+  it("creates a polling Trigger that reads an IMAP mailbox with an imap credential", async () => {
+    stubFetch({});
+    const calls = stubTriggers([], {
+      "GET /api/v1/credentials": () =>
+        jsonResponse(200, {
+          items: [
+            {
+              id: "00000000-0000-4000-8000-0000000000c1",
+              name: "Gmail",
+              kind: "imap",
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+          ],
+          next_cursor: null,
+        }),
+    });
+    const user = userEvent.setup();
+    renderCards();
+    await openAddMenu(user);
+    await user.click(await screen.findByRole("button", { name: /Polling/ }));
+
+    const dialog = await screen.findByRole("dialog");
+    await user.selectOptions(
+      within(dialog).getByLabelText("Source"),
+      "IMAP mailbox (email)",
+    );
+    expect(
+      within(dialog).getByText(/imap\.gmail\.com, port 993, SSL/),
+    ).toBeTruthy();
+    await user.selectOptions(
+      within(dialog).getByLabelText("Credential"),
+      "00000000-0000-4000-8000-0000000000c1",
+    );
+    await user.selectOptions(
+      within(dialog).getByLabelText("Messages"),
+      "Subject contains",
+    );
+    await user.type(within(dialog).getByLabelText("Subject text"), "Invoice");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Create polling trigger" }),
+    );
+
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+        kind: "poll",
+        config: {
+          source: "imap",
+          credential_id: "00000000-0000-4000-8000-0000000000c1",
+          mailbox: "INBOX",
+          search: "SUBJECT Invoice",
+          interval_s: 300,
+        },
+      }),
+    );
+  });
+
   it("creates a polling Trigger from the request and the item identity field", async () => {
     stubFetch({});
     const calls = stubTriggers([], {

@@ -89,6 +89,15 @@ def test_a_discord_webhook_token_is_registered_on_its_own() -> None:
     assert redactor.scrub_text("token abcdefgh_-1 here") == f"token {REDACTED} here"
 
 
+def test_a_slack_webhook_token_is_registered_on_its_own() -> None:
+    url = "https://hooks.slack.com/services/T0123ABC/B0456DEF/slacktokenXYZ"
+    redactor = Redactor()
+    redactor.register(secret_values("slack_webhook", {"url": url}))
+
+    assert redactor.scrub_text("token slacktokenXYZ here") == f"token {REDACTED} here"
+    assert redactor.scrub_text(url) == REDACTED
+
+
 def test_without_secrets_the_text_is_unchanged() -> None:
     assert Redactor().scrub({"a": "b"}) == {"a": "b"}
 

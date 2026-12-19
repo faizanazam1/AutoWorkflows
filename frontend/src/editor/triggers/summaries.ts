@@ -37,10 +37,14 @@ export function scheduleWords(config: Record<string, unknown>): string {
   }
 }
 
-/** One line for the card: the webhook path, the cron in words, the poll URL. */
+/** One line for the card: the webhook path, the cron in words, the poll URL or mailbox. */
 export function summaryOf(trigger: Trigger): string {
   if (trigger.kind === "webhook") return webhookPath(trigger.url);
   if (trigger.kind === "cron") return scheduleWords(trigger.config);
+  if (trigger.config.source === "imap") {
+    const mailbox = trigger.config.mailbox;
+    return `Mailbox ${typeof mailbox === "string" ? mailbox : "INBOX"}`;
+  }
   const request = trigger.config.request as { url?: unknown } | undefined;
   return typeof request?.url === "string" ? request.url : "No URL";
 }

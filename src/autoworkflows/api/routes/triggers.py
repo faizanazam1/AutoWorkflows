@@ -33,6 +33,8 @@ from autoworkflows.triggers.cron import (
 )
 from autoworkflows.triggers.poll import (
     MIN_POLL_INTERVAL_S,
+    AnyPollConfig,
+    ImapPollConfig,
     PollConfig,
     PollConfigError,
     check_expressions,
@@ -41,7 +43,9 @@ from autoworkflows.triggers.poll import (
 from autoworkflows.triggers.webhook import WebhookConfig, new_webhook_token
 
 router = APIRouter(tags=["triggers"])
-_REQUEST_CREDENTIAL_KINDS = frozenset({"bearer", "header", "basic", "query"})
+_REQUEST_CREDENTIAL_KINDS = frozenset(
+    {"bearer", "header", "basic", "query", "google_service_account"}
+)
 
 _COLUMNS = (
     triggers.c.id,
@@ -127,12 +131,14 @@ def _validate_cron_config(
     return stored, parsed, zone
 
 
-def _validate_poll_config(request: Request, config: dict[str, Any]) -> PollConfig:
-    """A poll config, parsed and with its Expressions checked. A refusal is 422, with the domain
-    code (poll_invalid, poll_interval_too_short, expression_invalid) in errors[].code."""
+def _validate_poll_config(request: Request, config: dict[str, Any]) -> AnyPollConfig:
+    """A poll config, parsed for its source, and an HTTP source's Expressions checked. A refusal is
+    422, with the domain code (poll_invalid, poll_interval_too_short, expression_invalid) in
+    errors[].code."""
     try:
         parsed = parse_poll_config(config, min_interval_s=MIN_POLL_INTERVAL_S)
-        check_expressions(parsed, request.app.state.expressions)
+        if isinstance(parsed, PollConfig):
+            check_expressions(parsed, request.app.state.expressions)
     except PollConfigError as exc:
         raise ProblemError(
             422,
@@ -143,13 +149,21 @@ def _validate_poll_config(request: Request, config: dict[str, Any]) -> PollConfi
     return parsed
 
 
-async def _check_request_credential(
-    conn: AsyncConnection, workspace_id: uuid.UUID, config: PollConfig
+async def _check_poll_credential(
+    conn: AsyncConnection, workspace_id: uuid.UUID, config: AnyPollConfig
 ) -> None:
-    """A poll request may name a credential of this Workspace that binds to a request."""
-    credential_id = config.request.credential_id
-    if credential_id is None:
-        return
+    """A poll source's credential must be one of this Workspace's, of a kind the source uses: a
+    request credential for HTTP (bearer, header, basic or query), an `imap` one for IMAP."""
+    if isinstance(config, ImapPollConfig):
+        path, credential_id = "config/credential_id", config.credential_id
+        allowed = frozenset({"imap"})
+        wrong_kind = "The IMAP credential must be an imap kind"
+    else:
+        path, credential_id = "config/request/credential_id", config.request.credential_id
+        if credential_id is None:
+            return
+        allowed = _REQUEST_CREDENTIAL_KINDS
+        wrong_kind = "The request credential must be a bearer, header, basic or query kind"
     kind = (
         await conn.execute(
             select(credentials.c.kind).where(
@@ -160,16 +174,15 @@ async def _check_request_credential(
     ).scalar_one_or_none()
     if kind is None:
         code, message = "credential_not_found", "No credential with this id is in the workspace"
-    elif kind not in _REQUEST_CREDENTIAL_KINDS:
-        code = "credential_kind_invalid"
-        message = "The request credential must be a bearer, header, basic or query kind"
+    elif kind not in allowed:
+        code, message = "credential_kind_invalid", wrong_kind
     else:
         return
     raise ProblemError(
         422,
         "invalid_trigger_config",
         "The trigger config is invalid",
-        errors=[{"path": "config/request/credential_id", "code": code, "message": message}],
+        errors=[{"path": path, "code": code, "message": message}],
     )
 
 
@@ -229,7 +242,7 @@ async def create_trigger(
     engine: EngineDep,
 ) -> dict[str, Any]:
     cron_parts: tuple[CronConfig, ZoneInfo] | None = None
-    poll_config: PollConfig | None = None
+    poll_config: AnyPollConfig | None = None
     if body.kind == "cron":
         config, parsed, zone = _validate_cron_config(request, body.config)
         cron_parts = (parsed, zone)
@@ -263,7 +276,7 @@ async def create_trigger(
             next_fire_at = first_fire_after(parsed, zone, await _app_now(conn))
         elif poll_config is not None:
             # The first poll is due now: it is the Baseline (ticket 54).
-            await _check_request_credential(conn, ctx.workspace_id, poll_config)
+            await _check_poll_credential(conn, ctx.workspace_id, poll_config)
             next_fire_at = await _app_now(conn)
         else:
             await _check_signing_credential(conn, ctx.workspace_id, config)
@@ -347,7 +360,7 @@ async def update_trigger(
                 next_fire_at = first_fire_after(parsed, zone, await _app_now(conn))
         elif row["kind"] == "poll":
             poll_config = _validate_poll_config(request, body.config)
-            await _check_request_credential(conn, ctx.workspace_id, poll_config)
+            await _check_poll_credential(conn, ctx.workspace_id, poll_config)
             config = poll_config.to_json()
             previous = parse_poll_config(row["config"], min_interval_s=STORED_CONFIG_MIN_INTERVAL_S)
             rebaseline = (
@@ -373,6 +386,7 @@ async def update_trigger(
                     consecutive_failures=0,
                     disabled_at=None,
                     disabled_reason=None,
+                    poll_state=None,
                 )
             row = (
                 (

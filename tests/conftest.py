@@ -20,17 +20,21 @@ from autoworkflows.infra.clock import FakeClock
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.email import BrevoEmailSender
 from autoworkflows.infra.expressions import Expressions
-from autoworkflows.infra.http import GuardedHttpClient
+from autoworkflows.infra.http import GuardedHttpClient, SsrfPolicy
 from autoworkflows.infra.settings import DEV_SECRET_KEYS, Settings
+from autoworkflows.nodes.ai import AiNode
 from autoworkflows.nodes.approval import ApprovalNode
 from autoworkflows.nodes.condition import ConditionNode
 from autoworkflows.nodes.delay import DelayNode
 from autoworkflows.nodes.discord import DiscordNode
 from autoworkflows.nodes.email import EmailNode
+from autoworkflows.nodes.google_sheets import GoogleSheetsNode
 from autoworkflows.nodes.http import HttpNode
 from autoworkflows.nodes.loop import LoopNode
 from autoworkflows.nodes.registry import NodeRegistry
+from autoworkflows.nodes.slack import SlackNode
 from autoworkflows.nodes.subworkflow import SubworkflowNode
+from autoworkflows.nodes.telegram import TelegramNode
 from autoworkflows.nodes.transform import TransformNode
 from autoworkflows.nodes.wait import WaitNode
 from tests.harness.auth import AsWorkspace, WorkspaceFactory
@@ -156,11 +160,15 @@ def node_registry() -> NodeRegistry:
     registry.register(ConditionNode)
     registry.register(EmailNode)
     registry.register(DiscordNode)
+    registry.register(SlackNode)
+    registry.register(TelegramNode)
+    registry.register(GoogleSheetsNode)
     registry.register(DelayNode)
     registry.register(WaitNode)
     registry.register(ApprovalNode)
     registry.register(SubworkflowNode)
     registry.register(LoopNode)
+    registry.register(AiNode)
     registry.register(RateLimitedNode)
     registry.register(HookNode)
     return registry
@@ -199,20 +207,27 @@ def fake_dns() -> FakeResolver:
     return FakeResolver()
 
 
+@pytest.fixture
+def harness_policy(scripted_http: ScriptedHttpServer, fake_dns: FakeResolver) -> SsrfPolicy:
+    """The outbound policy of `engine_harness`'s workers. A module may override it (the Email
+    Node tests run under the default policy, since their mail catcher is on loopback)."""
+    return scripted_policy(scripted_http, fake_dns)
+
+
 @pytest_asyncio.fixture(loop_scope="function")
 async def engine_harness(
     db: TestDatabase,
     node_registry: NodeRegistry,
     expressions: Expressions,
     scripted_http: ScriptedHttpServer,
-    fake_dns: FakeResolver,
+    harness_policy: SsrfPolicy,
     keyring: Keyring,
     settings: Settings,
 ) -> AsyncIterator[EngineHarness]:
     """Drains the queue in-process with the same claim, execute and complete code as the worker.
     Its workers use the test SSRF policy, so the scripted server is reachable and nothing else.
     Email goes through the real Brevo backend, pointed at the scripted server."""
-    policy = scripted_policy(scripted_http, fake_dns)
+    policy = harness_policy
     provider_client = GuardedHttpClient(policy)
     email = EmailService(
         sender=BrevoEmailSender(
@@ -223,6 +238,7 @@ async def engine_harness(
             sender_name="AutoWorkflows",
         ),
         from_address="noreply@example.test",
+        client=provider_client,
     )
     harness = EngineHarness(
         db,

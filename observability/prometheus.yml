@@ -1,8 +1,0 @@
-# Scrapes the collector's Prometheus exporter (the engine's metrics, see otel-collector.yaml).
-global:
-  scrape_interval: 15s
-
-scrape_configs:
-  - job_name: autoworkflows
-    static_configs:
-      - targets: ["otel-collector:8889"]

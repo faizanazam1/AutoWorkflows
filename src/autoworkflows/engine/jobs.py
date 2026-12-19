@@ -22,6 +22,7 @@ from autoworkflows.domain.validation import NodeCatalog
 from autoworkflows.engine.queue import LEASE_S
 from autoworkflows.infra.crypto import Keyring
 from autoworkflows.infra.expressions import Expressions
+from autoworkflows.infra.http import SsrfPolicy
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, jobs
 from autoworkflows.nodes.sdk import HttpClientPort
@@ -97,7 +98,8 @@ class JobContext:
 
     The rest serve the poll Job (ticket 54), which makes an outbound request and starts Runs:
     `api_engine` reads credentials under RLS, `http` is the SSRF-guarded client, `expressions`
-    evaluates the items, and `catalog` is what create_run needs."""
+    evaluates the items, and `catalog` is what create_run needs. `policy` is the policy `http`
+    uses; the IMAP source (ticket 08) checks its host against the same one."""
 
     payload: dict[str, Any]
     engine: AsyncEngine
@@ -107,6 +109,7 @@ class JobContext:
     keyring: Keyring
     api_engine: AsyncEngine
     http: HttpClientPort
+    policy: SsrfPolicy
     expressions: Expressions
     catalog: NodeCatalog
 

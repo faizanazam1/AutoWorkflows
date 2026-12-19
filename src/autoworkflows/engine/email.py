@@ -22,14 +22,18 @@ from autoworkflows.infra.email import (
     EmailDeliveryError,
     EmailMessage,
     EmailSender,
+    EmailSendResult,
+    ResendEmailSender,
     SmtpEmailSender,
 )
+from autoworkflows.infra.http import GuardedHttpClient, SsrfPolicy
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, side_effects
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.nodes.sdk import (
     EmailFailed,
     EmailReceipt,
+    ResendServer,
     SideEffectRecord,
     SmtpServer,
 )
@@ -38,12 +42,14 @@ from autoworkflows.nodes.sdk import (
 @dataclass(frozen=True)
 class EmailService:
     """What the Worker needs to send Workflow email: the default backend, the sender identity
-    (used with every backend, SMTP Credentials included) and the Reply-To of every message."""
+    (used with every backend, SMTP Credentials included), the Reply-To of every message, and the
+    guarded HTTP client the Resend transport posts through (`resend` Credentials)."""
 
     sender: EmailSender
     from_address: str = "noreply@example.com"
     from_name: str = "AutoWorkflows"
     reply_to: str | None = None
+    client: GuardedHttpClient | None = None
 
 
 class EngineSideEffects:
@@ -85,10 +91,12 @@ class EngineSideEffects:
 
 
 class EngineEmail:
-    """EmailPort for one Attempt: picks the backend, then sends."""
+    """EmailPort for one Attempt: picks the backend, then sends. `policy` is the Worker's outbound
+    network policy; an `smtp` Credential's host is checked against it (ticket 10)."""
 
-    def __init__(self, service: EmailService) -> None:
+    def __init__(self, service: EmailService, *, policy: SsrfPolicy) -> None:
         self._service = service
+        self._policy = policy
 
     async def send(
         self,
@@ -97,6 +105,8 @@ class EngineEmail:
         *,
         to: tuple[str, ...],
         smtp: SmtpServer | None = None,
+        resend: ResendServer | None = None,
+        idempotency_key: str | None = None,
     ) -> EmailReceipt:
         message = EmailMessage(
             to=", ".join(to),
@@ -105,9 +115,14 @@ class EngineEmail:
             category="workflow",
             reply_to=self._service.reply_to,
         )
-        sender = self._service.sender if smtp is None else self._smtp_sender(smtp)
+        if smtp is not None:
+            sender: EmailSender = self._smtp_sender(smtp)
+        elif resend is not None:
+            sender = self._resend_sender(resend)
+        else:
+            sender = self._service.sender
         try:
-            message_id = await sender.send(message)
+            sent = await sender.send(message, idempotency_key=idempotency_key)
         except EmailDeliveryError as exc:
             raise EmailFailed(
                 exc.kind,
@@ -115,7 +130,17 @@ class EngineEmail:
                 retryable=exc.retryable,
                 retry_after_s=exc.retry_after_s,
             ) from exc
-        return EmailReceipt(message_id=message_id)
+        return EmailReceipt(message_id=sent.message_id, delivery=sent.delivery)
+
+    def _resend_sender(self, resend: ResendServer) -> EmailSender:
+        if self._service.client is None:
+            # Built without a guarded client (no provider HTTP): the Step fails, fatally, below.
+            return _UnavailableSender()
+        return ResendEmailSender(
+            self._service.client,
+            api_key=resend.api_key,
+            sender_email=resend.from_address,
+        )
 
     def _smtp_sender(self, smtp: SmtpServer) -> EmailSender:
         return SmtpEmailSender(
@@ -126,6 +151,21 @@ class EngineEmail:
             security=smtp.security,
             sender_email=self._service.from_address,
             sender_name=self._service.from_name,
+            policy=self._policy,
+        )
+
+
+class _UnavailableSender:
+    """A sender for a transport this service cannot reach. It fails the send, fatally."""
+
+    async def send(
+        self, message: EmailMessage, *, idempotency_key: str | None = None
+    ) -> EmailSendResult:
+        del message, idempotency_key
+        raise EmailDeliveryError(
+            "email_not_configured",
+            "this deployment cannot reach the email provider",
+            retryable=False,
         )
 
 
@@ -139,8 +179,10 @@ class UnconfiguredEmail:
         *,
         to: tuple[str, ...],
         smtp: SmtpServer | None = None,
+        resend: ResendServer | None = None,
+        idempotency_key: str | None = None,
     ) -> EmailReceipt:
-        del subject, text, to, smtp
+        del subject, text, to, smtp, resend, idempotency_key
         raise EmailFailed(
             "email_not_configured",
             "this deployment has no email service configured",
