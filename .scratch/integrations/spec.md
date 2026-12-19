@@ -43,7 +43,7 @@ Add a few dedicated Node types and Credential kinds that reuse the shared pieces
 
 | # | Follow-up | Status |
 |---|-----------|--------|
-| 09 | Document the integrations (README, docs/local.md, docs/design.md, GLOSSARY, ADRs 0014–0015) | ready-for-agent |
+| 09 | Document the integrations (README, docs/local.md, docs/design.md, GLOSSARY, ADRs 0014–0015) | resolved |
 | 10 | SMTP sends from a Credential go through the address guard | resolved |
 | 11 | Credentials show a non-secret display value (Google service account email) | resolved |
 
