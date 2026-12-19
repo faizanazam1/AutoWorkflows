@@ -1,0 +1,3 @@
+# Nodes call provider APIs through the guarded client, not provider SDKs
+
+The AI, Slack, Telegram, Google Sheets and Resend code builds each provider request itself and sends it with `ctx.http`, instead of using the provider's SDK. The guarded client then gives every provider call the same SSRF policy, Credential redaction, tracing and pacing, and the engine's retry classification applies to its errors. An SDK would bring its own transport and retry loop, outside those rules. The cost is that the request shapes (URLs, headers, body fields) are ours to keep current as each provider changes its API. The per-provider adapters in `domain/ai_providers.py` are where that work happens.
