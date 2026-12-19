@@ -7,7 +7,7 @@ services:
     name: autoworkflows
     runtime: docker
     plan: free
-    branch: main
+    region: oregon
     autoDeploy: true
     dockerContext: .
     dockerfilePath: ./Dockerfile
