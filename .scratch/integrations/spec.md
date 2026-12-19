@@ -43,7 +43,7 @@ Add a few dedicated Node types and Credential kinds that reuse the shared pieces
 
 | # | Follow-up | Status |
 |---|-----------|--------|
-| 09 | Documentation: README node list, `docs/local.md` (email delivery options incl. Resend and the `delivery` field, Google service accounts, IMAP/Gmail app passwords), `docs/design.md` outbound and rate-limit tables, GLOSSARY terms (AI Node, provider adapter), an ADR for "Nodes call provider APIs through `ctx.http`, not provider SDKs" | needs-triage |
+| 09 | Document the integrations (README, docs/local.md, docs/design.md, GLOSSARY, ADRs 0014–0015) | ready-for-agent |
 | 10 | SMTP sends from a Credential go through the address guard | resolved |
 | 11 | Credentials show a non-secret display value (Google service account email) | resolved |
 
