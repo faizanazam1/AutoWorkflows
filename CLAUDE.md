@@ -20,4 +20,4 @@ This is enforced: `.claude/settings.json` turns off attribution and sets the git
 
 ## Running
 
-The project runs locally only; there is no deployment (`docs/adr/0010-local-only-no-deployment.md`). Do not add deployment config, hosting docs or platform files.
+The project runs locally with `docker compose up` (`docs/adr/0010-local-only-no-deployment.md`). It also has a hosted preview for checking the UI: Cloudflare Pages (SPA plus a forwarding Function, behind Cloudflare Access), Render (`render.yaml`) and Neon (`docs/adr/0016-hosted-preview-pages-render-neon.md`, `docs/deploy.md`). Keep local defaults working with no setup; hosted-only behaviour is switched on by settings such as `AW_PROXY_SECRET`.

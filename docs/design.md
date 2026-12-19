@@ -1,6 +1,6 @@
 # AutoWorkflows design doc
 
-Status: describes the code as built. The project runs locally only, on one machine; there is no deployment ([ADR-0010](adr/0010-local-only-no-deployment.md)). There are no accounts: one fixed local owner works in one hidden Workspace ([ADR-0012](adr/0012-no-accounts-single-local-owner.md)). ADR-0010 lists what was removed, kept or changed from the earlier hosted-demo plan.
+Status: describes the code as built. The project runs locally, on one machine ([ADR-0010](adr/0010-local-only-no-deployment.md)); a hosted preview for looking at the UI runs on Cloudflare Pages, Render and Neon ([ADR-0016](adr/0016-hosted-preview-pages-render-neon.md)). There are no accounts: one fixed local owner works in one hidden Workspace ([ADR-0012](adr/0012-no-accounts-single-local-owner.md)). ADR-0010 lists what was removed, kept or changed from the earlier hosted-demo plan.
 
 The spec is `.scratch/workflow-engine/spec.md`. Where the code differs from it, this doc describes the code and says so. Vocabulary follows [GLOSSARY.md](../GLOSSARY.md). Decisions are in [docs/adr/](adr/). Where the lead engineer's engine design and the code disagree, the code is stated here and the difference is listed in section 10.
 
@@ -598,6 +598,7 @@ Each ADR is a file in [docs/adr/](adr/). The trade-off is the one the ADR accept
 | [0013](adr/0013-trigger-cards-are-not-nodes.md) | Triggers are drawn as cards on the canvas but are not Nodes | The dashed link is drawn, not stored, so it cannot be edited. |
 | [0014](adr/0014-nodes-call-providers-through-the-guarded-client.md) | Nodes build provider requests themselves and send them through `ctx.http`, not through provider SDKs | Request shapes are ours to keep current with each provider's API. In return every call gets the same SSRF guard, redaction, tracing, retry classification and pacing. |
 | [0015](adr/0015-google-service-accounts-not-oauth.md) | Google access uses service-account keys, not OAuth sign-in | Each sheet must be shared with the service account. Personal Gmail is read through IMAP app passwords instead. |
+| [0016](adr/0016-hosted-preview-pages-render-neon.md) | A hosted preview: Pages serves the SPA and forwards `/api` and `/hooks` to Render with a shared secret, behind Cloudflare Access; Neon holds the database | Free plans sleep, there are no backups, and the configuration lives in three dashboards. |
 
 Notable decisions from the ticket record, which the ADRs do not cover:
 

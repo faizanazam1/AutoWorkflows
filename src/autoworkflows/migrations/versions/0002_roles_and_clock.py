@@ -14,6 +14,7 @@ import os
 from collections.abc import Sequence
 
 from alembic import op
+from sqlalchemy import Connection, text
 
 revision: str = "0002_roles_and_clock"
 down_revision: str | None = "0001_baseline"
@@ -27,6 +28,43 @@ ENGINE_ROLE = "aw_engine"
 def _sql_literal(value: str) -> str:
     # Standard-conforming strings are on by default, so doubling quotes is enough.
     return "'" + value.replace("'", "''") + "'"
+
+
+# Attributes each role must end up with, besides LOGIN and its password. Only those that differ
+# are named in ALTER ROLE: a database owner that is not a superuser (a hosted database such as
+# Neon, ADR-0016) may not name SUPERUSER at all, even to keep it off, and needs the attribute
+# itself to change BYPASSRLS or CREATEDB. Fresh roles already have every attribute off.
+_ATTRIBUTES = {
+    "rolsuper": "SUPERUSER",
+    "rolcreatedb": "CREATEDB",
+    "rolcreaterole": "CREATEROLE",
+    "rolbypassrls": "BYPASSRLS",
+}
+
+
+def _reconcile_role(bind: Connection, role: str, password: str, *, bypassrls: bool) -> None:
+    current = (
+        bind.execute(
+            text(
+                "SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls FROM pg_roles "
+                "WHERE rolname = :role"
+            ),
+            {"role": role},
+        )
+        .mappings()
+        .one()
+    )
+    wanted = {"rolsuper": False, "rolcreatedb": False, "rolcreaterole": False}
+    wanted["rolbypassrls"] = bypassrls
+    changes = [
+        keyword if wanted[column] else f"NO{keyword}"
+        for column, keyword in _ATTRIBUTES.items()
+        if bool(current[column]) != wanted[column]
+    ]
+    # Password literals go through exec_driver_sql so SQLAlchemy does not parse ':' in them.
+    bind.exec_driver_sql(
+        f"ALTER ROLE {role} WITH LOGIN {' '.join(changes)} PASSWORD {_sql_literal(password)}"
+    )
 
 
 def upgrade() -> None:
@@ -49,15 +87,8 @@ def upgrade() -> None:
         $$
         """
     )
-    # Password literals go through exec_driver_sql so SQLAlchemy does not parse ':' in them.
-    bind.exec_driver_sql(
-        f"ALTER ROLE {API_ROLE} WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE "
-        f"PASSWORD {_sql_literal(api_password)}"
-    )
-    bind.exec_driver_sql(
-        f"ALTER ROLE {ENGINE_ROLE} WITH LOGIN NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE "
-        f"PASSWORD {_sql_literal(engine_password)}"
-    )
+    _reconcile_role(bind, API_ROLE, api_password, bypassrls=False)
+    _reconcile_role(bind, ENGINE_ROLE, engine_password, bypassrls=True)
 
     op.execute(f"GRANT USAGE ON SCHEMA public TO {API_ROLE}, {ENGINE_ROLE}")
     # Default privileges apply to objects the migration user creates later, so this must

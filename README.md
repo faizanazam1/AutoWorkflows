@@ -6,9 +6,11 @@ AI, Google Sheets). Each Run is
 durable: its Steps are queued in Postgres, retried with backoff, and recovered after a crash, and
 every Step's status and output is recorded in an append-only event log that the UI streams live.
 
-It runs locally only, on your own machine. There is no deployment
-([ADR-0010](docs/adr/0010-local-only-no-deployment.md)) and no login: you open it and start
-building ([ADR-0012](docs/adr/0012-no-accounts-single-local-owner.md)).
+It runs locally, on your own machine ([ADR-0010](docs/adr/0010-local-only-no-deployment.md)),
+with no login: you open it and start building
+([ADR-0012](docs/adr/0012-no-accounts-single-local-owner.md)). A hosted preview for looking at the
+UI runs on Cloudflare Pages, Render and Neon behind Cloudflare Access
+([ADR-0016](docs/adr/0016-hosted-preview-pages-render-neon.md), [docs/deploy.md](docs/deploy.md)).
 
 A Workflow starts from a webhook, a schedule, a manual start, or a polling Trigger. A polling
 Trigger reads an HTTP endpoint or an IMAP mailbox. The Email Node sends through an `smtp` or
@@ -57,6 +59,7 @@ make typecheck     # pyright
 - [docs/design.md](docs/design.md): the design doc. Section 7 maps each guarantee to its mechanism,
   its gap and the test that proves it.
 - [docs/local.md](docs/local.md): settings, email, the integration Credentials (Google, IMAP, AI), observability and rotating the encryption key.
+- [docs/deploy.md](docs/deploy.md): the hosted preview on Cloudflare Pages, Render and Neon.
 - [docs/adr/](docs/adr/): the architecture decision records, including the trade-offs.
 - [GLOSSARY.md](GLOSSARY.md): the vocabulary (Workflow, Version, Run, Step, Attempt, and so on).
 

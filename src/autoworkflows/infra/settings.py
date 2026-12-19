@@ -4,9 +4,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 
 # Host names that always reach the API and the SPA.
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "[::1]"})
@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     aw_role: Literal["all", "api", "worker"] = "all"
     # Owner URL (the migration user), async SQLAlchemy form, e.g. postgresql+asyncpg://user:pass@host:5432/db.
     # Alembic uses it directly. The app connects through the aw_api / aw_engine roles derived below.
+    # A hosted provider's URL (postgres://...?sslmode=require, as Neon gives it) is accepted as is:
+    # see normalize_database_url.
     database_url: str
     aw_api_db_password: str = "aw_api_dev"
     aw_engine_db_password: str = "aw_engine_dev"
@@ -34,6 +36,10 @@ class Settings(BaseSettings):
     # (a protection against DNS rebinding). Comma separated, e.g. "myhost.local,10.0.0.5". Env name:
     # AW_ALLOWED_HOSTS. A port in the request's Host header is ignored when matching.
     aw_allowed_hosts: str = ""
+    # Hosted preview only (docs/deploy.md, ADR-0016). When set, every request except /hooks/ and
+    # the health check must carry this value in the X-AW-Proxy-Secret header, which the Cloudflare
+    # Pages Function adds. Unset (the local default): no such check.
+    aw_proxy_secret: SecretStr | None = None
     log_level: str = "INFO"
     port: int = 8000
     # Live Run streams (spec "SSE for a Run"): a ": ping" comment every sse_ping_s seconds. The
@@ -73,10 +79,26 @@ class Settings(BaseSettings):
     # Rows the prune Job deletes per transaction (spec: 1,000).
     prune_batch_size: int = Field(default=1000, ge=1)
 
+    @field_validator("database_url")
+    @classmethod
+    def _normalize_database_url(cls, value: str) -> str:
+        return normalize_database_url(value)
+
     @model_validator(mode="after")
     def _default_public_base_url(self) -> "Settings":
         if not self.public_base_url:
             self.public_base_url = f"http://localhost:{self.port}"
+        return self
+
+    @model_validator(mode="after")
+    def _no_dev_keyring_when_hosted(self) -> "Settings":
+        # The proxy secret is set only on a hosted instance, where the public development keyring
+        # would leave every stored Credential readable by anyone who has this repository.
+        if self.aw_proxy_secret is not None and DEV_SECRET_KEYS in self.secret_keys:
+            raise ValueError(
+                "SECRET_KEYS holds the public development key; set a new keyring when "
+                "AW_PROXY_SECRET is set (docs/deploy.md)"
+            )
         return self
 
     @property
@@ -94,6 +116,33 @@ class Settings(BaseSettings):
     def engine_database_url(self) -> str:
         """URL for the engine's queue and scheduler: role aw_engine, BYPASSRLS."""
         return _with_role(self.database_url, "aw_engine", self.aw_engine_db_password)
+
+
+# Query parameters libpq (and so hosted providers' URLs) use that asyncpg does not accept.
+_LIBPQ_ONLY_PARAMS = ("sslmode", "channel_binding")
+
+
+def normalize_database_url(url: str) -> str:
+    """The async SQLAlchemy form of a Postgres URL, as asyncpg accepts it.
+
+    `postgres://` and `postgresql://` become `postgresql+asyncpg://`. libpq's `sslmode` becomes
+    asyncpg's `ssl` (same values), and `channel_binding`, which asyncpg has no option for, is
+    dropped. Any other URL is returned unchanged.
+    """
+    parsed = make_url(url)
+    if parsed.drivername in ("postgres", "postgresql"):
+        parsed = parsed.set(drivername="postgresql+asyncpg")
+    if parsed.drivername != "postgresql+asyncpg":
+        return url
+    sslmode = parsed.query.get("sslmode")
+    parsed = parsed.difference_update_query(_LIBPQ_ONLY_PARAMS)
+    if isinstance(sslmode, str) and "ssl" not in parsed.query:
+        parsed = parsed.update_query_dict({"ssl": sslmode})
+    return _render(parsed)
+
+
+def _render(url: URL) -> str:
+    return url.render_as_string(hide_password=False)
 
 
 def _with_role(url: str, username: str, password: str) -> str:

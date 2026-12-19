@@ -1,5 +1,7 @@
 # AutoWorkflows runs locally only; there is no deployment
 
+> The "no deployment" part is superseded by [ADR-0016](0016-hosted-preview-pages-render-neon.md), which adds a hosted preview on Cloudflare Pages, Render and Neon. Local use and every default below are unchanged.
+
 AutoWorkflows runs on one machine, started with `docker compose up` (Postgres 17 and the app) or with the app run from the checkout against that Postgres. It is not deployed anywhere, and nothing in the repository supports a deployment: there is no production compose file, reverse proxy, platform config or deploy guide. This replaces the earlier plan of a free hosted public demo. Several parts of the design were shaped by that plan; the table below records what happened to each.
 
 ## Consequences

@@ -35,6 +35,7 @@ from autoworkflows.engine.retention import prune
 from autoworkflows.engine.runtime import run_claimed_step
 from autoworkflows.infra import metrics
 from autoworkflows.infra.crypto import Keyring
+from autoworkflows.infra.db import listener_connect_kwargs
 from autoworkflows.infra.expressions import Expressions
 from autoworkflows.infra.http import GuardedHttpClient, SsrfPolicy, policy_for
 from autoworkflows.infra.logging_setup import step_context
@@ -66,21 +67,10 @@ _JOB_HANDLERS: dict[str, Callable[[JobContext], Awaitable[None]]] = {
 _UNUSED_DATABASE_URL = "postgresql+asyncpg://unused/unused"
 
 
-def _listener_kwargs(url: URL) -> dict[str, Any]:
-    """Connection arguments for asyncpg, taken from the SQLAlchemy URL (no DSN string quoting)."""
-    return {
-        "host": url.host,
-        "port": url.port,
-        "user": url.username,
-        "password": url.password,
-        "database": url.database,
-    }
-
-
 async def _open_listener(url: URL) -> Any:
     """A dedicated asyncpg connection for LISTEN. asyncpg has no type information, so its calls
     are confined to this function and to the listener it returns."""
-    connection = await asyncpg.connect(**_listener_kwargs(url))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    connection = await asyncpg.connect(**listener_connect_kwargs(url))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     return cast(Any, connection)
 
 

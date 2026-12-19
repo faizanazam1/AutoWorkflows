@@ -1,6 +1,6 @@
 # Running AutoWorkflows locally
 
-AutoWorkflows runs on one machine only; it is not deployed anywhere ([ADR-0010](adr/0010-local-only-no-deployment.md)). The README's quickstart starts it. This page covers its settings, observability and rotating the encryption key.
+AutoWorkflows runs on one machine ([ADR-0010](adr/0010-local-only-no-deployment.md)). A hosted preview for looking at the UI is described in [deploy.md](deploy.md). The README's quickstart starts it. This page covers its settings, observability and rotating the encryption key.
 
 The image runs `alembic upgrade head` and then uvicorn on `$PORT`, with `AW_ROLE=all`. The health endpoint is `GET /api/v1/health`. It returns 200 with `{"status":"ok","app":"ok","database":"ok"}` and 503 when the database is unreachable. `GET /api/v1/system` returns the version and the same health summary, and answers 200 even when the database is down (the About box in Settings uses it).
 
@@ -11,8 +11,9 @@ There is no login ([ADR-0012](adr/0012-no-accounts-single-local-owner.md)). Open
 `docker-compose.yml` sets everything the app needs. To run the app from the checkout instead (`uv run uvicorn autoworkflows.main:app`), copy `.env.example` to `.env`; its values match the compose database on `localhost:5432`.
 
 - `SECRET_KEYS` is a comma-separated list of `vN:<base64>` entries, each key 32 random bytes. The first entry encrypts new credentials, and every entry decrypts. The app refuses to start when it is unset or malformed, and when the keys cannot decrypt its canary row. The value in `.env.example` and `docker-compose.yml` is public, which is fine for local data. Losing every key that encrypted stored credentials makes them unreadable.
-- `DATABASE_URL` belongs to the migration owner. The app connects as the `aw_api` and `aw_engine` roles, which migration 0002 creates with `AW_API_DB_PASSWORD` and `AW_ENGINE_DB_PASSWORD`. The migration needs superuser rights because it creates roles with `BYPASSRLS`.
+- `DATABASE_URL` belongs to the migration owner. The app connects as the `aw_api` and `aw_engine` roles, which migration 0002 creates with `AW_API_DB_PASSWORD` and `AW_ENGINE_DB_PASSWORD`. The migration user must be a superuser or have `CREATEROLE` and `BYPASSRLS` (as Neon's owner role does), because it creates `aw_engine` with `BYPASSRLS`. A `postgres://` URL with libpq's `sslmode` (as hosted providers give it) is accepted and converted for asyncpg.
 - `PUBLIC_BASE_URL` (default `http://localhost:<PORT>`, so `http://localhost:8000`) is the origin that webhook URLs, Wait resume URLs and the error workflow's `run_url` are built from. Set it to your tunnel's address when a service outside your machine must call a webhook.
+- `AW_PROXY_SECRET` (default unset): the hosted preview only ([deploy.md](deploy.md)). When set, every request except `/hooks/` and the health check must carry it in the `X-AW-Proxy-Secret` header, and the public development `SECRET_KEYS` is refused.
 - `AW_ALLOWED_HOSTS` (default empty): extra Host names, comma-separated, that `/api` and the SPA accept, for example the name of a reverse proxy you put in front of the app yourself.
 - `RETENTION_DAYS` (default `30`): how long finished Runs are kept before the hourly prune Job deletes them.
 - `WORKER_CONCURRENCY` (default `16`): Steps one worker runs at once.

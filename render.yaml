@@ -1,0 +1,48 @@
+# Render Blueprint: the AutoWorkflows API (with its worker and scheduler, AW_ROLE=all) as one free
+# web service built from the root Dockerfile. The hosted preview is described in docs/deploy.md
+# and ADR-0016. Create it with Render: New > Blueprint > pick this repository. Values marked
+# sync: false are entered in the Render dashboard and never committed.
+services:
+  - type: web
+    name: autoworkflows
+    runtime: docker
+    plan: free
+    branch: main
+    autoDeploy: true
+    dockerContext: .
+    dockerfilePath: ./Dockerfile
+    # Render sets PORT. The container runs `alembic upgrade head`, then uvicorn on 0.0.0.0:$PORT.
+    # The health check is exempt from the proxy secret.
+    healthCheckPath: /api/v1/health
+    envVars:
+      # Neon's DIRECT connection string (not the -pooler one: the worker and the live Run view
+      # hold LISTEN connections). Paste it as Neon gives it; sslmode is converted for asyncpg.
+      - key: DATABASE_URL
+        sync: false
+      # Passwords of the aw_api and aw_engine roles that the first migration creates on Neon.
+      - key: AW_API_DB_PASSWORD
+        generateValue: true
+      - key: AW_ENGINE_DB_PASSWORD
+        generateValue: true
+      # Credential encryption keyring, "v1:<base64 of 32 random bytes>". The public development
+      # key is refused when AW_PROXY_SECRET is set. See docs/deploy.md for how to make one.
+      - key: SECRET_KEYS
+        sync: false
+      # Shared with the Cloudflare Pages project, which sends it on every forwarded request.
+      - key: AW_PROXY_SECRET
+        generateValue: true
+      # The service's own host name, e.g. autoworkflows.onrender.com (the Pages Function calls it).
+      - key: AW_ALLOWED_HOSTS
+        sync: false
+      # The Pages address, e.g. https://autoworkflows.pages.dev, so webhook and Wait links go
+      # through Cloudflare.
+      - key: PUBLIC_BASE_URL
+        sync: false
+      # A public address: the HTTP Node and polling Triggers may not reach private networks.
+      - key: HTTP_STRICT_NETWORK
+        value: "true"
+      # The free instance has 512 MB of memory.
+      - key: WORKER_CONCURRENCY
+        value: "4"
+      - key: LOG_LEVEL
+        value: INFO
