@@ -65,12 +65,13 @@ async def _create(
     made: dict[str, uuid.UUID],
     *,
     publish: bool,
+    actor: str,
 ) -> uuid.UUID:
     """Create one starter's Workflow (and, first, those it calls). Returns its id."""
     for key in sample.requires:
         if key not in made:
             made[key] = await _create(
-                conn, request, workspace_id, STARTERS_BY_KEY[key], made, publish=True
+                conn, request, workspace_id, STARTERS_BY_KEY[key], made, publish=True, actor=actor
             )
     draft = sample.build(made)
     # A starter that fails validation is a bug in api/starters.py, not a user error.
@@ -90,6 +91,7 @@ async def _create(
     await write_audit(
         conn,
         workspace_id=workspace_id,
+        actor=actor,
         action="workflow.created_from_starter",
         target_type="workflow",
         target_id=str(workflow_id),
@@ -124,6 +126,7 @@ async def _create(
         await write_audit(
             conn,
             workspace_id=workspace_id,
+            actor=actor,
             action="workflow.published",
             target_type="workflow",
             target_id=str(workflow_id),
@@ -144,7 +147,9 @@ async def create_from_starter(
         raise ProblemError(404, "not_found", "Starter workflow not found")
     made: dict[str, uuid.UUID] = {}
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
-        workflow_id = await _create(conn, request, ctx.workspace_id, sample, made, publish=False)
+        workflow_id = await _create(
+            conn, request, ctx.workspace_id, sample, made, publish=False, actor=ctx.actor
+        )
         row = (
             (await conn.execute(select(*_COLUMNS).where(workflows.c.id == workflow_id)))
             .mappings()

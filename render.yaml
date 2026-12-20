@@ -38,6 +38,13 @@ services:
       # through Cloudflare.
       - key: PUBLIC_BASE_URL
         sync: false
+      # Cloudflare Access (ADR-0017): the API checks the signed token Access adds to each request
+      # and gives each signed-in email its own Workspace. Not secrets: the team's domain and the
+      # Access application's AUD tag. Both need AW_PROXY_SECRET, which is set above.
+      - key: AW_ACCESS_TEAM_DOMAIN
+        value: rough-hat-a110.cloudflareaccess.com
+      - key: AW_ACCESS_AUD
+        value: c9308ddb32f5ae6984dd930c5a844fecd5beacb2fc3c5603040e100651cb9d98
       # A public address: the HTTP Node and polling Triggers may not reach private networks.
       - key: HTTP_STRICT_NETWORK
         value: "true"

@@ -314,6 +314,7 @@ async def _insert_workflow(
     conn: AsyncConnection,
     *,
     workspace_id: uuid.UUID,
+    actor: str,
     name: str,
     draft: Any,
     output_expression: str | None,
@@ -342,6 +343,7 @@ async def _insert_workflow(
     await write_audit(
         conn,
         workspace_id=workspace_id,
+        actor=actor,
         action=action,
         target_type="workflow",
         target_id=str(row["id"]),
@@ -401,6 +403,7 @@ async def import_workflow(
         row = await _insert_workflow(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             name=document["name"].strip()[:NAME_MAX],
             draft=draft,
             output_expression=output_expression,
@@ -437,6 +440,7 @@ async def duplicate_workflow(
         row = await _insert_workflow(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             name=name,
             draft=source["draft"],
             output_expression=source["output_expression"],

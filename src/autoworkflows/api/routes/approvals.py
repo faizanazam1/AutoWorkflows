@@ -114,6 +114,7 @@ async def decide(
             result = await decide_approval(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 approval_id=approval_id,
                 decision=decision,
                 comment=body.comment,

@@ -23,7 +23,12 @@ The first deploy's migrations create the `aw_api` and `aw_engine` roles. Neon's 
    - `SECRET_KEYS`: a new keyring, `v1:` followed by 32 random bytes in base64. Make one with `python -c "import os,base64;print('v1:'+base64.b64encode(os.urandom(32)).decode())"`. Keep a copy: losing it makes stored Credentials unreadable. The public development key is refused.
    - `AW_ALLOWED_HOSTS`: the service's own host name from the top of its page, for example `autoworkflows.onrender.com` (no `https://`).
    - `PUBLIC_BASE_URL`: the Pages address from step 3, for example `https://autoworkflows.pages.dev`. Put a placeholder until then and change it after step 3.
-3. Wait for the deploy. `https://<service>.onrender.com/api/v1/health` should answer `{"status":"ok",...}`. Every other path there answers 403, which is intended: the app is reached through Pages.
+3. Check the two Cloudflare Access values the Blueprint sets ([ADR-0017](adr/0017-hosted-preview-one-workspace-per-access-email.md)). They are not secrets, and `render.yaml` holds this project's values. For another Access team or application, change them there, or on the service's Environment page:
+   - `AW_ACCESS_TEAM_DOMAIN`: the team's domain, for example `rough-hat-a110.cloudflareaccess.com` (the team domain is shown in the Zero Trust settings).
+   - `AW_ACCESS_AUD`: the Access application's AUD tag, from step 4 (the Application Audience (AUD) Tag on the Pages application's page in Zero Trust > Access > Applications).
+
+   With both set, the API refuses any request without a valid Access token (except `/hooks/` and the health check) and gives each signed-in email its own Workspace. They need `AW_PROXY_SECRET`, which the Blueprint generates; without it the service refuses to start. If the service was created before these were in `render.yaml` and the Blueprint does not sync them, add both by hand on the service's Environment page.
+4. Wait for the deploy. `https://<service>.onrender.com/api/v1/health` should answer `{"status":"ok",...}`. Every other path there answers 403, which is intended: the app is reached through Pages.
 
 ## 3. Cloudflare Pages
 
@@ -41,10 +46,16 @@ The first deploy's migrations create the `aw_api` and `aw_engine` roles. Neon's 
 
 ## 4. Cloudflare Access
 
-1. Zero Trust > Access > Applications > Add > Self-hosted. Application domain: the Pages address (`<project>.pages.dev`). Policy: Allow, with your email (and anyone else who should see the preview). The free plan covers up to 50 users.
+1. Zero Trust > Access > Applications > Add > Self-hosted. Application domain: the Pages address (`<project>.pages.dev`). Policy: Allow, with your email (and anyone else who should see the preview). Its AUD tag is the `AW_ACCESS_AUD` value on Render (step 2).
 2. Add a second application for `<project>.pages.dev/hooks/*` with a **Bypass** policy for Everyone, so webhooks and Wait resume links still reach the app. Skip it if the preview never receives webhooks.
 
-Open the Pages address. Access asks for your email, then the dashboard loads.
+Open the Pages address. Access asks for your email, then the dashboard loads in your own, empty Workspace.
+
+### Letting more people in
+
+Each person Access lets in gets their own Workspace on their first visit, and sees only their own Workflows, Runs and Credentials. To let more people in, change the Pages application's Allow policy by hand (Zero Trust > Access > Applications > the Pages application > Policies): add their emails, or an email domain (`Emails ending in`), or for a fully open preview, `Everyone` with the One-time PIN login method, which lets in anyone who can receive mail. Cloudflare's free Zero Trust plan has 50 seats; each person who signs in takes one, and Access refuses new sign-ins past that until you remove users in Zero Trust to free seats. Keep the `/hooks/*` Bypass application as it is.
+
+Rows created before per-user Workspaces existed stay in the hidden local Workspace, where no signed-in person sees them.
 
 ## What to expect
 

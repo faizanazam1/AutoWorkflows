@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # the health check must carry this value in the X-AW-Proxy-Secret header, which the Cloudflare
     # Pages Function adds. Unset (the local default): no such check.
     aw_proxy_secret: SecretStr | None = None
+    # Hosted preview only (ADR-0017). With both set, every request except /hooks/ and the health
+    # check must carry a valid Cloudflare Access token, and each signed-in email gets its own
+    # Workspace. The team domain is e.g. "myteam.cloudflareaccess.com"; the audience is the Access
+    # application's AUD tag. Unset (the local default): the one local Workspace, as before.
+    aw_access_team_domain: str | None = None
+    aw_access_aud: str | None = None
     log_level: str = "INFO"
     port: int = 8000
     # Live Run streams (spec "SSE for a Run"): a ": ping" comment every sse_ping_s seconds. The
@@ -100,6 +106,26 @@ class Settings(BaseSettings):
                 "AW_PROXY_SECRET is set (docs/deploy.md)"
             )
         return self
+
+    @model_validator(mode="after")
+    def _access_needs_both_and_the_proxy_secret(self) -> "Settings":
+        # Blank values count as unset, so an empty variable on a host does not half-enable it.
+        self.aw_access_team_domain = (self.aw_access_team_domain or "").strip() or None
+        self.aw_access_aud = (self.aw_access_aud or "").strip() or None
+        if (self.aw_access_team_domain is None) != (self.aw_access_aud is None):
+            raise ValueError("set both AW_ACCESS_TEAM_DOMAIN and AW_ACCESS_AUD, or neither")
+        # Without the proxy secret, the Render address would take any request, and Access's
+        # token would be the only thing between the internet and the app (docs/deploy.md).
+        if self.access_enabled and self.aw_proxy_secret is None:
+            raise ValueError(
+                "AW_ACCESS_TEAM_DOMAIN and AW_ACCESS_AUD need AW_PROXY_SECRET (docs/deploy.md)"
+            )
+        return self
+
+    @property
+    def access_enabled(self) -> bool:
+        """Per-user mode: each Cloudflare Access email has its own Workspace (ADR-0017)."""
+        return self.aw_access_team_domain is not None and self.aw_access_aud is not None
 
     @property
     def allowed_hosts(self) -> frozenset[str]:

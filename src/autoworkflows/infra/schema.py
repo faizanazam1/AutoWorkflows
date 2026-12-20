@@ -40,6 +40,9 @@ workspaces = Table(
     # The Workspace's error workflow (ticket 29). The composite FK keeps it in this Workspace;
     # ON DELETE SET NULL names only the column, so the Workspace id is never nulled.
     Column("error_workflow_id", UUID(as_uuid=True), nullable=True),
+    # The signed-in person who owns it, on the hosted preview with Cloudflare Access (ADR-0017).
+    # Unique and lower case (migration 0045). None for the local Workspace and older rows.
+    Column("owner_email", Text, nullable=True),
     ForeignKeyConstraint(
         ["id", "error_workflow_id"],
         ["workflows.workspace_id", "workflows.id"],
