@@ -10,12 +10,13 @@ The app can also run as a hosted preview, so its UI can be looked at from a brow
 
 ## Protection
 
-The app still has no login ([ADR-0012](0012-no-accounts-single-local-owner.md)). On a public address that would let anyone store Credentials and send HTTP requests from the server, so:
+The app has no login of its own ([ADR-0012](0012-no-accounts-single-local-owner.md)). On a public address that would let anyone store Credentials and send HTTP requests from the server, so:
 
 - **Cloudflare Access** (Zero Trust, free) guards the Pages address. `/hooks/*` bypasses Access, because webhook intake and Wait resume URLs are called by other services and carry their own token.
 - **The proxy secret** closes the Render service's own `*.onrender.com` address, which Access does not cover. With `AW_PROXY_SECRET` set, every request except `/hooks/` and `GET /api/v1/health` (Render's health check) must carry the secret (`api/proxy_gate.py`). Unset, the check is not installed, so local use is unchanged.
 - `HTTP_STRICT_NETWORK=true` is set on the service, so the HTTP Node cannot reach private networks.
 - The public development keyring is refused at startup when `AW_PROXY_SECRET` is set.
+- **Each person has their own Workspace** ([ADR-0017](0017-hosted-preview-one-workspace-per-access-email.md)). With `AW_ACCESS_TEAM_DOMAIN` and `AW_ACCESS_AUD` set, the API checks the signed token Access adds to each request and gives each email its own Workspace. Before that, everyone Access let in shared the one local Workspace.
 
 ## Consequences
 

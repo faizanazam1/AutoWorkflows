@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from autoworkflows.api.access import AccessIdentityMiddleware, AccessVerifier
 from autoworkflows.api.csrf import CsrfHeaderMiddleware
 from autoworkflows.api.host_guard import HostAllowlistMiddleware
 from autoworkflows.api.problems import install_problem_handlers
@@ -62,6 +63,7 @@ def create_app(
     node_registry: NodeRegistry | None = None,
     expressions: Expressions | None = None,
     keyring: Keyring | None = None,
+    access_verifier: AccessVerifier | None = None,
 ) -> FastAPI:
     # An Expressions pool passed in is the caller's to close. One created here is closed on
     # shutdown.
@@ -98,6 +100,15 @@ def create_app(
     app.state.run_stream_hub = RunStreamHub(engine.url)
     install_problem_handlers(app)
     app.add_middleware(CsrfHeaderMiddleware)
+    # Hosted preview with Cloudflare Access (ADR-0017): each request must carry a valid Access
+    # token, and its email picks the Workspace (api/context.py). Runs after the proxy gate.
+    # Tests pass a verifier whose certs endpoint is stubbed.
+    app.state.email_workspaces = {}
+    if settings.aw_access_team_domain is not None and settings.aw_access_aud is not None:
+        verifier = access_verifier or AccessVerifier(
+            settings.aw_access_team_domain, settings.aw_access_aud
+        )
+        app.add_middleware(AccessIdentityMiddleware, verifier=verifier)
     # Hosted preview only (ADR-0016): refuse requests that did not come through the Pages Function.
     if settings.aw_proxy_secret is not None:
         app.add_middleware(

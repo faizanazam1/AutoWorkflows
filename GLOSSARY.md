@@ -5,7 +5,7 @@ A workflow orchestration engine. Users define Workflows as graphs of Nodes, and 
 ## Definition
 
 **Workspace**:
-The tenant unit. Every Workflow, Run and Credential belongs to exactly one Workspace. The app has no accounts, so exactly one Workspace exists and the UI never shows it.
+The tenant unit. Every Workflow, Run and Credential belongs to exactly one Workspace. Run locally, the app has no accounts, so exactly one Workspace exists and the UI never shows it. On the hosted preview with Cloudflare Access, each signed-in email has its own Workspace, created on that person's first request.
 _Avoid_: Tenant, organization, account
 
 **Workflow**:

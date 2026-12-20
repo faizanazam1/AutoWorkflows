@@ -303,6 +303,7 @@ async def create_trigger(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="trigger.created",
             target_type="trigger",
             target_id=str(trigger_id),
@@ -403,6 +404,7 @@ async def update_trigger(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="trigger.updated",
                 target_type="trigger",
                 target_id=str(trigger_id),
@@ -424,6 +426,7 @@ async def delete_trigger(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="trigger.deleted",
             target_type="trigger",
             target_id=str(trigger_id),
@@ -460,6 +463,7 @@ async def rotate_trigger_token(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="trigger.token_rotated",
             target_type="trigger",
             target_id=str(trigger_id),

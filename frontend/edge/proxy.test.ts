@@ -45,6 +45,20 @@ describe("proxyToApi", () => {
     expect(init.redirect).toBe("manual");
   });
 
+  it("forwards the Cloudflare Access token, which the API checks (ADR-0017)", async () => {
+    const fetchMock = stubFetch();
+
+    await proxyToApi(
+      new Request("https://aw.pages.dev/api/v1/workflows", {
+        headers: { "Cf-Access-Jwt-Assertion": "eyJ.signed.token" },
+      }),
+      env,
+    );
+
+    const headers = new Headers(forwarded(fetchMock).init.headers);
+    expect(headers.get("Cf-Access-Jwt-Assertion")).toBe("eyJ.signed.token");
+  });
+
   it("passes a request body through", async () => {
     const fetchMock = stubFetch();
 

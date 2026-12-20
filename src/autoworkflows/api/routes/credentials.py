@@ -232,6 +232,7 @@ async def create_credential(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="credential.created",
                 target_type="credential",
                 target_id=str(credential_id),
@@ -309,6 +310,7 @@ async def update_credential(
                 await write_audit(
                     conn,
                     workspace_id=ctx.workspace_id,
+                    actor=ctx.actor,
                     action="credential.updated",
                     target_type="credential",
                     target_id=str(credential_id),
@@ -346,6 +348,7 @@ async def delete_credential(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="credential.deleted",
             target_type="credential",
             target_id=str(credential_id),

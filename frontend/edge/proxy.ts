@@ -4,6 +4,9 @@
  * this function, which forwards it to the Render service with the shared proxy secret. The
  * browser stays on one origin (ADR-0006): no CORS, and the live Run stream is passed through as it
  * arrives.
+ *
+ * Every request header is copied, including Cf-Access-Jwt-Assertion, the signed token Cloudflare
+ * Access adds after sign-in. The API checks it and gives each email its own Workspace (ADR-0017).
  */
 
 export interface ProxyEnv {

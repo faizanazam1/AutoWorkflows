@@ -13,7 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import audit_log
 
-# The one actor: the local owner. Defined here so infra does not import the api package.
+# The actor of local mode: the one local owner (ADR-0012). On the hosted preview with Cloudflare
+# Access the actor is the person's email instead (ADR-0017). Defined here so infra does not import
+# the api package.
 LOCAL_ACTOR = "local"
 
 
@@ -21,7 +23,7 @@ async def write_audit(
     conn: AsyncConnection,
     *,
     workspace_id: uuid.UUID,
-    actor: str = LOCAL_ACTOR,
+    actor: str,
     action: str,
     target_type: str,
     target_id: str | None,
