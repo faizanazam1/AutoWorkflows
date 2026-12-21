@@ -48,6 +48,7 @@ The first deploy's migrations create the `aw_api` and `aw_engine` roles. Neon's 
 
 1. Zero Trust > Access > Applications > Add > Self-hosted. Application domain: the Pages address (`<project>.pages.dev`). Policy: Allow, with your email (and anyone else who should see the preview). Its AUD tag is the `AW_ACCESS_AUD` value on Render (step 2).
 2. Add a second application for `<project>.pages.dev/hooks/*` with a **Bypass** policy for Everyone, so webhooks and Wait resume links still reach the app. Skip it if the preview never receives webhooks.
+3. Optional, for a branded login page: add a third application for `<project>.pages.dev/brand/*` with a **Bypass** policy for Everyone, so the login page can show `frontend/public/brand/logo.svg` before sign-in. Then, in Zero Trust > Settings > Custom Pages > Login page, set the logo to `https://<project>.pages.dev/brand/logo.svg`, the background to `#17181c`, the text color to `#e7e8eb` and the organization name to `AutoWorkflows`, to match the app.
 
 Open the Pages address. Access asks for your email, then the dashboard loads in your own, empty Workspace.
 
