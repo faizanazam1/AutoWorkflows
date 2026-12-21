@@ -1,0 +1,39 @@
+/* The landing page's playback of one Run (HeroCanvas). Everything ends in its final state, and the
+   global reduced-motion rule in index.css shortens the animations to nothing. */
+@keyframes landing-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes landing-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes landing-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.landing-fade {
+  animation: landing-fade 300ms ease-out both;
+}
+.landing-pop {
+  animation: landing-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.landing-draw {
+  stroke-dasharray: 1;
+  animation: landing-draw 450ms ease-out both;
+}

@@ -1,7 +1,9 @@
 /**
  * The final route table. Every screen has its page here already (some are stubs), so no ticket
- * edits this file except to swap its own stub import. There is no sign-in: "/" goes straight to
- * the Workflows page.
+ * edits this file except to swap its own stub import.
+ *
+ *   /                           the landing page on the hosted preview; straight to /workflows on
+ *                               a local copy, which has no sign-in (pages/LandingPage.tsx)
  *
  *   /workflows                  Workflows (home)       ticket 07
  *   /workflows/:id/edit         the editor             tickets 03-06
@@ -18,6 +20,7 @@ import { Shell } from "./app/Shell";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { CredentialsPage } from "./pages/CredentialsPage";
 import { DeadLetterPage } from "./pages/DeadLetterPage";
+import { HomeRoute } from "./pages/LandingPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { RunPage } from "./pages/RunPage";
 import { RunsPage } from "./pages/RunsPage";
@@ -52,7 +55,7 @@ export const routes: RouteObject[] = [
           { path: "*", element: <NotFoundPage /> },
         ],
       },
-      { path: "/", element: <Navigate to="/workflows" replace /> },
+      { path: "/", element: <HomeRoute /> },
     ],
   },
 ];
