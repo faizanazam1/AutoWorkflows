@@ -11,6 +11,7 @@ creates nothing.
 """
 
 import json
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,7 +22,9 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from autoworkflows.domain.validation import NodeCatalog, validate_graph
 from autoworkflows.infra.ids import new_id
+from autoworkflows.infra.rate_limits import take_token
 from autoworkflows.infra.schema import runs, workflow_versions
+from autoworkflows.runs import quotas
 from autoworkflows.runs.admission import (
     admit_queued,
     insert_steps,
@@ -67,7 +70,10 @@ class ChildLink:
 
 class ConcurrencyLimitReached(Exception):
     """The Workflow is at `max_concurrent_runs` and its `on_limit` is `drop` (ticket 30). The API
-    maps it to 429 `concurrency_limit`. Nothing was created."""
+    maps it to 429 `code` (`concurrency_limit`). Nothing was created."""
+
+    code = "concurrency_limit"
+    title = "Concurrency limit reached"
 
     def __init__(self, *, limit: int, running: int) -> None:
         self.limit = limit
@@ -77,6 +83,37 @@ class ConcurrencyLimitReached(Exception):
             "and it drops Runs over its concurrency limit"
         )
         super().__init__(self.message)
+
+
+class RunQuotaReached(ConcurrencyLimitReached):
+    """The Workspace has started its allowed Runs for the hour (ADR-0018). Nothing was created. It
+    is a ConcurrencyLimitReached, so each caller refuses it as it refuses a dropped Run; the API
+    maps it to 429 `run_quota`."""
+
+    code = "run_quota"
+    title = "Run quota reached"
+
+    def __init__(self, *, limit: int, retry_after_s: float) -> None:
+        super().__init__(limit=limit, running=limit)
+        self.retry_after_s = retry_after_s
+        minutes = max(1, math.ceil(retry_after_s / 60))
+        self.message = (
+            f"This workspace has started its {limit} Runs for the hour. "
+            f"Try again in about {minutes} minute{'s' if minutes != 1 else ''}"
+        )
+        self.args = (self.message,)
+
+
+async def _take_run_slot(conn: AsyncConnection, workspace_id: uuid.UUID) -> None:
+    """Spend one Run from the Workspace's hourly quota (runs/quotas.py), or raise."""
+    limit = quotas.current().runs_per_hour
+    if limit is None:
+        return
+    wait = await take_token(
+        conn, workspace_id, quotas.RUNS_BUCKET, capacity=limit, per_seconds=3600
+    )
+    if wait is not None:
+        raise RunQuotaReached(limit=limit, retry_after_s=wait)
 
 
 def _is_test_run(trigger_kind: str, replay: ReplayRequest | None) -> bool:
@@ -111,7 +148,8 @@ async def create_run(
     insert, and two creates cannot both take the last slot. Manual Runs do not check `enabled`:
     it pauses automatic Triggers only.
 
-    Raises ConcurrencyLimitReached when the Workflow is at its cap and `on_limit` is `drop`.
+    Raises ConcurrencyLimitReached when the Workflow is at its cap and `on_limit` is `drop`, and
+    RunQuotaReached (one of them) when the Workspace has used its hourly Run quota.
     """
     wf = await lock_workflow(conn, workflow_id)
     if wf is None:
@@ -160,6 +198,11 @@ async def create_run(
             points=replay.points,
         )
         stored_points = list(replay_insert.plan.points)
+
+    # The Workspace's hourly Run quota (ADR-0018). Child Runs are bounded by the Steps quota
+    # instead, so a Loop over a Sub-workflow does not spend the hour in one Run.
+    if trigger_kind != "child":
+        await _take_run_slot(conn, workspace_id)
 
     # Admission. Queued Runs of this Workflow that are ahead of this one take free slots first.
     running = await admit_queued(

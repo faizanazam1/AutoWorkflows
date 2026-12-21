@@ -2,9 +2,10 @@
 
 An Approval Step suspends with an approval request. The engine opens a `pending` row for it in the
 Step's completion transaction (`open_approval`). A timeout closes it as `timed_out`
-(`time_out_approval`). An editor's decision (`decide_approval`) closes it as `approved` or
+(`time_out_approval`). A person's decision (`decide_approval`) closes it as `approved` or
 `rejected` and resumes the Step in the same transaction. The decision is also a Run event and an
-audit entry.
+audit entry, both naming the deciding actor ("local", or the signed-in email on the hosted
+preview).
 
 Lock order (engine-design.md "Lock order"): the Run row first, then the approval, then the Step.
 Two decisions at once therefore serialize on the Run lock, and the second one finds the approval
@@ -21,7 +22,7 @@ from typing import Any, Literal
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from autoworkflows.infra.audit import LOCAL_ACTOR, write_audit
+from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.ids import new_id
 from autoworkflows.infra.schema import APP_NOW, approvals, runs, step_runs
 from autoworkflows.runs.events import NewEvent, append_events, step_status_event
@@ -102,6 +103,7 @@ async def decide_approval(
     conn: AsyncConnection,
     *,
     workspace_id: uuid.UUID,
+    actor: str,
     approval_id: uuid.UUID,
     decision: Decision,
     comment: str | None,
@@ -149,7 +151,7 @@ async def decide_approval(
             .where(approvals.c.id == approval_id)
             .values(
                 status=decision,
-                decided_by=LOCAL_ACTOR,
+                decided_by=actor,
                 comment=comment,
                 decided_at=APP_NOW,
             )
@@ -160,7 +162,7 @@ async def decide_approval(
     payload: dict[str, Any] = {
         "decision": decision,
         "comment": comment,
-        "decided_by": LOCAL_ACTOR,
+        "decided_by": actor,
         "decided_at": decided_at,
     }
     await conn.execute(
@@ -174,7 +176,7 @@ async def decide_approval(
         )
     )
 
-    approver = LOCAL_ACTOR
+    approver = actor
     await append_events(
         conn,
         run_id,
@@ -198,6 +200,7 @@ async def decide_approval(
     await write_audit(
         conn,
         workspace_id=workspace_id,
+        actor=actor,
         action="approval.decided",
         target_type="approval",
         target_id=str(approval_id),
@@ -215,6 +218,6 @@ async def decide_approval(
         step_id=step_id,
         decision=decision,
         comment=comment,
-        decided_by=LOCAL_ACTOR,
+        decided_by=actor,
         decided_at=decided_at,
     )

@@ -9,6 +9,7 @@ from autoworkflows.runs.creation import (
     ChildLink,
     ConcurrencyLimitReached,
     RunCreationError,
+    RunQuotaReached,
     create_run,
 )
 from autoworkflows.runs.end import EndedRun, EndStatus, end_run
@@ -22,6 +23,7 @@ __all__ = [
     "ReplayRefused",
     "ReplayRequest",
     "RunCreationError",
+    "RunQuotaReached",
     "admit_queued",
     "create_run",
     "end_run",

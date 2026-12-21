@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import event
+from sqlalchemy import URL, event
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -45,3 +45,23 @@ def _install_fake_clock(engine: AsyncEngine, clock: FakeClock) -> None:
 
 def build_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(engine, expire_on_commit=False)
+
+
+def listener_connect_kwargs(url: URL) -> dict[str, Any]:
+    """asyncpg.connect arguments for a dedicated LISTEN connection, from the SQLAlchemy URL.
+
+    Built field by field (no DSN string quoting). The URL's `ssl` query parameter, which a hosted
+    database needs (e.g. `ssl=require` for Neon), is passed through, so the LISTEN connections use
+    TLS like the pooled ones.
+    """
+    kwargs: dict[str, Any] = {
+        "host": url.host,
+        "port": url.port,
+        "user": url.username,
+        "password": url.password,
+        "database": url.database,
+    }
+    ssl = url.query.get("ssl")
+    if isinstance(ssl, str):
+        kwargs["ssl"] = ssl
+    return kwargs

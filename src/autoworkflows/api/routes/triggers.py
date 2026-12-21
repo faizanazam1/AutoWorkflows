@@ -113,13 +113,22 @@ def _validate_config(config: dict[str, Any]) -> dict[str, Any]:
         ) from exc
 
 
+def _min_interval(request: Request, floor: int) -> int:
+    """The shortest interval a Trigger may be saved with: the Trigger kind's own floor, raised to
+    QUOTA_MIN_TRIGGER_INTERVAL_S when that is set (ADR-0018)."""
+    quota = request.app.state.settings.quota_min_trigger_interval_s
+    return floor if quota is None else max(floor, quota)
+
+
 def _validate_cron_config(
     request: Request, config: dict[str, Any]
 ) -> tuple[dict[str, Any], CronConfig, ZoneInfo]:
     """A cron config, normalised, with its parsed form and zone. A refusal is 422, with the domain
     code (cron_invalid, timezone_invalid, cron_interval_too_short) in errors[].code."""
     try:
-        parsed, zone = parse_cron_config(config, min_interval_s=STORED_CONFIG_MIN_INTERVAL_S)
+        parsed, zone = parse_cron_config(
+            config, min_interval_s=_min_interval(request, STORED_CONFIG_MIN_INTERVAL_S)
+        )
     except CronConfigError as exc:
         raise ProblemError(
             422,
@@ -136,7 +145,9 @@ def _validate_poll_config(request: Request, config: dict[str, Any]) -> AnyPollCo
     422, with the domain code (poll_invalid, poll_interval_too_short, expression_invalid) in
     errors[].code."""
     try:
-        parsed = parse_poll_config(config, min_interval_s=MIN_POLL_INTERVAL_S)
+        parsed = parse_poll_config(
+            config, min_interval_s=_min_interval(request, MIN_POLL_INTERVAL_S)
+        )
         if isinstance(parsed, PollConfig):
             check_expressions(parsed, request.app.state.expressions)
     except PollConfigError as exc:
@@ -303,6 +314,7 @@ async def create_trigger(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="trigger.created",
             target_type="trigger",
             target_id=str(trigger_id),
@@ -403,6 +415,7 @@ async def update_trigger(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="trigger.updated",
                 target_type="trigger",
                 target_id=str(trigger_id),
@@ -424,6 +437,7 @@ async def delete_trigger(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="trigger.deleted",
             target_type="trigger",
             target_id=str(trigger_id),
@@ -460,6 +474,7 @@ async def rotate_trigger_token(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="trigger.token_rotated",
             target_type="trigger",
             target_id=str(trigger_id),

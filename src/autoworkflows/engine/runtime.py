@@ -72,6 +72,7 @@ from autoworkflows.nodes.sdk import (
     Suspend,
 )
 from autoworkflows.runs.error_workflow import ErrorWorkflowContext
+from autoworkflows.runs.quotas import take_step_slot
 
 logger = logging.getLogger("autoworkflows.engine")
 
@@ -232,9 +233,9 @@ async def run_claimed_step(
     retry = retry_policy(inputs.retry, node_cls)
     stored_input, outcome = await _prepare(node_cls, claimed, inputs, expressions)
 
-    # Outbound rate limit (ticket 38): an empty bucket defers the Step before its Attempt begins,
-    # so it costs no Attempt and no retry budget. A Step that failed before execute makes no
-    # outbound request, so it does not draw on a bucket.
+    # The Workspace's Steps quota (ADR-0018) and the outbound rate limit (ticket 38): an empty
+    # bucket defers the Step before its Attempt begins, so it costs no Attempt and no retry
+    # budget. A Step that failed before execute makes no request, so it draws on no bucket.
     if isinstance(outcome, _Ready):
         wait_s = await _take_outbound_token(engine, claimed, outcome)
         if wait_s is not None:
@@ -368,9 +369,14 @@ async def _with_lease(
 async def _take_outbound_token(
     engine: AsyncEngine, claimed: ClaimedStep, ready: _Ready
 ) -> float | None:
-    """Take one token from the Step's outbound bucket, if its Node type or its config has one.
-    Returns None when the Step may run now, otherwise the seconds until a token is available. The
-    bucket's capacity comes from the Node (`rate_limit_for`)."""
+    """Take one token from the Workspace's Steps quota (ADR-0018), then from the Step's outbound
+    bucket, if its Node type or its config has one. Returns None when the Step may run now,
+    otherwise the seconds until a token is available. The outbound bucket's capacity comes from
+    the Node (`rate_limit_for`)."""
+    async with engine.begin() as conn:
+        wait = await take_step_slot(conn, claimed.workspace_id)
+    if wait is not None:
+        return wait
     key = ready.node_cls.rate_limit_key(ready.config)
     limit = ready.node_cls.rate_limit_for(ready.config)
     if key is None or limit is None:

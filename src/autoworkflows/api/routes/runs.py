@@ -113,7 +113,7 @@ def _creation_problem(exc: RunCreationError) -> ProblemError:
 
 
 def _concurrency_problem(exc: ConcurrencyLimitReached) -> ProblemError:
-    return ProblemError(429, "concurrency_limit", "Concurrency limit reached", exc.message)
+    return ProblemError(429, exc.code, exc.title, exc.message)
 
 
 async def _run_by_key(
@@ -229,6 +229,7 @@ async def _start_from_run(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action=f"run.{'replayed' if action == 'replay' else 'rerun'}",
             target_type="run",
             target_id=str(new_id),
@@ -309,6 +310,7 @@ async def cancel_run(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="run.cancelled",
                 target_type="run",
                 target_id=str(run_id),

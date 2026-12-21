@@ -123,6 +123,7 @@ async def _set_enabled(
     conn: AsyncConnection,
     *,
     workspace_id: uuid.UUID,
+    actor: str,
     workflow_id: uuid.UUID,
     enabled: bool,
 ) -> None:
@@ -134,6 +135,7 @@ async def _set_enabled(
     await write_audit(
         conn,
         workspace_id=workspace_id,
+        actor=actor,
         action="workflow.enabled" if enabled else "workflow.disabled",
         target_type="workflow",
         target_id=str(workflow_id),
@@ -201,6 +203,7 @@ async def publish_workflow(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="workflow.published",
             target_type="workflow",
             target_id=str(workflow_id),
@@ -357,6 +360,7 @@ async def rollback_workflow(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="workflow.rolled_back",
                 target_type="workflow",
                 target_id=str(workflow_id),
@@ -382,6 +386,7 @@ async def enable_workflow(
             await _set_enabled(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 workflow_id=workflow_id,
                 enabled=True,
             )
@@ -401,6 +406,7 @@ async def disable_workflow(
             await _set_enabled(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 workflow_id=workflow_id,
                 enabled=False,
             )
@@ -425,6 +431,7 @@ async def archive_workflow(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="workflow.archived",
                 target_type="workflow",
                 target_id=str(workflow_id),

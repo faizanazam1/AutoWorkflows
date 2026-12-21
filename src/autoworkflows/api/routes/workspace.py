@@ -138,6 +138,7 @@ async def patch_workspace(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="workspace.settings_changed",
                 target_type="workspace",
                 target_id=str(ctx.workspace_id),
