@@ -1,0 +1,72 @@
+# Render Blueprint: the AutoWorkflows API (with its worker and scheduler, AW_ROLE=all) as one free
+# web service built from the root Dockerfile, for the hosted preview (Cloudflare Pages in front,
+# Neon for Postgres). Create it with Render: New > Blueprint > pick this repository and the main
+# branch. Values marked sync: false are entered in the Render dashboard and never committed.
+services:
+  - type: web
+    name: autoworkflows
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    autoDeploy: true
+    dockerContext: .
+    dockerfilePath: ./Dockerfile
+    # Render sets PORT. The container runs `alembic upgrade head`, then uvicorn on 0.0.0.0:$PORT.
+    # The health check is exempt from the proxy secret.
+    healthCheckPath: /api/v1/health
+    envVars:
+      # Neon's DIRECT connection string (not the -pooler one: the worker and the live Run view
+      # hold LISTEN connections). Paste it as Neon gives it; sslmode is converted for asyncpg.
+      - key: DATABASE_URL
+        sync: false
+      # Passwords of the aw_api and aw_engine roles that the first migration creates on Neon.
+      - key: AW_API_DB_PASSWORD
+        generateValue: true
+      - key: AW_ENGINE_DB_PASSWORD
+        generateValue: true
+      # Credential encryption keyring, "v1:<base64 of 32 random bytes>". The public development
+      # key is refused when AW_PROXY_SECRET is set.
+      - key: SECRET_KEYS
+        sync: false
+      # Shared with the Cloudflare Pages project, which sends it on every forwarded request.
+      - key: AW_PROXY_SECRET
+        generateValue: true
+      # The service's own host name, e.g. autoworkflows.onrender.com (the Pages Function calls it).
+      - key: AW_ALLOWED_HOSTS
+        sync: false
+      # The Pages address, e.g. https://autoworkflows.pages.dev, so webhook and Wait links go
+      # through Cloudflare.
+      - key: PUBLIC_BASE_URL
+        sync: false
+      # Cloudflare Access: the API checks the signed token Access adds to each request
+      # and gives each signed-in email its own Workspace. Not secrets: the team's domain and the
+      # Access application's AUD tag. Both need AW_PROXY_SECRET, which is set above.
+      - key: AW_ACCESS_TEAM_DOMAIN
+        value: rough-hat-a110.cloudflareaccess.com
+      - key: AW_ACCESS_AUD
+        value: c9308ddb32f5ae6984dd930c5a844fecd5beacb2fc3c5603040e100651cb9d98
+      # A public address: the HTTP Node and polling Triggers may not reach private networks.
+      - key: HTTP_STRICT_NETWORK
+        value: "true"
+      # The free instance has 512 MB of memory.
+      - key: WORKER_CONCURRENCY
+        value: "4"
+      - key: LOG_LEVEL
+        value: INFO
+      # Keep finished Runs a week, not the local 30 days, so Neon's 0.5 GB lasts.
+      - key: RETENTION_DAYS
+        value: "7"
+      # Per-Workspace quotas. Anyone with a Gmail address can sign in, so each
+      # Workspace gets a fair share of the free plans: enough to try every feature, not enough to
+      # run a bot farm. Unset locally, where nothing is limited.
+      - key: QUOTA_RUNS_PER_HOUR
+        value: "60"
+      - key: QUOTA_STEPS_PER_MINUTE
+        value: "120"
+      - key: QUOTA_MAX_WORKFLOWS
+        value: "25"
+      - key: QUOTA_MAX_CREDENTIALS
+        value: "10"
+      - key: QUOTA_MIN_TRIGGER_INTERVAL_S
+        value: "300"
