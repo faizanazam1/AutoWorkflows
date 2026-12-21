@@ -27,6 +27,7 @@ from autoworkflows.infra.shutdown import stop_on_signals
 from autoworkflows.infra.telemetry import Telemetry, build_telemetry
 from autoworkflows.infra.tenancy import ensure_local_workspace
 from autoworkflows.nodes.registry import default_registry
+from autoworkflows.runs import quotas
 
 settings = get_settings()
 # JSON logs on stdout (spec "Observability"). Pytest's caplog handler is not touched by this.
@@ -34,6 +35,13 @@ configure_logging(settings.log_level)
 # OTLP exporters only when an OTEL_* endpoint is set (infra/telemetry.py). Otherwise both are None.
 telemetry: Telemetry = build_telemetry()
 metrics.install(telemetry.meter_provider)
+# Per-Workspace Run and Step quotas (ADR-0018), for the API and the worker alike. Unset: no limit.
+quotas.configure(
+    quotas.EngineQuotas(
+        runs_per_hour=settings.quota_runs_per_hour,
+        steps_per_minute=settings.quota_steps_per_minute,
+    )
+)
 # Request path: role aw_api, RLS enforced. The worker below uses settings.engine_database_url
 # (role aw_engine, BYPASSRLS), and only the engine package uses that role. Executors that read
 # credentials use the aw_api engine too (ADR-0005).

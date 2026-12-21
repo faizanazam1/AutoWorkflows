@@ -25,6 +25,7 @@ from autoworkflows.api.context import EditorContextDep, RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.quotas import ensure_workflow_room
 from autoworkflows.domain.validation import validate_graph
 from autoworkflows.infra.expression_references import JsonataReferences
 from autoworkflows.infra.expressions import ExpressionError, Expressions
@@ -268,6 +269,7 @@ async def create_workflow(
         .returning(*_COLUMNS)
     )
     async with tenant_transaction(engine, ctx.workspace_id) as conn:
+        await ensure_workflow_room(conn, request, ctx.workspace_id)
         row = (await conn.execute(stmt)).mappings().one()
     return {**dict(row), "draft_issues": draft_issues}
 

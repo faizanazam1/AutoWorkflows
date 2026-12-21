@@ -25,7 +25,19 @@ def test_ordinary_defaults_for_a_machine_you_own() -> None:
 def test_the_removed_hosted_limits_are_no_settings() -> None:
     fields = set(Settings.model_fields)
 
-    assert not {name for name in fields if "quota" in name or "storage" in name}
+    assert not {name for name in fields if "storage" in name}
+    # ADR-0018 brought back per-Workspace quotas for the hosted preview only: these five, all off
+    # by default.
+    quota_fields = {name for name in fields if "quota" in name}
+    assert quota_fields == {
+        "quota_runs_per_hour",
+        "quota_steps_per_minute",
+        "quota_max_workflows",
+        "quota_max_credentials",
+        "quota_min_trigger_interval_s",
+    }
+    settings = _settings()
+    assert all(getattr(settings, name) is None for name in quota_fields)
     assert not {"rss_warn_mb", "rss_check_interval_s", "sse_max_stream_s"} & fields
     assert not {"sse_max_streams_per_workspace", "aw_platform_emails_account_per_day"} & fields
 

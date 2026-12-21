@@ -8,9 +8,11 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from autoworkflows.api.access import AccessIdentityMiddleware, AccessVerifier
 from autoworkflows.api.csrf import CsrfHeaderMiddleware
 from autoworkflows.api.host_guard import HostAllowlistMiddleware
 from autoworkflows.api.problems import install_problem_handlers
+from autoworkflows.api.proxy_gate import ProxySecretMiddleware
 from autoworkflows.api.routes.approvals import router as approvals_router
 from autoworkflows.api.routes.audit import router as audit_router
 from autoworkflows.api.routes.credential_kinds import router as credential_kinds_router
@@ -61,6 +63,7 @@ def create_app(
     node_registry: NodeRegistry | None = None,
     expressions: Expressions | None = None,
     keyring: Keyring | None = None,
+    access_verifier: AccessVerifier | None = None,
 ) -> FastAPI:
     # An Expressions pool passed in is the caller's to close. One created here is closed on
     # shutdown.
@@ -97,8 +100,23 @@ def create_app(
     app.state.run_stream_hub = RunStreamHub(engine.url)
     install_problem_handlers(app)
     app.add_middleware(CsrfHeaderMiddleware)
+    # Hosted preview with Cloudflare Access (ADR-0017): each request must carry a valid Access
+    # token, and its email picks the Workspace (api/context.py). Runs after the proxy gate.
+    # Tests pass a verifier whose certs endpoint is stubbed.
+    app.state.email_workspaces = {}
+    if settings.aw_access_team_domain is not None and settings.aw_access_aud is not None:
+        verifier = access_verifier or AccessVerifier(
+            settings.aw_access_team_domain, settings.aw_access_aud
+        )
+        app.add_middleware(AccessIdentityMiddleware, verifier=verifier)
+    # Hosted preview only (ADR-0016): refuse requests that did not come through the Pages Function.
+    if settings.aw_proxy_secret is not None:
+        app.add_middleware(
+            ProxySecretMiddleware, secret=settings.aw_proxy_secret.get_secret_value()
+        )
     # Added last, so it runs first: an unknown Host is refused before anything else. No CORS
-    # middleware is installed on purpose: the API answers no cross-origin request.
+    # middleware is installed on purpose: the API answers no cross-origin request (the hosted
+    # preview's Pages Function keeps the browser on one origin too).
     app.add_middleware(HostAllowlistMiddleware, allowed_hosts=settings.allowed_hosts)
     app.include_router(health_router, prefix="/api/v1")
     app.include_router(system_router, prefix="/api/v1")

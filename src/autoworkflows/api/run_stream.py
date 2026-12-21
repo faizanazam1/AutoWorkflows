@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from autoworkflows.infra.db import listener_connect_kwargs
 from autoworkflows.infra.schema import run_events, runs
 from autoworkflows.infra.tenancy import tenant_transaction
 from autoworkflows.runs.events import RUN_EVENTS_CHANNEL
@@ -54,17 +55,6 @@ def public_event(row: Mapping[str, Any]) -> dict[str, Any]:
         "attempt": row["attempt"],
         "data": row["data"],
         "created_at": row["created_at"],
-    }
-
-
-def _listener_kwargs(url: URL) -> dict[str, Any]:
-    """asyncpg connection arguments from the SQLAlchemy URL (no DSN string quoting)."""
-    return {
-        "host": url.host,
-        "port": url.port,
-        "user": url.username,
-        "password": url.password,
-        "database": url.database,
     }
 
 
@@ -103,7 +93,7 @@ class RunStreamHub:
         async with self._listener_lock:
             if self._listener is not None and not self._listener.is_closed():
                 return
-            listener = await asyncpg.connect(**_listener_kwargs(self._url))  # pyright: ignore[reportUnknownMemberType]
+            listener = await asyncpg.connect(**listener_connect_kwargs(self._url))  # pyright: ignore[reportUnknownMemberType]
             await listener.add_listener(RUN_EVENTS_CHANNEL, self._on_notify)  # pyright: ignore[reportUnknownMemberType]
             self._listener = cast(Any, listener)
             for events in self._watchers.values():

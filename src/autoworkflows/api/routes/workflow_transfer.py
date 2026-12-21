@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.api.context import RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.quotas import ensure_workflow_room
 from autoworkflows.api.routes.workflows import _COLUMNS, _store_draft
 from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.expressions import ExpressionError, Expressions
@@ -314,6 +315,7 @@ async def _insert_workflow(
     conn: AsyncConnection,
     *,
     workspace_id: uuid.UUID,
+    actor: str,
     name: str,
     draft: Any,
     output_expression: str | None,
@@ -342,6 +344,7 @@ async def _insert_workflow(
     await write_audit(
         conn,
         workspace_id=workspace_id,
+        actor=actor,
         action=action,
         target_type="workflow",
         target_id=str(row["id"]),
@@ -398,9 +401,11 @@ async def import_workflow(
                 errors=problems,
             )
         draft_issues = _store_draft(request, draft)
+        await ensure_workflow_room(conn, request, ctx.workspace_id)
         row = await _insert_workflow(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             name=document["name"].strip()[:NAME_MAX],
             draft=draft,
             output_expression=output_expression,
@@ -434,9 +439,11 @@ async def duplicate_workflow(
             :NAME_MAX
         ]
         draft_issues = _store_draft(request, source["draft"])
+        await ensure_workflow_room(conn, request, ctx.workspace_id)
         row = await _insert_workflow(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             name=name,
             draft=source["draft"],
             output_expression=source["output_expression"],

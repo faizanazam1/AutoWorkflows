@@ -24,6 +24,7 @@ from autoworkflows.api.context import EditorContextDep, OwnerContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.pagination import DEFAULT_LIMIT, CursorParam, LimitParam, page
 from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.quotas import ensure_credential_room
 from autoworkflows.domain.credentials import SecretError, display_value, parse_secret
 from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.crypto import Keyring, credential_aad
@@ -215,6 +216,7 @@ async def create_credential(
     stored = _encrypt(_keyring(request), ctx.workspace_id, credential_id, secret)
     try:
         async with tenant_transaction(engine, ctx.workspace_id) as conn:
+            await ensure_credential_room(conn, request, ctx.workspace_id)
             row = (
                 await conn.execute(
                     insert(credentials)
@@ -232,6 +234,7 @@ async def create_credential(
             await write_audit(
                 conn,
                 workspace_id=ctx.workspace_id,
+                actor=ctx.actor,
                 action="credential.created",
                 target_type="credential",
                 target_id=str(credential_id),
@@ -309,6 +312,7 @@ async def update_credential(
                 await write_audit(
                     conn,
                     workspace_id=ctx.workspace_id,
+                    actor=ctx.actor,
                     action="credential.updated",
                     target_type="credential",
                     target_id=str(credential_id),
@@ -346,6 +350,7 @@ async def delete_credential(
         await write_audit(
             conn,
             workspace_id=ctx.workspace_id,
+            actor=ctx.actor,
             action="credential.deleted",
             target_type="credential",
             target_id=str(credential_id),

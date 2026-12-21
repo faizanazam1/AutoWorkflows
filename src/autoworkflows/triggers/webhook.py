@@ -396,9 +396,7 @@ async def accept_webhook(
         except RunCreationError as exc:
             raise WebhookError(410, "workflow_unavailable", exc.message) from exc
         except ConcurrencyLimitReached as exc:
-            raise WebhookError(
-                429, "concurrency_limit", "Concurrency limit reached", detail=exc.message
-            ) from exc
+            raise WebhookError(429, exc.code, exc.title, detail=exc.message) from exc
         except IntegrityError:
             # Only the idempotency key can collide with a fresh id, so a violation is a repeat.
             if key is None:
