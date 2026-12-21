@@ -18,6 +18,7 @@ from autoworkflows.api.bodies import pin_bodies
 from autoworkflows.api.context import RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.quotas import ensure_workflow_room
 from autoworkflows.api.routes.workflow_versions import content_hash
 from autoworkflows.api.routes.workflows import _COLUMNS, _analyze_draft
 from autoworkflows.api.starters import SAMPLES, STARTERS_BY_KEY, SampleWorkflow
@@ -78,6 +79,7 @@ async def _create(
     issues = _analyze_draft(request, draft)
     if issues:
         raise RuntimeError(f"starter {sample.key!r} is invalid: {issues}")
+    await ensure_workflow_room(conn, request, workspace_id)
     workflow_id = new_id()
     await conn.execute(
         insert(workflows).values(

@@ -113,7 +113,7 @@ def _creation_problem(exc: RunCreationError) -> ProblemError:
 
 
 def _concurrency_problem(exc: ConcurrencyLimitReached) -> ProblemError:
-    return ProblemError(429, "concurrency_limit", "Concurrency limit reached", exc.message)
+    return ProblemError(429, exc.code, exc.title, exc.message)
 
 
 async def _run_by_key(

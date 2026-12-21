@@ -599,6 +599,8 @@ Each ADR is a file in [docs/adr/](adr/). The trade-off is the one the ADR accept
 | [0014](adr/0014-nodes-call-providers-through-the-guarded-client.md) | Nodes build provider requests themselves and send them through `ctx.http`, not through provider SDKs | Request shapes are ours to keep current with each provider's API. In return every call gets the same SSRF guard, redaction, tracing, retry classification and pacing. |
 | [0015](adr/0015-google-service-accounts-not-oauth.md) | Google access uses service-account keys, not OAuth sign-in | Each sheet must be shared with the service account. Personal Gmail is read through IMAP app passwords instead. |
 | [0016](adr/0016-hosted-preview-pages-render-neon.md) | A hosted preview: Pages serves the SPA and forwards `/api` and `/hooks` to Render with a shared secret, behind Cloudflare Access; Neon holds the database | Free plans sleep, there are no backups, and the configuration lives in three dashboards. |
+| [0017](adr/0017-hosted-preview-one-workspace-per-access-email.md) | On the hosted preview the API checks the Cloudflare Access token and gives each signed-in email its own Workspace | No sharing between people; Workspaces are never deleted. |
+| [0018](adr/0018-hosted-preview-per-workspace-quotas.md) | On the hosted preview each Workspace has quotas on Runs per hour, Steps per minute, Workflows, Credentials and Trigger frequency; unset locally | The values are one guess for all Workspaces; many email addresses get many shares. |
 
 Notable decisions from the ticket record, which the ADRs do not cover:
 

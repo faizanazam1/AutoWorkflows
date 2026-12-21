@@ -64,4 +64,6 @@ Rows created before per-user Workspaces existed stay in the hidden local Workspa
 - **Neon stays awake while the service runs**, because the worker checks the queue every few seconds. It suspends when the service sleeps.
 - **The HTTP Node and polling Triggers may reach only public addresses on ports 80 and 443** (`HTTP_STRICT_NETWORK=true`).
 - **There are no backups.** Treat the data as disposable.
+- **Each Workspace has quotas** ([ADR-0018](adr/0018-hosted-preview-per-workspace-quotas.md)), set in `render.yaml`: 60 Runs an hour, 120 Steps a minute, 25 Workflows, 10 Credentials, and schedules or polling no more often than every 5 minutes. Finished Runs are kept 7 days.
+- **Cap the Neon project** (Neon console > the project > Settings > Usage limits, or the API's `settings.quota`) so a runaway Workspace cannot use the whole free allowance: 768 MB of logical size, 20 GB written and 4 GB of data transfer a month. Render's free instance hours cannot be capped; they are shared by every free service on the account, so watch them in the Render billing page.
 - **Email:** with no Credential on an Email Node, mail goes to the log, because there is no mail catcher. Use an `smtp` or `resend` Credential to send real mail.

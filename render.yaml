@@ -53,3 +53,19 @@ services:
         value: "4"
       - key: LOG_LEVEL
         value: INFO
+      # Keep finished Runs a week, not the local 30 days, so Neon's 0.5 GB lasts.
+      - key: RETENTION_DAYS
+        value: "7"
+      # Per-Workspace quotas (ADR-0018). Anyone with a Gmail address can sign in, so each
+      # Workspace gets a fair share of the free plans: enough to try every feature, not enough to
+      # run a bot farm. Unset locally, where nothing is limited.
+      - key: QUOTA_RUNS_PER_HOUR
+        value: "60"
+      - key: QUOTA_STEPS_PER_MINUTE
+        value: "120"
+      - key: QUOTA_MAX_WORKFLOWS
+        value: "25"
+      - key: QUOTA_MAX_CREDENTIALS
+        value: "10"
+      - key: QUOTA_MIN_TRIGGER_INTERVAL_S
+        value: "300"

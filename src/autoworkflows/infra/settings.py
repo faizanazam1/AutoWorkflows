@@ -84,6 +84,19 @@ class Settings(BaseSettings):
     email_reply_to: str | None = None
     # Rows the prune Job deletes per transaction (spec: 1,000).
     prune_batch_size: int = Field(default=1000, ge=1)
+    # Per-Workspace quotas (ADR-0018). Unset means no limit, which is the local default; the hosted
+    # preview sets them in render.yaml so one signed-in person cannot exhaust the free plans.
+    # Runs started per Workspace per hour (Child Runs are not counted). Over it, a start is refused
+    # like a Workflow at its concurrency limit with on_limit "drop".
+    quota_runs_per_hour: int | None = Field(default=None, ge=1)
+    # Steps executed per Workspace per minute. Over it, a Step waits for its turn, as with an
+    # outbound rate limit, so a busy Workspace slows down instead of failing.
+    quota_steps_per_minute: int | None = Field(default=None, ge=1)
+    # Workflows (not archived) and Credentials one Workspace may hold.
+    quota_max_workflows: int | None = Field(default=None, ge=1)
+    quota_max_credentials: int | None = Field(default=None, ge=1)
+    # The shortest interval a cron or polling Trigger may be saved with, in seconds.
+    quota_min_trigger_interval_s: int | None = Field(default=None, ge=1)
 
     @field_validator("database_url")
     @classmethod

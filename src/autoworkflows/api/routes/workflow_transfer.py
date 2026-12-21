@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from autoworkflows.api.context import RequestContextDep
 from autoworkflows.api.deps import EngineDep
 from autoworkflows.api.problems import ProblemError
+from autoworkflows.api.quotas import ensure_workflow_room
 from autoworkflows.api.routes.workflows import _COLUMNS, _store_draft
 from autoworkflows.infra.audit import write_audit
 from autoworkflows.infra.expressions import ExpressionError, Expressions
@@ -400,6 +401,7 @@ async def import_workflow(
                 errors=problems,
             )
         draft_issues = _store_draft(request, draft)
+        await ensure_workflow_room(conn, request, ctx.workspace_id)
         row = await _insert_workflow(
             conn,
             workspace_id=ctx.workspace_id,
@@ -437,6 +439,7 @@ async def duplicate_workflow(
             :NAME_MAX
         ]
         draft_issues = _store_draft(request, source["draft"])
+        await ensure_workflow_room(conn, request, ctx.workspace_id)
         row = await _insert_workflow(
             conn,
             workspace_id=ctx.workspace_id,
